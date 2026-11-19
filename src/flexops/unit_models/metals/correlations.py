@@ -11,11 +11,8 @@ References:
     Shen et al., "Thermal-Mass Coupled Modeling and Optimal Scheduling of Aluminum
     Smelting Loads for Safe Demand Response Participation", *IEEE Trans. Smart
     Grid*, 2026, DOI 10.1109/TSG.2026.3736640 (Table II for the reference cell).
-    The liquidus correlation is the one the paper attributes to Solheim et al.,
-    "Liquidus temperature and alumina solubility in the system
-    Na3AlF6-AlF3-LiF-CaF2-MgF2", *Essential Readings in Light Metals, Vol. 2*,
-    Springer, 2016, pp. 73-82. The coefficients here are those of the paper's
-    reference simulator; they have not been checked against Solheim et al.
+    The liquidus correlation, with its coefficients, is the one in the reference
+    simulator the authors used for the paper's case study.
 """
 
 from typing import NamedTuple

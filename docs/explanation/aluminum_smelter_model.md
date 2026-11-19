@@ -141,7 +141,7 @@ Each resistance is the temperature drop along its path over its share of the los
 (`flexops.unit_models.metals.correlations.steady_state_resistances`). The side
 path uses the liquidus temperature of the reference bath (3.0 wt.% Al₂O₃, 11.0
 AlF₃, 6.0 CaF₂, 1.5 LiF, 1.0 MgF₂), 953.67 °C, from the empirical correlation
-the paper attributes to Solheim et al. The results agree with the paper's Table II
+in the authors' reference simulator. The results agree with the paper's Table II
 to four digits: 1.762e-3, 4.350e-5, 2.017e-3 and 4.585e-3 K/W, and
 {math}`b_L` = 2.813e-4 K/W. If you change the rating, the initial temperature or
 the ambient, the defaults no longer describe a steady state; call
@@ -327,10 +327,7 @@ used on a real line.
   eqs. (23) to (25); power Taylor expansion, eqs. (39), (40); the Linear and ETP
   baselines of the model comparison; case-study parameters, Table II; the
   approximation audit, Table VII.
-- Solheim et al., "Liquidus temperature and alumina solubility in the system
-  Na3AlF6-AlF3-LiF-CaF2-MgF2", in *Essential Readings in Light Metals, Vol. 2*,
-  Springer, 2016, pp. 73-82, as cited by the paper for the liquidus correlation
-  used to set the defaults of the side-ledge resistance. The coefficients in
-  `flexops.unit_models.metals.correlations` are those of the paper authors'
-  reference simulator and have not been checked against Solheim et al.
+- The liquidus correlation in `flexops.unit_models.metals.correlations`, used
+  to set the default side-ledge resistance, is the one in the reference simulator
+  the authors used for the paper's case study.
 - `docs/explanation/time_and_dynamics.md`, for the backward-Euler convention.
