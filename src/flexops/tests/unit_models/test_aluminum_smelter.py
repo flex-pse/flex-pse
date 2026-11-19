@@ -1,0 +1,520 @@
+"""Tests for AluminumSmelter: a potline with a bath-temperature safety window."""
+
+import pyomo.environ as pyo
+import pytest
+from pyomo.environ import units as pyunits
+from pyomo.opt import assert_optimal_termination
+
+from flexcore import nomenclature as nm
+from flexcore.exceptions import FlexConfigError
+from flexcore.solvers import ProblemClass, classify, get_solver
+from flexops import BoundaryKind, FlexCosting, PlantBlock, TimeBlock
+from flexops.core.registration import iter_io_registry
+from flexops.costing import currency_units
+from flexops.testing import UnitModelTestHarness, dummy_time_block
+from flexops.unit_models import AluminumSmelter
+from flexops.unit_models.metals import correlations as corr
+
+_C = 273.15  # K at 0 degC
+
+# One cell at 475 kA, 5 % below rated: hand calculation of the worked example in
+# docs/explanation/aluminum_smelter_model.md.
+_POWER_475_KW = 1831.5  # 2.16 * 475 + 2 * 3.58e-3 * 500 * 475 - 3.58e-3 * 500**2
+_ALUMINIUM_475_KG_PER_H = 148.2313105664
+
+
+def _time_model(hours: float, step_minutes: float) -> pyo.ConcreteModel:
+    """A model with only a TimeBlock of ``hours`` at ``step_minutes``."""
+    m = pyo.ConcreteModel()
+    end = pyo.value(hours) * 60
+    m.time_block = TimeBlock(
+        start_date="2025-01-01",
+        end_date=(
+            f"2025-01-01T{int(end // 60):02d}:{int(end % 60):02d}"
+            if end < 24 * 60
+            else "2025-01-02"
+        ),
+        time_step=step_minutes * pyunits.min,
+    )
+    return m
+
+
+def _smelter(fidelity="linear", n=3, **options):
+    """A smelter on a ``n``-point, 15-minute model."""
+    m = dummy_time_block(n)
+    m.unit = AluminumSmelter(fidelity=fidelity, **options)
+    return m, m.unit
+
+
+def _fix_current(unit, value):
+    """Fix the current in every step; ``value`` is a number or a per-step list."""
+    for t in unit.current:
+        unit.current[t].fix(value[t] if isinstance(value, (list, tuple)) else value)
+
+
+class TestAluminumSmelterLinear(UnitModelTestHarness):
+    """475 kA in every cell, 15-minute steps: power and metal at hand-calculated values.
+
+    The power drop of 143.5 kW below the rated 1975 kW cools the bath by
+    gain * 143.5 = 9.27 K and holds it there, because the Linear model has no
+    heat loss.
+    """
+
+    expected_dof = 0
+    expected_solution = {
+        **{f"power_electrical[{t}]": _POWER_475_KW for t in range(3)},
+        **{f"aluminium_output[{t}]": _ALUMINIUM_475_KG_PER_H for t in range(3)},
+        **{f"bath_temperature[{t}]": 966 + _C - 9.2718892686 for t in range(3)},
+    }
+    solution_rtol = 1e-6
+
+    def configure(self):
+        m, _ = _smelter("linear")
+        _fix_current(m.unit, 475.0)
+        return m, m.unit
+
+
+class TestAluminumSmelterEtp(UnitModelTestHarness):
+    """475 kA, ETP: the bath cools toward a lower equilibrium under backward Euler."""
+
+    expected_dof = 0
+    expected_solution = {
+        **{f"power_electrical[{t}]": _POWER_475_KW for t in range(3)},
+        "bath_temperature[0]": 964.5379013855226 + _C,
+        "bath_temperature[1]": 963.0995463678343 + _C,
+        "bath_temperature[2]": 961.6845493652905 + _C,
+    }
+    solution_rtol = 1e-6
+
+    def configure(self):
+        m, _ = _smelter("etp")
+        _fix_current(m.unit, 475.0)
+        return m, m.unit
+
+
+# -- structure ---------------------------------------------------------------
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("fidelity", ["linear", "etp"])
+def test_the_unit_is_a_linear_program(fidelity):
+    """Both fidelities classify as LP: no binaries and no nonlinear terms."""
+    m, _ = _smelter(fidelity)
+    m.objective = pyo.Objective(expr=sum(m.unit.power_electrical[t] for t in range(3)))
+    assert classify(m) is ProblemClass.LP
+
+
+@pytest.mark.unit
+def test_default_fidelity_is_linear():
+    """The simplest credible model is the default, as for Pump.power_relation."""
+    _, unit = _smelter()
+    assert unit.config.fidelity == "linear"
+    assert not hasattr(unit, "bath_gas_resistance")
+
+
+@pytest.mark.unit
+def test_unit_has_no_status_and_no_ports():
+    """The cell is modulated, never switched off, and carries no fluid streams."""
+    m, unit = _smelter("etp")
+    assert unit.allows_status_element is False
+    assert not hasattr(unit, "status")
+    assert list(unit.component_objects(pyo.Block, descend_into=False)) == []
+    assert not hasattr(m.unit, "inlet")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("fidelity", ["linear", "etp"])
+def test_power_alumina_and_aluminium_are_registered(fidelity):
+    """Power, the two boundary flows and the swappable relations are registered."""
+    _, unit = _smelter(fidelity)
+    registry = unit._io_registry
+    assert [(r.name, r.kind) for r in registry.power] == [
+        (nm.POWER_ELECTRICAL, nm.PowerKind.ELECTRICAL)
+    ]
+    assert {(r.name, r.resource, r.kind) for r in registry.boundary} == {
+        ("alumina_feed", "alumina", BoundaryKind.FEED),
+        ("aluminium_output", "aluminium", BoundaryKind.PRODUCT),
+    }
+    assert {r.name for r in registry.relations} == {
+        "power_electrical_relation",
+        "alumina_feed_relation",
+        "aluminium_output_relation",
+    }
+    inputs = [r.name for r in registry.io_variables if r.role == "input"]
+    outputs = {r.name for r in registry.io_variables if r.role == "output"}
+    assert inputs == ["current"]
+    assert outputs == {"power_electrical", "bath_temperature"}
+
+
+@pytest.mark.unit
+def test_boundary_flows_reach_the_plant_totals():
+    """A plant sums the smelter's alumina feed and aluminium into its totals."""
+    m = dummy_time_block(3)
+    m.plant = PlantBlock(time_block=m.time_block)
+    m.plant.smelter = AluminumSmelter(n_cells=10)
+    m.plant._build_aggregates()
+    assert ("alumina", 0) in m.plant.total_feed
+    assert ("aluminium", 0) in m.plant.total_product
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("fidelity", ["linear", "etp"])
+def test_initial_states_are_fixed_vars_registered_for_rolling_horizon(fidelity):
+    """The initial bath temperature (and, for Linear, power) are fixed scalar Vars."""
+    m, unit = _smelter(fidelity)
+    states = [id(state) for state in m.time_block._initial_state_params]
+    assert id(unit.initial_bath_temperature) in states
+    assert unit.initial_bath_temperature.fixed
+    assert pyo.value(unit.initial_bath_temperature) == pytest.approx(966 + _C)
+    assert hasattr(unit, "initial_power_electrical") == (fidelity == "linear")
+    if fidelity == "linear":
+        assert id(unit.initial_power_electrical) in states
+
+
+@pytest.mark.unit
+def test_thermal_parameters_are_regressable_process_parameters():
+    """Resistances and capacities are fixed Vars FlexParameterize may fit."""
+    _, unit = _smelter("etp")
+    records = {r.name: r for r in unit._io_registry.parameters}
+    for name in (
+        "bath_gas_resistance",
+        "bath_ledge_resistance",
+        "metal_lining_resistance",
+        "lining_ambient_resistance",
+        "ledge_resistance_slope",
+        "ledge_resistance_intercept",
+        "bath_specific_heat",
+        "metal_heat_capacity",
+        "cell_voltage_slope",
+    ):
+        assert records[name].regressable
+        assert getattr(unit, name).fixed
+    assert not records["rated_current"].regressable
+    assert not records["initial_bath_temperature"].regressable
+
+
+@pytest.mark.unit
+def test_safety_window_and_current_range_are_variable_bounds():
+    """The unit owns its limits as Var bounds, not as constraints."""
+    _, unit = _smelter("linear")
+    assert unit.current[0].bounds == pytest.approx((350.0, 550.0))
+    assert unit.bath_temperature[0].bounds == pytest.approx((950 + _C, 970 + _C))
+
+
+@pytest.mark.unit
+def test_options_move_the_bounds_and_the_power_law():
+    """A different rating changes the current bounds and the Taylor expansion."""
+    _, unit = _smelter(
+        "linear",
+        rated_current=400 * pyunits.kA,
+        min_current_fraction=0.5,
+        max_current_fraction=1.2,
+        min_bath_temperature=(955 + _C) * pyunits.K,
+        max_bath_temperature=(965 + _C) * pyunits.K,
+        initial_bath_temperature=(960 + _C) * pyunits.K,
+        n_cells=2,
+    )
+    assert unit.current[0].bounds == pytest.approx((200.0, 480.0))
+    assert unit.bath_temperature[0].bounds == pytest.approx((955 + _C, 965 + _C))
+    unit.current[0].set_value(400.0)
+    # Two cells at 400 kA: (2.16 + 3.58e-3 * 400) * 400 kW each.
+    unit.power_electrical[0].set_value(2 * (2.16 + 3.58e-3 * 400) * 400)
+    assert pyo.value(unit.power_electrical_relation[0].body) == pytest.approx(0.0)
+
+
+@pytest.mark.unit
+def test_power_relation_is_exact_at_the_rated_current():
+    """The Taylor expansion touches the exact cell power at the rated current."""
+    _, unit = _smelter("linear")
+    unit.current[0].set_value(500.0)
+    rated_kw = (2.16 + 3.58e-3 * 500) * 500
+    unit.power_electrical[0].set_value(rated_kw)
+    assert pyo.value(unit.power_electrical_relation[0].body) == pytest.approx(0.0)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("current_ka", "relative_error"), [(350.0, 0.0674), (550.0, 0.0039)]
+)
+def test_taylor_power_error_at_the_ends_of_the_current_range(
+    current_ka, relative_error
+):
+    """The expansion under-estimates the exact power by the documented amount."""
+    _, unit = _smelter("linear")
+    unit.current[0].set_value(current_ka)
+    exact_kw = (2.16 + 3.58e-3 * current_ka) * current_ka
+    unit.power_electrical[0].set_value(exact_kw)
+    # The residual of the relation, P_exact - P_taylor, as a share of the exact power.
+    residual = pyo.value(unit.power_electrical_relation[0].body)
+    assert residual / exact_kw == pytest.approx(relative_error, abs=5e-5)
+
+
+@pytest.mark.unit
+def test_reference_resistances_make_the_initial_state_a_steady_state():
+    """At the rated current the default ETP cell holds its initial bath temperature."""
+    m, unit = _smelter("etp", n=2)
+    unit.current[0].set_value(500.0)
+    unit.power_electrical[0].set_value((2.16 + 3.58e-3 * 500) * 500)
+    unit.bath_temperature[0].set_value(966 + _C)
+    residual = pyo.value(unit.bath_temperature_balance[0].body)
+    assert residual == pytest.approx(0.0, abs=1e-9)
+
+
+@pytest.mark.unit
+def test_reference_heat_loss_splits_55_30_15():
+    """Top, side and bottom carry the heat loss in the tuned shares."""
+    heat_loss = corr.cell_heat_loss(
+        current_ka=500.0,
+        emf_v=2.16,
+        voltage_slope_v_per_ka=3.58e-3,
+        current_efficiency=0.93,
+        reaction_heat_kwh_per_kg=6.6,
+    )
+    assert heat_loss == pytest.approx(1975e3 - 1029.8175e3, rel=1e-6)
+    resistances = corr.steady_state_resistances(
+        heat_loss_w=heat_loss,
+        bath_temperature=966 + _C,
+        gas_temperature=50 + _C,
+        ambient_temperature=30 + _C,
+        lining_temperature=680 + _C,
+        liquidus_temperature=corr.reference_liquidus_temperature(),
+        ledge_thickness=0.09,
+        ledge_slope=1 / (1.5 * 20.16),
+    )
+    top = (966 - 50) / resistances.bath_gas
+    assert top / heat_loss == pytest.approx(0.55)
+    # Paper Table II quotes these to four digits.
+    assert resistances.bath_gas == pytest.approx(1.762e-3, rel=1e-3)
+    assert resistances.bath_ledge == pytest.approx(4.350e-5, rel=1e-3)
+    assert resistances.metal_lining == pytest.approx(2.017e-3, rel=1e-3)
+    assert resistances.lining_ambient == pytest.approx(4.585e-3, rel=1e-3)
+    assert resistances.ledge_intercept == pytest.approx(2.813e-4, rel=1e-3)
+
+
+@pytest.mark.unit
+def test_liquidus_of_the_reference_bath():
+    """The reference bath freezes near 953.67 degC (paper Table II)."""
+    assert corr.reference_liquidus_temperature() - _C == pytest.approx(953.67, abs=0.01)
+
+
+@pytest.mark.unit
+def test_linear_gain_follows_the_response_time():
+    """Halving linear_response_time halves the temperature response."""
+    m, unit = _smelter("linear", n=2, linear_response_time=0.5 * pyunits.hr)
+    unit.current[0].set_value(475.0)
+    unit.power_electrical[0].set_value(_POWER_475_KW)
+    unit.bath_temperature[0].set_value(966 + _C - 9.2718892686 / 2)
+    assert pyo.value(unit.bath_temperature_balance[0].body) == pytest.approx(
+        0.0, abs=1e-8
+    )
+
+
+# -- configuration errors ----------------------------------------------------
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("options", "field"),
+    [
+        ({"fidelity": "tmc"}, "fidelity"),
+        ({"n_cells": 0}, "n_cells"),
+        ({"n_cells": 2.5}, "n_cells"),
+        ({"n_cells": True}, "n_cells"),
+        ({"rated_current": -1 * pyunits.kA}, "rated_current"),
+        ({"rated_current": 500.0}, "rated_current"),
+        ({"rated_current": 500 * pyunits.V}, "rated_current"),
+        ({"min_current_fraction": 0}, "min_current_fraction"),
+        ({"max_current_fraction": "high"}, "max_current_fraction"),
+        ({"current_efficiency": 1.2}, "current_efficiency"),
+        ({"current_efficiency": 0.0}, "current_efficiency"),
+        ({"bath_mass": 0 * pyunits.kg}, "bath_mass"),
+        ({"cell_voltage_slope": float("nan") * pyunits.V / pyunits.kA}, "slope"),
+        ({"linear_response_time": -1 * pyunits.hr}, "linear_response_time"),
+        ({"bath_gas_resistance": -1 * pyunits.K / pyunits.W}, "bath_gas_resistance"),
+    ],
+)
+def test_bad_option_is_rejected_by_name(options, field):
+    """An invalid option raises through the config domain, naming the field.
+
+    Pyomo wraps the FlexConfigError of a ConfigValue domain in a ValueError.
+    """
+    m = dummy_time_block(3)
+    with pytest.raises(ValueError, match=field):
+        m.unit = AluminumSmelter(**options)
+
+
+@pytest.mark.unit
+def test_inverted_current_range_raises():
+    """min_current_fraction must be below max_current_fraction."""
+    m = dummy_time_block(3)
+    with pytest.raises(FlexConfigError, match="min_current_fraction"):
+        m.unit = AluminumSmelter(min_current_fraction=1.2, max_current_fraction=1.1)
+
+
+@pytest.mark.unit
+def test_inverted_bath_window_raises():
+    """min_bath_temperature must be below max_bath_temperature."""
+    m = dummy_time_block(3)
+    with pytest.raises(FlexConfigError, match="min_bath_temperature"):
+        m.unit = AluminumSmelter(
+            min_bath_temperature=(970 + _C) * pyunits.K,
+            max_bath_temperature=(950 + _C) * pyunits.K,
+        )
+
+
+@pytest.mark.unit
+def test_initial_bath_temperature_outside_the_window_raises():
+    """A cell that starts outside its safety window cannot be scheduled."""
+    m = dummy_time_block(3)
+    with pytest.raises(FlexConfigError, match="initial_bath_temperature"):
+        m.unit = AluminumSmelter(initial_bath_temperature=(980 + _C) * pyunits.K)
+
+
+# -- solves ------------------------------------------------------------------
+
+_HOURLY_PROFILE_KA = [500, 500, 485, 480, 480, 495, 505, 500]
+
+
+def _cross_step_run(fidelity, step_minutes):
+    """Solve the 8 h profile held within each hour at one time step."""
+    m = _time_model(8, step_minutes)
+    m.unit = AluminumSmelter(fidelity=fidelity)
+    dt_hours = step_minutes / 60
+    for t in m.time_block.time_index:
+        m.unit.current[t].fix(_HOURLY_PROFILE_KA[int(t * dt_hours)])
+    assert_optimal_termination(get_solver(m).solve(m))
+    n = m.time_block.n_points
+    return {
+        "energy_kwh": sum(pyo.value(m.unit.power_electrical[t]) for t in range(n))
+        * dt_hours,
+        "aluminium_kg": sum(pyo.value(m.unit.aluminium_output[t]) for t in range(n))
+        * dt_hours,
+        "alumina_kg": sum(pyo.value(m.unit.alumina_feed[t]) for t in range(n))
+        * dt_hours,
+        "final_temperature_k": pyo.value(m.unit.bath_temperature[n - 1]),
+    }
+
+
+@pytest.mark.component
+@pytest.mark.parametrize("fidelity", ["linear", "etp"])
+def test_same_profile_gives_the_same_totals_at_every_time_step(fidelity):
+    """5 min, 15 min and 1 h agree on energy, metal and alumina; states agree to a
+    discretisation error that shrinks with the step."""
+    runs = {step: _cross_step_run(fidelity, step) for step in (60, 15, 5)}
+    for key in ("energy_kwh", "aluminium_kg", "alumina_kg"):
+        reference = runs[60][key]
+        assert runs[15][key] == pytest.approx(reference, rel=1e-9)
+        assert runs[5][key] == pytest.approx(reference, rel=1e-9)
+
+    final = {step: runs[step]["final_temperature_k"] for step in runs}
+    if fidelity == "linear":
+        # No time integration: the map from power to temperature is static.
+        assert final[15] == pytest.approx(final[60], abs=1e-6)
+        assert final[5] == pytest.approx(final[60], abs=1e-6)
+    else:
+        assert abs(final[5] - final[60]) < 0.5
+        assert abs(final[5] - final[15]) < abs(final[15] - final[60])
+
+
+@pytest.mark.component
+def test_one_hour_at_475_ka_matches_the_hand_calculation():
+    """The worked example of the model page, ETP at a 1 h step: 960.42 degC."""
+    m = _time_model(2, 60)
+    m.unit = AluminumSmelter(fidelity="etp")
+    _fix_current(m.unit, 475.0)
+    assert_optimal_termination(get_solver(m).solve(m))
+    assert pyo.value(m.unit.power_electrical[0]) == pytest.approx(_POWER_475_KW)
+    assert pyo.value(m.unit.bath_temperature[0]) - _C == pytest.approx(
+        960.423, abs=1e-3
+    )
+
+
+# Hourly price shape of a generic time-of-use tariff: cheap night, a midday
+# shoulder, an evening peak.
+_TOU_PRICE = [0.3] * 8 + [0.7] * 9 + [1.2] * 5 + [0.7] * 2
+
+
+def _day_ahead_model(fidelity, step_minutes):
+    """Minimise the energy bill of one cell over 24 h at the rated daily output."""
+    m = _time_model(24, step_minutes)
+    steps_per_hour = 60 // step_minutes
+    prices = [p for p in _TOU_PRICE for _ in range(steps_per_hour)]
+    m.costing = FlexCosting(
+        time_block=m.time_block,
+        energy_prices={"electrical": prices},
+    )
+    m.unit = AluminumSmelter(fidelity=fidelity, costing_package=m.costing)
+    m.costing.cost_process()
+    rated_daily_kg = 156.032958 * 24
+    n = m.time_block.n_points
+    dt_hours = step_minutes / 60
+
+    @m.Constraint(doc="Daily aluminium at least the rated output.")
+    def daily_output(b):
+        return sum(b.unit.aluminium_output[t] for t in range(n)) * dt_hours >= (
+            rated_daily_kg * pyunits.kg / pyunits.hr
+        )
+
+    m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
+    return m
+
+
+@pytest.mark.component
+@pytest.mark.parametrize("fidelity", ["linear", "etp"])
+@pytest.mark.parametrize("step_minutes", [60, 15])
+def test_day_ahead_tou_schedule_shifts_load_inside_the_safety_window(
+    fidelity, step_minutes
+):
+    """Cheaper than holding the rated current, same metal, bath inside its window."""
+    m = _day_ahead_model(fidelity, step_minutes)
+    assert classify(m) is ProblemClass.LP
+    assert_optimal_termination(get_solver(m).solve(m))
+
+    n = m.time_block.n_points
+    dt_hours = step_minutes / 60
+    steps_per_hour = 60 // step_minutes
+    rated_power_kw = (2.16 + 3.58e-3 * 500) * 500
+    baseline = sum(
+        _TOU_PRICE[t // steps_per_hour] * rated_power_kw * dt_hours for t in range(n)
+    )
+    cost = pyo.value(m.objective)
+    assert cost < baseline - 1.0
+
+    aluminium = sum(pyo.value(m.unit.aluminium_output[t]) for t in range(n)) * dt_hours
+    assert aluminium >= 156.032958 * 24 - 1e-3
+    for t in range(n):
+        assert (
+            950 + _C - 1e-6 <= pyo.value(m.unit.bath_temperature[t]) <= 970 + _C + 1e-6
+        )
+        assert 350 - 1e-6 <= pyo.value(m.unit.current[t]) <= 550 + 1e-6
+    # It runs harder in the cheap night hours than in the evening peak.
+    night = pyo.value(m.unit.current[0])
+    peak = pyo.value(m.unit.current[19 * steps_per_hour])
+    assert night > peak
+
+
+@pytest.mark.component
+def test_costing_prices_the_smelter_power():
+    """The costed bill is the price times the potline power times dt."""
+    m = _day_ahead_model("linear", 60)
+    for t in range(24):
+        m.unit.current[t].fix(500.0)
+    m.daily_output.deactivate()
+    assert_optimal_termination(get_solver(m).solve(m))
+    expected = sum(price * 1975.0 for price in _TOU_PRICE)
+    assert pyo.value(m.objective) == pytest.approx(expected, rel=1e-9)
+
+
+@pytest.mark.unit
+def test_registry_lists_the_unit_for_costing():
+    """iter_io_registry finds the power Var that FlexCosting aggregates."""
+    m = dummy_time_block(3)
+    m.costing = FlexCosting(
+        time_block=m.time_block,
+        energy_prices={"electrical": 0.1 * currency_units("USD") / pyunits.kWh},
+    )
+    m.unit = AluminumSmelter(costing_package=m.costing)
+    names = [
+        record.name for _, registry in iter_io_registry(m) for record in registry.power
+    ]
+    assert nm.POWER_ELECTRICAL in names

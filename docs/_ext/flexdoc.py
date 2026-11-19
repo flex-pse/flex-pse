@@ -46,6 +46,7 @@ from flexops.unit_models.datacenter import Server
 from flexops.unit_models.general.battery import BatteryModel
 from flexops.unit_models.general.pump import Pump
 from flexops.unit_models.general.tank import Tank
+from flexops.unit_models.metals.aluminum_smelter import AluminumSmelter
 from flexops.unit_models.powergeneration.combustor import Combustor
 from flexops.unit_models.powergeneration.generic_renewables import GenericRenewables
 from flexops.unit_models.thermalmanagement import SpaceCooling
@@ -184,6 +185,12 @@ def _build_cooling(cls):
     return m, m.unit
 
 
+def _build_aluminum_smelter():
+    m = dummy_time_block(3)
+    m.unit = AluminumSmelter(fidelity="etp")
+    return m, m.unit
+
+
 def _build_electrolyzer(cls):
     m = dummy_time_block(3)
     m._gas_pkg = SimpleGasFlow()
@@ -211,6 +218,7 @@ _BUILDERS: dict[type, Callable[[], tuple[Any, Any]]] = {
     Electrolyzer: lambda: _build_electrolyzer(Electrolyzer),
     WaterElectrolyzer: lambda: _build_electrolyzer(WaterElectrolyzer),
     CO2Electrolyzer: lambda: _build_electrolyzer(CO2Electrolyzer),
+    AluminumSmelter: _build_aluminum_smelter,
     Server: _build_server,
     SpaceCooling: lambda: _build_cooling(SpaceCooling),
 }

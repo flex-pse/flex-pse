@@ -17,6 +17,7 @@ from flexops.unit_models.general.battery import BatteryModel
 from flexops.unit_models.general.grid_connection import GridConnection
 from flexops.unit_models.general.pump import Pump
 from flexops.unit_models.general.tank import Tank
+from flexops.unit_models.metals.aluminum_smelter import AluminumSmelter
 from flexops.unit_models.powergeneration.boiler import Boiler
 from flexops.unit_models.powergeneration.combustor import Combustor
 from flexops.unit_models.powergeneration.generic_renewables import GenericRenewables
@@ -30,6 +31,7 @@ from flexops.unit_models.watertreatment.electrolyzer import (
 from flexops.unit_models.watertreatment.reverseosmosis import ReverseOsmosis
 
 __all__ = [
+    "AluminumSmelter",
     "BatteryModel",
     "Boiler",
     "CO2Electrolyzer",
