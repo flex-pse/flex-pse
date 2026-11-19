@@ -1,10 +1,10 @@
-"""AluminumSmelter: a potline of aluminium reduction cells (Hall-Heroult).
+"""AluminumSmelter: a potline of aluminum reduction cells (Hall-Heroult).
 
 The unit has no fluid ports and no property package: a smelter is an energy
 load whose lever is the cell current ``current[t]`` (kA, the same in every cell
-of the series circuit). Power, aluminium, alumina use and the bath temperature
+of the series circuit). Power, aluminum, alumina use and the bath temperature
 follow from it. States are per cell; ``power_electrical``, ``alumina_feed`` and
-``aluminium_output`` are for the whole potline (``n_cells`` cells).
+``aluminum_output`` are for the whole potline (``n_cells`` cells).
 
 Fidelity (``fidelity=``), simplest first:
 
@@ -19,7 +19,7 @@ the current range as variable bounds. It does not limit how fast the current may
 change; add that with the ramp logic (``add_ramp_rate``) or a regulation rule at
 the plant level.
 
-Time is discretised by backward Euler against ``time_block.dt``, so the unit is
+Time is discretized by backward Euler against ``time_block.dt``, so the unit is
 stable and consistent at any step.
 
 References:
@@ -53,7 +53,7 @@ _RATED_CURRENT_KA = 500.0
 _CELL_EMF_V = 2.16
 _CELL_VOLTAGE_SLOPE_V_PER_KA = 3.58e-3
 _CURRENT_EFFICIENCY = 0.93
-# Heat absorbed per kg of aluminium: reaction plus feed preheating, the two terms
+# Heat absorbed per kg of aluminum: reaction plus feed preheating, the two terms
 # of paper eq. (24) as coded by the authors (1.126 + 5.474 kWh/kg).
 _REACTION_HEAT_KWH_PER_KG = 6.6
 _BATH_TEMPERATURE_C = 966.0
@@ -240,7 +240,7 @@ def _declare_resistances(config) -> None:
 
 @declare_process_block_class("AluminumSmelter")
 class AluminumSmelterData(OpsBlockData):
-    """A potline of aluminium reduction cells with a thermal safety window.
+    """A potline of aluminum reduction cells with a thermal safety window.
 
     Config:
         ``fidelity`` (default ``"linear"``): ``"linear"`` or ``"etp"``.
@@ -249,7 +249,7 @@ class AluminumSmelterData(OpsBlockData):
         ``rated_current``, ``min_current_fraction``, ``max_current_fraction``:
         the current range, as bounds on ``current``.
         ``cell_emf``, ``cell_voltage_slope``: the cell voltage ``emf + slope * I``.
-        ``current_efficiency``: share of the charge that makes aluminium.
+        ``current_efficiency``: share of the charge that makes aluminum.
         ``bath_mass``, ``bath_specific_heat``, ``metal_heat_capacity``: thermal
         mass of one cell.
         ``initial_bath_temperature``, ``min_bath_temperature``,
@@ -261,6 +261,13 @@ class AluminumSmelterData(OpsBlockData):
         ``metal_lining_resistance``, ``lining_ambient_resistance``,
         ``ledge_resistance_slope``, ``ledge_resistance_intercept`` (``"etp"``):
         the heat-loss network of the cell.
+
+    The unit never has a status. Its Taylor power law has a non-zero intercept,
+    which ``CONTRIBUTING.md`` says to tie to a status, but a potline is not
+    switched off in scheduling and ``current`` is bounded below by
+    ``min_current_fraction * rated_current`` > 0, so the law is only evaluated
+    where it is valid. ``allows_status_element = False`` refuses a spec ``status``
+    element.
 
     Defaults describe the reference cell of the paper's case study (500 kA, about
     2 MW per cell). Every thermal parameter is a fixed Var that parameter
@@ -331,7 +338,7 @@ class AluminumSmelterData(OpsBlockData):
         ConfigValue(
             default=_CURRENT_EFFICIENCY,
             domain=_efficiency_domain,
-            description="Share of the charge that makes aluminium (Faraday's "
+            description="Share of the charge that makes aluminum (Faraday's "
             "law); also sets the alumina fed and the reaction heat.",
         ),
     )
@@ -354,7 +361,7 @@ class AluminumSmelterData(OpsBlockData):
         "metal_heat_capacity",
         4.4528e7 * pyunits.J / pyunits.K,
         pyunits.J / pyunits.K,
-        "Heat capacity of the aluminium pad in one cell. The bath node lumps "
+        "Heat capacity of the aluminum pad in one cell. The bath node lumps "
         "it with the electrolyte.",
     )
     _declare_quantity(
@@ -413,7 +420,7 @@ class AluminumSmelterData(OpsBlockData):
         "reaction_heat",
         _REACTION_HEAT_KWH_PER_KG * pyunits.kWh / pyunits.kg,
         pyunits.kWh / pyunits.kg,
-        "'etp' only: heat absorbed per kg of aluminium made, the reduction "
+        "'etp' only: heat absorbed per kg of aluminum made, the reduction "
         "reaction plus the preheating of the feed.",
     )
     _declare_resistances(CONFIG)
@@ -501,7 +508,7 @@ class AluminumSmelterData(OpsBlockData):
             "current_efficiency",
             cfg.current_efficiency,
             pyunits.dimensionless,
-            "Share of the charge that makes aluminium.",
+            "Share of the charge that makes aluminum.",
             bounds=(0.0, 1.0),
         )
 
@@ -526,7 +533,7 @@ class AluminumSmelterData(OpsBlockData):
             "metal_heat_capacity",
             cfg.metal_heat_capacity,
             pyunits.J / pyunits.K,
-            "Heat capacity of the aluminium pad in one cell.",
+            "Heat capacity of the aluminum pad in one cell.",
             bounds=(0.0, None),
         )
         self.declare_process_parameter(
@@ -559,7 +566,7 @@ class AluminumSmelterData(OpsBlockData):
             "reaction_heat",
             cfg.reaction_heat,
             pyunits.kWh / pyunits.kg,
-            "Heat absorbed per kg of aluminium made (reaction plus feed preheating).",
+            "Heat absorbed per kg of aluminum made (reaction plus feed preheating).",
             bounds=(0.0, None),
         )
         for name, doc in (
@@ -593,7 +600,7 @@ class AluminumSmelterData(OpsBlockData):
 
     # ----------------------------------------------------- power and flows
     def _build_power_and_flows(self, tb) -> None:
-        """Current, Taylor power law, alumina feed and aluminium output."""
+        """Current, Taylor power law, alumina feed and aluminum output."""
         cfg = self.config
         n_cells = cfg.n_cells
         rated_ka = _quantity(cfg.rated_current, pyunits.kA)
@@ -629,9 +636,9 @@ class AluminumSmelterData(OpsBlockData):
         self.register_relation(self.power_electrical_relation, power)
 
         faraday = corr.FARADAY * pyunits.C / pyunits.mol
-        electrons = corr.ELECTRONS_PER_ALUMINIUM
+        electrons = corr.ELECTRONS_PER_ALUMINUM
         alumina_per_charge = corr.MOLAR_MASS_ALUMINA * pyunits.kg / pyunits.mol
-        aluminium_per_charge = corr.MOLAR_MASS_ALUMINIUM * pyunits.kg / pyunits.mol
+        aluminum_per_charge = corr.MOLAR_MASS_ALUMINUM * pyunits.kg / pyunits.mol
 
         self.alumina_feed = pyo.Var(
             tb.time_index,
@@ -640,19 +647,19 @@ class AluminumSmelterData(OpsBlockData):
             units=pyunits.kg / pyunits.hr,
             doc="Alumina fed to all cells (boundary flow).",
         )
-        self.aluminium_output = pyo.Var(
+        self.aluminum_output = pyo.Var(
             tb.time_index,
             initialize=0.0,
             bounds=(0.0, None),
             units=pyunits.kg / pyunits.hr,
-            doc="Aluminium produced by all cells (boundary flow).",
+            doc="Aluminum produced by all cells (boundary flow).",
         )
 
         @self.Constraint(
             tb.time_index,
             doc="Alumina fed replaces what the reduction consumes at the rated "
             "current efficiency: each mole of alumina yields two moles of "
-            "aluminium, so it takes 2 z F of charge.",
+            "aluminum, so it takes 2 z F of charge.",
         )
         def alumina_feed_relation(b, t):
             consumed = (
@@ -667,27 +674,27 @@ class AluminumSmelterData(OpsBlockData):
 
         @self.Constraint(
             tb.time_index,
-            doc="Faraday's law: aluminium made is proportional to the current "
+            doc="Faraday's law: aluminum made is proportional to the current "
             "that is efficient, summed over the cells.",
         )
-        def aluminium_output_relation(b, t):
+        def aluminum_output_relation(b, t):
             produced = (
                 b.current[t]
                 * b.current_efficiency
-                * aluminium_per_charge
+                * aluminum_per_charge
                 / (electrons * faraday)
             )
-            return b.aluminium_output[t] == n_cells * pyunits.convert(
+            return b.aluminum_output[t] == n_cells * pyunits.convert(
                 produced, pyunits.kg / pyunits.hr
             )
 
         self.register_relation(self.alumina_feed_relation, self.alumina_feed)
-        self.register_relation(self.aluminium_output_relation, self.aluminium_output)
+        self.register_relation(self.aluminum_output_relation, self.aluminum_output)
         self.register_boundary_flow(
             self.alumina_feed, resource="alumina", kind=BoundaryKind.FEED
         )
         self.register_boundary_flow(
-            self.aluminium_output, resource="aluminium", kind=BoundaryKind.PRODUCT
+            self.aluminum_output, resource="aluminum", kind=BoundaryKind.PRODUCT
         )
 
     # ------------------------------------------------------------- bath states
@@ -790,7 +797,7 @@ class AluminumSmelterData(OpsBlockData):
         bottom_resistance = (
             self.metal_lining_resistance + self.lining_ambient_resistance
         )
-        aluminium_per_charge = corr.MOLAR_MASS_ALUMINIUM * pyunits.kg / pyunits.mol
+        aluminum_per_charge = corr.MOLAR_MASS_ALUMINUM * pyunits.kg / pyunits.mol
         faraday = corr.FARADAY * pyunits.C / pyunits.mol
 
         @self.Constraint(
@@ -805,14 +812,14 @@ class AluminumSmelterData(OpsBlockData):
                 + (temperature - b.ambient_temperature) / side_resistance
                 + (temperature - b.ambient_temperature) / bottom_resistance
             )
-            aluminium = (
+            aluminum = (
                 b.current[t]
                 * b.current_efficiency
-                * aluminium_per_charge
-                / (corr.ELECTRONS_PER_ALUMINIUM * faraday)
+                * aluminum_per_charge
+                / (corr.ELECTRONS_PER_ALUMINUM * faraday)
             )
             reaction = b.reaction_heat * pyunits.convert(
-                aluminium, pyunits.kg / pyunits.hr
+                aluminum, pyunits.kg / pyunits.hr
             )
             heat_in = b.power_electrical[t] / n_cells
             heat_out = pyunits.convert(losses, pyunits.kW) + pyunits.convert(

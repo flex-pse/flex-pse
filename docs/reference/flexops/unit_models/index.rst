@@ -299,10 +299,10 @@ built as ``SpaceCooling(cop=5.0)``. Both values are placeholders to calibrate.
 
 .. currentmodule:: flexops.unit_models.metals.aluminum_smelter
 
-A potline of aluminium reduction cells, with no fluid ports. The decision is the
+A potline of aluminum reduction cells, with no fluid ports. The decision is the
 cell current, which sets the potline power (a first-order Taylor expansion of
 the cell voltage law, registered as ``power_electrical_relation``), the alumina
-feed and the aluminium output (both boundary flows) by Faraday's law, and the
+feed and the aluminum output (both boundary flows) by Faraday's law, and the
 bath temperature through a heat balance. The bath temperature and the current
 are bounded, so the safety window is a variable bound. ``fidelity="linear"``
 (the default) moves the bath temperature with the change in power;

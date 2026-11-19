@@ -1,4 +1,4 @@
-"""Closed-form relations of the aluminium reduction cell (plain floats, no Pyomo).
+"""Closed-form relations of the aluminum reduction cell (plain floats, no Pyomo).
 
 Compositions are in wt.%, temperatures in K, resistances in K/W.
 
@@ -23,8 +23,8 @@ from typing import NamedTuple
 KELVIN_OFFSET = 273.15
 
 FARADAY = 96485.0  # C/mol
-ELECTRONS_PER_ALUMINIUM = 3
-MOLAR_MASS_ALUMINIUM = 26.98e-3  # kg/mol
+ELECTRONS_PER_ALUMINUM = 3
+MOLAR_MASS_ALUMINUM = 26.98e-3  # kg/mol
 MOLAR_MASS_ALUMINA = 101.96e-3  # kg/mol
 
 # Bath composition of the reference cell, wt.% (paper Table II).
@@ -47,7 +47,7 @@ def liquidus_temperature(al2o3_wt, alf3_wt, caf2_wt, mgf2_wt):
 
     Args:
         al2o3_wt: Dissolved alumina, wt.%.
-        alf3_wt: Excess aluminium fluoride, wt.%.
+        alf3_wt: Excess aluminum fluoride, wt.%.
         caf2_wt: Calcium fluoride, wt.%.
         mgf2_wt: Magnesium fluoride, wt.%.
 
@@ -90,27 +90,27 @@ def cell_heat_loss(
     """Heat that one cell loses to its surroundings at steady state, in W.
 
     The electrical input ``(emf + slope * I) * I`` minus the heat the reduction
-    reaction absorbs, which is proportional to the aluminium made (Faraday's law).
+    reaction absorbs, which is proportional to the aluminum made (Faraday's law).
 
     Args:
         current_ka: Cell current, kA.
         emf_v: Back EMF of the cell voltage, V.
         voltage_slope_v_per_ka: Ohmic slope of the cell voltage, V/kA.
-        current_efficiency: Fraction of the charge that makes aluminium.
-        reaction_heat_kwh_per_kg: Heat absorbed per kg of aluminium, kWh/kg.
+        current_efficiency: Fraction of the charge that makes aluminum.
+        reaction_heat_kwh_per_kg: Heat absorbed per kg of aluminum, kWh/kg.
 
     Returns:
         The heat loss, W.
     """
     input_w = (emf_v + voltage_slope_v_per_ka * current_ka) * current_ka * 1e3
-    aluminium_kg_per_s = (
+    aluminum_kg_per_s = (
         current_ka
         * 1e3
         * current_efficiency
-        * MOLAR_MASS_ALUMINIUM
-        / (ELECTRONS_PER_ALUMINIUM * FARADAY)
+        * MOLAR_MASS_ALUMINUM
+        / (ELECTRONS_PER_ALUMINUM * FARADAY)
     )
-    reaction_w = reaction_heat_kwh_per_kg * 3600e3 * aluminium_kg_per_s
+    reaction_w = reaction_heat_kwh_per_kg * 3600e3 * aluminum_kg_per_s
     return input_w - reaction_w
 
 

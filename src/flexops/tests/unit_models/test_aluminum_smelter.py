@@ -20,7 +20,7 @@ _C = 273.15  # K at 0 degC
 # One cell at 475 kA, 5 % below rated: hand calculation of the worked example in
 # docs/explanation/aluminum_smelter_model.md.
 _POWER_475_KW = 1831.5  # 2.16 * 475 + 2 * 3.58e-3 * 500 * 475 - 3.58e-3 * 500**2
-_ALUMINIUM_475_KG_PER_H = 148.2313105664
+_ALUMINUM_475_KG_PER_H = 148.2313105664
 
 
 def _time_model(hours: float, step_minutes: float) -> pyo.ConcreteModel:
@@ -63,7 +63,7 @@ class TestAluminumSmelterLinear(UnitModelTestHarness):
     expected_dof = 0
     expected_solution = {
         **{f"power_electrical[{t}]": _POWER_475_KW for t in range(3)},
-        **{f"aluminium_output[{t}]": _ALUMINIUM_475_KG_PER_H for t in range(3)},
+        **{f"aluminum_output[{t}]": _ALUMINUM_475_KG_PER_H for t in range(3)},
         **{f"bath_temperature[{t}]": 966 + _C - 9.2718892686 for t in range(3)},
     }
     solution_rtol = 1e-6
@@ -124,7 +124,7 @@ def test_unit_has_no_status_and_no_ports():
 
 @pytest.mark.unit
 @pytest.mark.parametrize("fidelity", ["linear", "etp"])
-def test_power_alumina_and_aluminium_are_registered(fidelity):
+def test_power_alumina_and_aluminum_are_registered(fidelity):
     """Power, the two boundary flows and the swappable relations are registered."""
     _, unit = _smelter(fidelity)
     registry = unit._io_registry
@@ -133,12 +133,12 @@ def test_power_alumina_and_aluminium_are_registered(fidelity):
     ]
     assert {(r.name, r.resource, r.kind) for r in registry.boundary} == {
         ("alumina_feed", "alumina", BoundaryKind.FEED),
-        ("aluminium_output", "aluminium", BoundaryKind.PRODUCT),
+        ("aluminum_output", "aluminum", BoundaryKind.PRODUCT),
     }
     assert {r.name for r in registry.relations} == {
         "power_electrical_relation",
         "alumina_feed_relation",
-        "aluminium_output_relation",
+        "aluminum_output_relation",
     }
     inputs = [r.name for r in registry.io_variables if r.role == "input"]
     outputs = {r.name for r in registry.io_variables if r.role == "output"}
@@ -148,13 +148,13 @@ def test_power_alumina_and_aluminium_are_registered(fidelity):
 
 @pytest.mark.unit
 def test_boundary_flows_reach_the_plant_totals():
-    """A plant sums the smelter's alumina feed and aluminium into its totals."""
+    """A plant sums the smelter's alumina feed and aluminum into its totals."""
     m = dummy_time_block(3)
     m.plant = PlantBlock(time_block=m.time_block)
     m.plant.smelter = AluminumSmelter(n_cells=10)
     m.plant._build_aggregates()
     assert ("alumina", 0) in m.plant.total_feed
-    assert ("aluminium", 0) in m.plant.total_product
+    assert ("aluminum", 0) in m.plant.total_product
 
 
 @pytest.mark.unit
@@ -344,6 +344,23 @@ def test_bad_option_is_rejected_by_name(options, field):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("fraction", [0, 0.0, -0.1])
+def test_current_is_bounded_away_from_zero(fraction):
+    """min_current_fraction must be positive: the Taylor law has a non-zero
+    intercept and the unit has no status, so zero current is never admissible."""
+    m = dummy_time_block(3)
+    with pytest.raises(ValueError, match="min_current_fraction"):
+        m.unit = AluminumSmelter(min_current_fraction=fraction)
+
+
+@pytest.mark.unit
+def test_current_lower_bound_is_positive_by_default():
+    """With no status, the default current floor keeps the power law valid."""
+    _, unit = _smelter()
+    assert unit.current[0].lb > 0
+
+
+@pytest.mark.unit
 def test_inverted_current_range_raises():
     """min_current_fraction must be below max_current_fraction."""
     m = dummy_time_block(3)
@@ -387,7 +404,7 @@ def _cross_step_run(fidelity, step_minutes):
     return {
         "energy_kwh": sum(pyo.value(m.unit.power_electrical[t]) for t in range(n))
         * dt_hours,
-        "aluminium_kg": sum(pyo.value(m.unit.aluminium_output[t]) for t in range(n))
+        "aluminum_kg": sum(pyo.value(m.unit.aluminum_output[t]) for t in range(n))
         * dt_hours,
         "alumina_kg": sum(pyo.value(m.unit.alumina_feed[t]) for t in range(n))
         * dt_hours,
@@ -399,9 +416,9 @@ def _cross_step_run(fidelity, step_minutes):
 @pytest.mark.parametrize("fidelity", ["linear", "etp"])
 def test_same_profile_gives_the_same_totals_at_every_time_step(fidelity):
     """5 min, 15 min and 1 h agree on energy, metal and alumina; states agree to a
-    discretisation error that shrinks with the step."""
+    discretization error that shrinks with the step."""
     runs = {step: _cross_step_run(fidelity, step) for step in (60, 15, 5)}
-    for key in ("energy_kwh", "aluminium_kg", "alumina_kg"):
+    for key in ("energy_kwh", "aluminum_kg", "alumina_kg"):
         reference = runs[60][key]
         assert runs[15][key] == pytest.approx(reference, rel=1e-9)
         assert runs[5][key] == pytest.approx(reference, rel=1e-9)
@@ -435,7 +452,7 @@ _TOU_PRICE = [0.3] * 8 + [0.7] * 9 + [1.2] * 5 + [0.7] * 2
 
 
 def _day_ahead_model(fidelity, step_minutes):
-    """Minimise the energy bill of one cell over 24 h at the rated daily output."""
+    """Minimize the energy bill of one cell over 24 h at the rated daily output."""
     m = _time_model(24, step_minutes)
     steps_per_hour = 60 // step_minutes
     prices = [p for p in _TOU_PRICE for _ in range(steps_per_hour)]
@@ -449,9 +466,9 @@ def _day_ahead_model(fidelity, step_minutes):
     n = m.time_block.n_points
     dt_hours = step_minutes / 60
 
-    @m.Constraint(doc="Daily aluminium at least the rated output.")
+    @m.Constraint(doc="Daily aluminum at least the rated output.")
     def daily_output(b):
-        return sum(b.unit.aluminium_output[t] for t in range(n)) * dt_hours >= (
+        return sum(b.unit.aluminum_output[t] for t in range(n)) * dt_hours >= (
             rated_daily_kg * pyunits.kg / pyunits.hr
         )
 
@@ -480,8 +497,8 @@ def test_day_ahead_tou_schedule_shifts_load_inside_the_safety_window(
     cost = pyo.value(m.objective)
     assert cost < baseline - 1.0
 
-    aluminium = sum(pyo.value(m.unit.aluminium_output[t]) for t in range(n)) * dt_hours
-    assert aluminium >= 156.032958 * 24 - 1e-3
+    aluminum = sum(pyo.value(m.unit.aluminum_output[t]) for t in range(n)) * dt_hours
+    assert aluminum >= 156.032958 * 24 - 1e-3
     for t in range(n):
         assert (
             950 + _C - 1e-6 <= pyo.value(m.unit.bath_temperature[t]) <= 970 + _C + 1e-6

@@ -13,14 +13,24 @@ part of the unit yet.
 
 ## What the unit represents
 
-A potline of `n_cells` identical aluminium reduction cells in series. The unit
+A potline of `n_cells` identical aluminum reduction cells in series. The unit
 boundary is the electrical connection of the potline plus two material flows:
 
 | Boundary | Direction | Carries | Model name |
 |---|---|---|---|
 | electrical connection | in | potline power | `power_electrical[t]` (kW) |
 | alumina feed | in | alumina to the bath, all cells | `alumina_feed[t]` (kg/h), a `FEED` boundary flow |
-| aluminium | out | metal produced, all cells | `aluminium_output[t]` (kg/h), a `PRODUCT` boundary flow |
+| aluminum | out | metal produced, all cells | `aluminum_output[t]` (kg/h), a `PRODUCT` boundary flow |
+
+A Hall-Héroult cell is an electrolyzer, and the unit shares its physics with
+{class}`~flexops.unit_models.electrolyzer.Electrolyzer` (see
+[the electrolyzer page](electrolyzer_model.md)): Faraday's law sets the metal made
+from the charge, and the power is voltage times current. `current_efficiency`
+here plays the role of `ElectrochemicalProduct.faradaic_efficiency` there;
+"current efficiency" is the term smelting uses. It is a separate unit because
+`Electrolyzer` is built around aqueous and gas streams at a fixed
+`operating_temperature`, while a smelter has no streams and needs a bath
+temperature that evolves in time.
 
 The unit has no fluid ports and no property package, and it sets
 `allows_status_element = False`: a cell is never switched off, it is modulated.
@@ -36,6 +46,24 @@ balance is what limits how far. The bath must stay inside a narrow window
 (950 to 970 °C by default): too cold and the bath freezes, too hot and the
 protective side ledge melts away. A constant energy intensity cannot express
 that limit.
+
+### Why there is no status
+
+The Taylor expansion of the power law below has a non-zero intercept,
+{math}`-n_c \, r I_N^2` (about -895 kW per cell). `CONTRIBUTING.md` asks that an
+affine law be written as {math}`P = a Q + b \cdot status` and that a unit with an
+intercept require a status, so that the intercept switches off with the unit.
+That rule does not apply here, for two reasons:
+
+- A potline is not switched off in scheduling. Letting a cell freeze is not a
+  dispatch decision; it takes weeks to restart.
+- `current` is bounded below by `min_current_fraction` times `rated_current`
+  (350 kA by default), and `min_current_fraction` must be positive. So the law is
+  only ever evaluated where it is valid and positive, and there is no off state
+  for the intercept to leak into.
+
+`allows_status_element = False` makes `build_model` reject a spec `status` element
+aimed at the unit.
 
 ## Fidelities
 
@@ -63,16 +91,16 @@ better.
 | {math}`E` | back EMF of the cell voltage | V | parameter | `cell_emf` |
 | {math}`r` | ohmic slope, {math}`V = E + r I` | V/kA | parameter | `cell_voltage_slope` |
 | {math}`P[t]` | electrical power of the whole potline | kW | derived | `power_electrical[t]` |
-| {math}`F`, {math}`z` | Faraday constant, electrons per aluminium atom | C/mol, – | constants | – |
+| {math}`F`, {math}`z` | Faraday constant, electrons per aluminum atom | C/mol, – | constants | – |
 | {math}`M_{Al}`, {math}`M_{Al_2O_3}` | molar masses | kg/mol | constants | – |
 | {math}`\eta` | current efficiency | – | parameter | `current_efficiency` |
-| {math}`\dot m_{Al}[t]` | aluminium production, whole potline | kg/h | derived | `aluminium_output[t]` |
+| {math}`\dot m_{Al}[t]` | aluminum production, whole potline | kg/h | derived | `aluminum_output[t]` |
 | {math}`\dot m_{feed}[t]` | alumina fed, whole potline | kg/h | derived | `alumina_feed[t]` |
 | {math}`T_E[t]` | bath temperature at the end of step {math}`t` | K | state, bounded | `bath_temperature[t]` |
 | {math}`T_E[-1]` | bath temperature before step 0 | K | initial state | `initial_bath_temperature` |
 | {math}`m_E` | bath mass in one cell | kg | parameter | `bath_mass` |
 | {math}`c_E` | specific heat of the bath | J/(kg K) | parameter | `bath_specific_heat` |
-| {math}`m_M c_M` | heat capacity of the aluminium pad | J/K | parameter | `metal_heat_capacity` |
+| {math}`m_M c_M` | heat capacity of the aluminum pad | J/K | parameter | `metal_heat_capacity` |
 | {math}`C` | heat capacity of the bath node, {math}`m_E c_E + m_M c_M` | J/K | derived | – |
 | {math}`\tau` | time over which a change in power acts (`linear`) | h | parameter | `linear_response_time` |
 | {math}`P[-1]` | potline power before step 0 (`linear`) | kW | initial state | `initial_power_electrical` |
@@ -82,7 +110,7 @@ better.
 | {math}`R_{M\text{-}lin}`, {math}`R_{lin\text{-}amb}` | metal to lining, lining to ambient (`etp`) | K/W | parameters | `metal_lining_resistance`, `lining_ambient_resistance` |
 | {math}`k_L`, {math}`b_L` | ledge-to-ambient resistance {math}`R_{ledge}(L) = k_L L + b_L` (`etp`) | K/(W m), K/W | parameters | `ledge_resistance_slope`, `ledge_resistance_intercept` |
 | {math}`L_0` | ledge thickness, held fixed (`etp`) | m | parameter | `initial_ledge_thickness` |
-| {math}`w` | heat absorbed per kg of aluminium made (`etp`) | kWh/kg | parameter | `reaction_heat` |
+| {math}`w` | heat absorbed per kg of aluminum made (`etp`) | kWh/kg | parameter | `reaction_heat` |
 
 "Parameter" means a fixed scalar Var, not a `Param`: parameter estimation can
 regress the thermal ones from plant data by unfixing them. The rated current,
@@ -133,7 +161,7 @@ P[t] = n_c \left( E \, I[t] + 2 r I_N \, I[t] - r I_N^2 \right)
 
 This is registered as the relation `power_electrical_relation`, so a fitted
 polarization curve can replace it
-(see {meth}`~flexops.core.ops_block.OpsBlockData.swap_relation`). Aluminium
+(see {meth}`~flexops.core.ops_block.OpsBlockData.swap_relation`). Aluminum
 follows Faraday's law (paper eq. (21)), and the alumina fed replaces what the
 reduction consumes at the same efficiency:
 
@@ -143,9 +171,9 @@ reduction consumes at the same efficiency:
 \dot m_{feed}[t] = n_c \, \frac{M_{Al_2O_3}}{2 z F} \, \eta \, I[t]
 ```
 
-Both are registered relations (`aluminium_output_relation`,
+Both are registered relations (`aluminum_output_relation`,
 `alumina_feed_relation`). The two flows are registered as boundary flows, so a
-plant sums them into `total_feed["alumina", t]` and `total_product["aluminium", t]`
+plant sums them into `total_feed["alumina", t]` and `total_product["aluminum", t]`
 and `FlexCosting` can price them. The alumina feed follows the current; it is not
 a decision, and cell-level feed control is outside the model.
 
@@ -201,14 +229,14 @@ decay factor and can change sign, so it is stable at any step; what changes with
 the step is accuracy. The ETP bath of the reference cell relaxes slowly, with a
 time constant {math}`C / (g_{gas} + g_{side} + g_{bot})` of about 15 h, so backward
 Euler at one hour is already close. The same current profile at 5 min, 15 min and 1 h gives the same
-energy, aluminium and alumina exactly, and final states that agree within the
+energy, aluminum and alumina exactly, and final states that agree within the
 discretization error
 (`test_same_profile_gives_the_same_totals_at_every_time_step`):
 
 | Fidelity | quantity | 1 h | 15 min | 5 min |
 |---|---|---|---|---|
 | both | energy over 8 h (kWh per cell) | 15 484.3 | 15 484.3 | 15 484.3 |
-| both | aluminium over 8 h (kg per cell) | 1 231.1 | 1 231.1 | 1 231.1 |
+| both | aluminum over 8 h (kg per cell) | 1 231.1 | 1 231.1 | 1 231.1 |
 | `linear` | final bath temperature (°C) | 966.000 | 966.000 | 966.000 |
 | `etp` | final bath temperature (°C) | 956.497 | 956.334 | 956.297 |
 
@@ -264,7 +292,7 @@ the initial state of 966 °C. The model values are from the solved unit (HiGHS).
 | Quantity | Hand calculation | Model value |
 |---|---|---|
 | power | {math}`2.16 \cdot 475 + 2 \cdot 3.58\!\times\!10^{-3} \cdot 500 \cdot 475 - 3.58\!\times\!10^{-3} \cdot 500^2` | `power_electrical` = **1831.5 kW** (exact {math}`(E + rI)I`: 1833.7 kW) |
-| aluminium | {math}`475 \cdot 0.93 \cdot 0.02698 \cdot 3600 \cdot 1000 / (3 \cdot 96485)` | `aluminium_output` = **148.23 kg/h** |
+| aluminum | {math}`475 \cdot 0.93 \cdot 0.02698 \cdot 3600 \cdot 1000 / (3 \cdot 96485)` | `aluminum_output` = **148.23 kg/h** |
 | process heat | {math}`6.6 \text{ kWh/kg} \times 148.23 \text{ kg/h}` | 978.3 kW |
 | heat capacity | {math}`9324 \cdot 1200 + 4.4528 \times 10^7` | 55.717 MJ/K, {math}`\Delta t / C` = 0.06461 K/kW |
 | conductances | top 0.5675, side 0.3029, bottom 0.1515 | {math}`G` = 1.0219 kW/K |
@@ -285,7 +313,7 @@ solved model. These are the views that answer the usual questions:
 | When does the potline run hard, and when is it cut? | current next to the energy price | `current[t]`, tariff |
 | What does it cost? | potline power | `power_electrical[t]` (sent to costing) |
 | Is the cell inside its safety window? | bath temperature against its limits | `bath_temperature[t]` and its bounds |
-| How much metal is made, and how much alumina does it take? | production against rated | `aluminium_output[t]`, `alumina_feed[t]` |
+| How much metal is made, and how much alumina does it take? | production against rated | `aluminum_output[t]`, `alumina_feed[t]` |
 
 A schedule that rides the limit in the model can leave the window in the real
 cell, because the model is an approximation. Treat the bath-temperature bounds as
