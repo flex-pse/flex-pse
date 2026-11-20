@@ -198,7 +198,7 @@ def test_thermal_parameters_are_regressable_process_parameters():
 
 
 @pytest.mark.unit
-def test_safety_window_and_current_range_are_variable_bounds():
+def test_temperature_and_current_ranges_are_variable_bounds():
     """The unit owns its limits as Var bounds, not as constraints."""
     _, unit = _smelter("linear")
     assert unit.current[0].bounds == pytest.approx((350.0, 550.0))
@@ -642,7 +642,7 @@ def _day_ahead_model(fidelity, step_minutes):
 @pytest.mark.component
 @pytest.mark.parametrize("fidelity", ["linear", "etp"])
 @pytest.mark.parametrize("step_minutes", [60, 15])
-def test_day_ahead_tou_schedule_shifts_load_inside_the_safety_window(
+def test_day_ahead_tou_schedule_shifts_load_inside_the_temperature_bounds(
     fidelity, step_minutes
 ):
     """Cheaper than holding the rated current, same metal, bath inside its window."""

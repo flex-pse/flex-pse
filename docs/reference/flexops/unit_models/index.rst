@@ -302,12 +302,13 @@ built as ``SpaceCooling(cop=5.0)``. Both values are placeholders to calibrate.
 A potline of aluminum reduction cells, with no fluid ports. The decision is the
 cell current, which sets the potline power (a first-order Taylor expansion of
 the cell voltage law, registered as ``power_electrical_relation``), the alumina
-feed and the aluminum output (both boundary flows) by Faraday's law, and the
-bath temperature through a heat balance. The bath temperature and the current
-are bounded, so the safety window is a variable bound. ``fidelity="linear"``
+feed (by stoichiometry) and the aluminum output (by Faraday's law), both
+boundary flows, and the bath temperature through a heat balance. The bath
+temperature and the current are bounded by variable bounds; the temperature
+bounds are the model's and do not certify a safe cell. ``fidelity="linear"``
 (the default) moves the bath temperature with the change in power;
 ``fidelity="etp"`` is a one-node backward-Euler energy balance with heat loss
-through the top, side and bottom. Both are linear programs at any time step.
+through the top, side and bottom. Both are linear programs at any time step, with the process parameters fixed.
 The unit does not limit how fast the current may change; add that with the
 ramp logic.
 

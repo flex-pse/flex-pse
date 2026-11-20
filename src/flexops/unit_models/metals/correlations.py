@@ -14,7 +14,7 @@ References:
     The liquidus correlation is the expression in ``matlab/Setup_base.m``, lines
     222 to 226, of tag ``v1.1.0`` of the public reproduction repository
     https://github.com/ruikelyu/thermal-mass-coupled-aluminum-smelting. It has no
-    LiF term. No other source is cited for it.
+    LiF term.
 """
 
 from typing import NamedTuple
