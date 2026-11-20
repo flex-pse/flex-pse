@@ -11,8 +11,10 @@ References:
     Shen et al., "Thermal-Mass Coupled Modeling and Optimal Scheduling of Aluminum
     Smelting Loads for Safe Demand Response Participation", *IEEE Trans. Smart
     Grid*, 2026, DOI 10.1109/TSG.2026.3736640 (Table II for the reference cell).
-    The liquidus correlation, with its coefficients, is the one in the reference
-    simulator the authors used for the paper's case study.
+    The liquidus correlation is the expression in ``matlab/Setup_base.m``, lines
+    222 to 226, of tag ``v1.1.0`` of the public reproduction repository
+    https://github.com/ruikelyu/thermal-mass-coupled-aluminum-smelting. It has no
+    LiF term. No other source is cited for it.
 """
 
 from typing import NamedTuple
@@ -24,7 +26,8 @@ ELECTRONS_PER_ALUMINUM = 3
 MOLAR_MASS_ALUMINUM = 26.98e-3  # kg/mol
 MOLAR_MASS_ALUMINA = 101.96e-3  # kg/mol
 
-# Bath composition of the reference cell, wt.% (paper Table II).
+# Bath composition of the reference cell, wt.% (paper Table II). LiF is part of the
+# composition but does not enter the liquidus correlation.
 REFERENCE_COMPOSITION_WT = {
     "al2o3": 3.0,
     "alf3": 11.0,
@@ -35,7 +38,8 @@ REFERENCE_COMPOSITION_WT = {
 
 # The steady-state heat loss of the reference cell leaves through the top, the
 # side ledge and the bottom in these shares. The split is a tuning choice of the
-# authors' reference code; the resistances of the paper's Table II follow from it.
+# authors' reference code and a modeling choice, not a measured value; the
+# resistances of the paper's Table II follow from it.
 HEAT_LOSS_SPLIT = {"top": 0.55, "side": 0.30, "bottom": 0.15}
 
 

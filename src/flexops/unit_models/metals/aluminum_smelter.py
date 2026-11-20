@@ -14,13 +14,16 @@ Fidelity (``fidelity=``), simplest first:
   heat loss through the top, side and bottom at a fixed bath mass and ledge.
   Linear in the variables (LP).
 
-Both are linear programs. The unit enforces the bath-temperature safety window and
-the current range as variable bounds. It does not limit how fast the current may
-change; add that with the ramp logic (``add_ramp_rate``) or a regulation rule at
-the plant level.
+Both are linear programs with the process parameters fixed and the registered
+relations unswapped. The unit enforces bounds on the bath temperature and on the
+current as variable bounds. The temperature bounds are the model's, not a
+certificate of a safe cell: neither fidelity tracks the superheat or the ledge.
+The unit does not limit how fast the current may change; add that with the ramp
+logic (``add_ramp_rate``) or a regulation rule at the plant level.
 
-Time is discretized by backward Euler against ``time_block.dt``, so the unit is
-stable and consistent at any step.
+``etp`` is discretized by backward Euler against ``time_block.dt``, so it is
+stable and consistent at any step. ``linear`` is a direct map from the change in
+power to the change in temperature, with no time integration.
 
 References:
     Shen et al., "Thermal-Mass Coupled Modeling and Optimal Scheduling of Aluminum
@@ -240,7 +243,7 @@ def _declare_resistances(config) -> None:
 
 @declare_process_block_class("AluminumSmelter")
 class AluminumSmelterData(OpsBlockData):
-    """A potline of aluminum reduction cells with a thermal safety window.
+    """A potline of aluminum reduction cells with bounds on its bath temperature.
 
     Config:
         ``fidelity`` (default ``"linear"``): ``"linear"`` or ``"etp"``.
@@ -253,9 +256,10 @@ class AluminumSmelterData(OpsBlockData):
         ``bath_mass``, ``bath_specific_heat``, ``metal_heat_capacity``: thermal
         mass of one cell.
         ``initial_bath_temperature``, ``min_bath_temperature``,
-        ``max_bath_temperature``: the starting bath temperature and its safety
-        window, as bounds on ``bath_temperature``.
-        ``linear_response_time`` (``"linear"``): see the model page.
+        ``max_bath_temperature``: the starting bath temperature and the model's
+        bounds on ``bath_temperature``. They are not a safety certificate (no
+        superheat or ledge is tracked).
+        ``linear_response_time`` (``"linear"``): a modeling choice, see the model page.
         ``ambient_temperature``, ``gas_temperature``, ``initial_ledge_thickness``,
         ``reaction_heat``, ``bath_gas_resistance``, ``bath_ledge_resistance``,
         ``metal_lining_resistance``, ``lining_ambient_resistance``,
@@ -269,9 +273,10 @@ class AluminumSmelterData(OpsBlockData):
     where it is valid. ``allows_status_element = False`` refuses a spec ``status``
     element.
 
-    Defaults describe the reference cell of the paper's case study (500 kA, about
-    2 MW per cell). Every thermal parameter is a fixed Var that parameter
-    estimation can regress.
+    Defaults describe one reference cell of the paper's case study (500 kA, about
+    2 MW; ``n_cells=1``, where the paper's potline has 280). The resistances, heat
+    capacities and the cell voltage law are fixed Vars that parameter estimation
+    can regress.
     """
 
     allows_status_element = False
@@ -376,15 +381,16 @@ class AluminumSmelterData(OpsBlockData):
         "min_bath_temperature",
         (950.0 + K) * pyunits.K,
         pyunits.K,
-        "Lower safety limit of the bath temperature; below it the cell risks "
-        "freezing.",
+        "Lower bound of the bath temperature in the model. The default is the "
+        "paper's baseline window, whose lower end is below the reference "
+        "liquidus; the bounds do not certify a safe cell.",
     )
     _declare_quantity(
         CONFIG,
         "max_bath_temperature",
         (970.0 + K) * pyunits.K,
         pyunits.K,
-        "Upper safety limit of the bath temperature.",
+        "Upper bound of the bath temperature in the model.",
     )
     _declare_quantity(
         CONFIG,
@@ -392,7 +398,8 @@ class AluminumSmelterData(OpsBlockData):
         1.0 * pyunits.hr,
         pyunits.hr,
         "'linear' only: the time over which a change in power acts on the bath. "
-        "The temperature gain is this time over the heat capacity.",
+        "The temperature gain is this time over the heat capacity. The default "
+        "of 1 h is a modeling choice, not a measured value.",
     )
     _declare_quantity(
         CONFIG,
@@ -721,7 +728,7 @@ class AluminumSmelterData(OpsBlockData):
 
     # ------------------------------------------------------------- bath states
     def _declare_bath_temperature(self, tb) -> None:
-        """The bath temperature at the end of each step, inside its safety window."""
+        """The bath temperature at the end of each step, inside its bounds."""
         cfg = self.config
         self.bath_temperature = pyo.Var(
             tb.time_index,

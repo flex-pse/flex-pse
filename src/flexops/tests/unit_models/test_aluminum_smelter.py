@@ -1,4 +1,4 @@
-"""Tests for AluminumSmelter: a potline with a bath-temperature safety window."""
+"""Tests for AluminumSmelter: a potline with bounds on its bath temperature."""
 
 import pyomo.environ as pyo
 import pytest
@@ -419,7 +419,7 @@ def test_inverted_bath_window_raises():
 
 @pytest.mark.unit
 def test_initial_bath_temperature_outside_the_window_raises():
-    """A cell that starts outside its safety window cannot be scheduled."""
+    """A cell that starts outside its temperature bounds cannot be scheduled."""
     m = dummy_time_block(3)
     with pytest.raises(FlexConfigError, match="initial_bath_temperature"):
         m.unit = AluminumSmelter(initial_bath_temperature=(980 + _C) * pyunits.K)
