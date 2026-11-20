@@ -6,11 +6,13 @@ from pyomo.environ import units as pyunits
 from pyomo.opt import assert_optimal_termination
 
 from flexcore import nomenclature as nm
+from flexcore.config.schema import SurrogateSpec, SurrogateType
 from flexcore.exceptions import FlexConfigError
 from flexcore.solvers import ProblemClass, classify, get_solver
 from flexops import BoundaryKind, FlexCosting, PlantBlock, TimeBlock
 from flexops.core.registration import iter_io_registry
 from flexops.costing import currency_units
+from flexops.surrogates import surrogate_from_spec
 from flexops.testing import UnitModelTestHarness, dummy_time_block
 from flexops.unit_models import AluminumSmelter
 from flexops.unit_models.metals import correlations as corr
@@ -137,9 +139,11 @@ def test_power_alumina_and_aluminum_are_registered(fidelity):
     }
     assert {r.name for r in registry.relations} == {
         "power_electrical_relation",
-        "alumina_feed_relation",
         "aluminum_output_relation",
     }
+    # The alumina balance is stoichiometry, not a closure: it is never swappable.
+    assert not hasattr(unit, "alumina_feed_relation")
+    assert hasattr(unit, "alumina_feed_balance")
     inputs = [r.name for r in registry.io_variables if r.role == "input"]
     outputs = {r.name for r in registry.io_variables if r.role == "output"}
     assert inputs == ["current"]
@@ -255,6 +259,7 @@ def test_reference_resistances_make_the_initial_state_a_steady_state():
     m, unit = _smelter("etp", n=2)
     unit.current[0].set_value(500.0)
     unit.power_electrical[0].set_value((2.16 + 3.58e-3 * 500) * 500)
+    unit.aluminum_output[0].set_value(156.03295849095716)  # Faraday at 500 kA
     unit.bath_temperature[0].set_value(966 + _C)
     residual = pyo.value(unit.bath_temperature_balance[0].body)
     assert residual == pytest.approx(0.0, abs=1e-9)
@@ -361,6 +366,39 @@ def test_current_lower_bound_is_positive_by_default():
 
 
 @pytest.mark.unit
+def test_current_range_must_keep_the_power_law_positive():
+    """At 0.1 of the rated current the Taylor law is negative (-608 kW at 50 kA)."""
+    m = dummy_time_block(3)
+    with pytest.raises(FlexConfigError, match="min_current_fraction") as error:
+        m.unit = AluminumSmelter(min_current_fraction=0.1)
+    assert error.value.field == "min_current_fraction"
+    assert error.value.value == 0.1
+    assert "155.9" in str(error.value)
+
+
+@pytest.mark.unit
+def test_positivity_threshold_follows_the_cell_voltage_law():
+    """The threshold r I_N^2 / (E + 2 r I_N) moves with the configured cell.
+
+    With E = 1 V, r = 0.01 V/kA and I_N = 300 kA it is 900 / 7 = 128.6 kA, so 0.42 of
+    the rated current is rejected and 0.43 is accepted.
+    """
+    cell = {
+        "cell_emf": 1.0 * pyunits.V,
+        "cell_voltage_slope": 0.01 * pyunits.V / pyunits.kA,
+        "rated_current": 300 * pyunits.kA,
+    }
+    m = dummy_time_block(3)
+    with pytest.raises(FlexConfigError, match="min_current_fraction"):
+        m.unit = AluminumSmelter(min_current_fraction=0.42, **cell)
+    m.unit = AluminumSmelter(min_current_fraction=0.43, **cell)
+    assert m.unit.current[0].lb == pytest.approx(129.0)
+    m.unit.current[0].set_value(m.unit.current[0].lb)
+    m.unit.power_electrical[0].set_value(0.0)
+    assert pyo.value(m.unit.power_electrical_relation[0].body) < 0  # P_taylor > 0
+
+
+@pytest.mark.unit
 def test_inverted_current_range_raises():
     """min_current_fraction must be below max_current_fraction."""
     m = dummy_time_block(3)
@@ -389,6 +427,7 @@ def test_initial_bath_temperature_outside_the_window_raises():
 
 # -- solves ------------------------------------------------------------------
 
+_RATED_POWER_KW = 1975.0
 _HOURLY_PROFILE_KA = [500, 500, 485, 480, 480, 495, 505, 500]
 
 
@@ -443,6 +482,130 @@ def test_one_hour_at_475_ka_matches_the_hand_calculation():
     assert pyo.value(m.unit.power_electrical[0]) == pytest.approx(_POWER_475_KW)
     assert pyo.value(m.unit.bath_temperature[0]) - _C == pytest.approx(
         960.423, abs=1e-3
+    )
+
+
+def _swap_aluminum_to_155_kg_per_h_at_500_ka(unit):
+    """Replace Faraday's law with a fitted line giving 155 kg/h at 500 kA."""
+    unit.swap_relation(
+        "aluminum_output_relation",
+        surrogate_from_spec(
+            SurrogateSpec(
+                surrogate_type=SurrogateType.MULTILINEAR,
+                data={
+                    "input_variables": {"current": "kA"},
+                    "output_variables": {"aluminum_output": "kg/hr"},
+                    "coefficients": {"current": 0.31, "intercept": 0.0},
+                },
+            )
+        ),
+    )
+
+
+@pytest.mark.unit
+def test_swapping_the_aluminum_relation_deactivates_only_that_relation():
+    """The swap API replaces Faraday's law; the balances are never registered."""
+    _, unit = _smelter("etp")
+    _swap_aluminum_to_155_kg_per_h_at_500_ka(unit)
+    assert unit.aluminum_output_relation[0].active is False
+    assert unit.alumina_feed_balance[0].active is True
+    assert unit.bath_temperature_balance[0].active is True
+    with pytest.raises(FlexConfigError):
+        unit.swap_relation("alumina_feed_balance", None)
+
+
+@pytest.mark.component
+def test_heat_balance_and_alumina_feed_follow_a_swapped_aluminum_relation():
+    """With a fitted aluminum output the process heat and the feed change with it.
+
+    At 500 kA the fitted line gives 155 kg/h instead of 156.033 kg/h, so the cell
+    absorbs 6.6 kWh/kg * 1.033 kg/h = 6.82 kW less process heat and the bath ends
+    up warmer by dt/C * 6.82 / (1 + dt/C * G) (C = 55.7168 MJ/K, G = 1.02194 kW/K).
+    """
+    temperatures = {}
+    for swapped in (False, True):
+        m = _time_model(2, 60)
+        m.unit = AluminumSmelter(fidelity="etp")
+        if swapped:
+            _swap_aluminum_to_155_kg_per_h_at_500_ka(m.unit)
+        _fix_current(m.unit, 500.0)
+        assert_optimal_termination(get_solver(m).solve(m))
+        temperatures[swapped] = pyo.value(m.unit.bath_temperature[0])
+        if swapped:
+            assert pyo.value(m.unit.aluminum_output[0]) == pytest.approx(155.0)
+            # Stoichiometry: 101.96 / (2 * 26.98) kg of alumina per kg of aluminum.
+            assert pyo.value(m.unit.alumina_feed[0]) == pytest.approx(
+                155.0 * 101.96 / (2 * 26.98)
+            )
+        else:
+            assert pyo.value(m.unit.aluminum_output[0]) == pytest.approx(156.032958)
+    step_over_capacity = 3600 / 55716800 * 1000  # K per kW over one hour
+    expected = (
+        step_over_capacity
+        * 6.6
+        * (156.032958 - 155.0)
+        / (1 + step_over_capacity * 1.0219369)
+    )
+    assert temperatures[True] - temperatures[False] == pytest.approx(expected, abs=1e-5)
+
+
+def _run_window(fidelity, profile_ka, step_minutes, initial=None):
+    """Solve one window of a held-per-step current profile and return its end state."""
+    m = _time_model(len(profile_ka) * step_minutes / 60, step_minutes)
+    m.unit = AluminumSmelter(fidelity=fidelity)
+    if initial is not None:
+        m.unit.initial_bath_temperature.fix(initial["temperature"])
+        if fidelity == "linear":
+            m.unit.initial_power_electrical.fix(initial["power"])
+    for t, current in enumerate(profile_ka):
+        m.unit.current[t].fix(current)
+    assert_optimal_termination(get_solver(m).solve(m))
+    n = len(profile_ka)
+    return {
+        "temperature": pyo.value(m.unit.bath_temperature[n - 1]),
+        "temperatures": [pyo.value(m.unit.bath_temperature[t]) for t in range(n)],
+        "power": pyo.value(m.unit.power_electrical[n - 1]),
+        "energy_kwh": sum(pyo.value(m.unit.power_electrical[t]) for t in range(n))
+        * step_minutes
+        / 60,
+    }
+
+
+@pytest.mark.component
+@pytest.mark.parametrize("fidelity", ["linear", "etp"])
+def test_two_windows_with_handed_over_states_equal_one_solve(fidelity):
+    """Rolling horizon: window 2 started from window 1's final registered states.
+
+    The final bath temperature (and, for Linear, the final power, which the next
+    window's first difference needs) are carried into the initial-state Vars. The
+    result matches one solve over the combined 8 h horizon.
+    """
+    step = 15
+    profile = [_HOURLY_PROFILE_KA[t * step // 60] for t in range(8 * 60 // step)]
+    half = len(profile) // 2
+    whole = _run_window(fidelity, profile, step)
+    first = _run_window(fidelity, profile[:half], step)
+    second = _run_window(fidelity, profile[half:], step, initial=first)
+    joined = first["temperatures"] + second["temperatures"]
+    assert joined == pytest.approx(whole["temperatures"], abs=1e-9)
+    assert first["energy_kwh"] + second["energy_kwh"] == pytest.approx(
+        whole["energy_kwh"], rel=1e-9
+    )
+    # Negative control: Linear is a static map of power, so a cold start of both
+    # states agrees; handing over the temperature but not the power must not.
+    # ETP forgets nothing without its temperature, so it starts cold.
+    partial = None if fidelity == "etp" else {"temperature": first["temperature"]}
+    if partial is not None:
+        partial["power"] = _RATED_POWER_KW
+    control = _run_window(fidelity, profile[half:], step, initial=partial)
+    assert (
+        max(
+            abs(a - b)
+            for a, b in zip(
+                control["temperatures"], second["temperatures"], strict=True
+            )
+        )
+        > 1e-3
     )
 
 

@@ -460,6 +460,7 @@ class AluminumSmelterData(OpsBlockData):
                 field="min_current_fraction",
                 value=cfg.min_current_fraction,
             )
+        self._check_power_law_is_positive()
         low = _quantity(cfg.min_bath_temperature, pyunits.K)
         high = _quantity(cfg.max_bath_temperature, pyunits.K)
         start = _quantity(cfg.initial_bath_temperature, pyunits.K)
@@ -476,6 +477,33 @@ class AluminumSmelterData(OpsBlockData):
                 f"bath-temperature window [{low:g}, {high:g}] K.",
                 field="initial_bath_temperature",
                 value=cfg.initial_bath_temperature,
+            )
+
+    def _check_power_law_is_positive(self) -> None:
+        """Reject a current range in which the Taylor power law is not positive.
+
+        The expansion ``E I + 2 r I_N I - r I_N^2`` has a negative intercept, so it
+        goes negative at small current and would let the solver "generate" power.
+        It is positive from ``r I_N^2 / (E + 2 r I_N)`` upward (about 156 kA for
+        the reference cell). Being positive does not make it accurate: the error
+        grows with the distance from the rated current (see the model page).
+        """
+        cfg = self.config
+        rated = _quantity(cfg.rated_current, pyunits.kA)
+        emf = _quantity(cfg.cell_emf, pyunits.V)
+        slope = _quantity(cfg.cell_voltage_slope, pyunits.V / pyunits.kA)
+        minimum = cfg.min_current_fraction * rated
+        power_kw = emf * minimum + 2 * slope * rated * minimum - slope * rated**2
+        if power_kw <= 0:
+            threshold = slope * rated**2 / (emf + 2 * slope * rated)
+            raise FlexConfigError(
+                f"min_current_fraction ({cfg.min_current_fraction}) puts the lowest "
+                f"current at {minimum:g} kA, where the Taylor power law is "
+                f"{power_kw:g} kW per cell. It is positive only above "
+                f"{threshold:g} kA ({threshold / rated:.3f} of the rated current); "
+                "raise min_current_fraction.",
+                field="min_current_fraction",
+                value=cfg.min_current_fraction,
             )
 
     # ------------------------------------------------------------ parameters
@@ -600,7 +628,7 @@ class AluminumSmelterData(OpsBlockData):
 
     # ----------------------------------------------------- power and flows
     def _build_power_and_flows(self, tb) -> None:
-        """Current, Taylor power law, alumina feed and aluminum output."""
+        """Current, Taylor power law, aluminum output and the alumina balance."""
         cfg = self.config
         n_cells = cfg.n_cells
         rated_ka = _quantity(cfg.rated_current, pyunits.kA)
@@ -637,7 +665,6 @@ class AluminumSmelterData(OpsBlockData):
 
         faraday = corr.FARADAY * pyunits.C / pyunits.mol
         electrons = corr.ELECTRONS_PER_ALUMINUM
-        alumina_per_charge = corr.MOLAR_MASS_ALUMINA * pyunits.kg / pyunits.mol
         aluminum_per_charge = corr.MOLAR_MASS_ALUMINUM * pyunits.kg / pyunits.mol
 
         self.alumina_feed = pyo.Var(
@@ -657,25 +684,8 @@ class AluminumSmelterData(OpsBlockData):
 
         @self.Constraint(
             tb.time_index,
-            doc="Alumina fed replaces what the reduction consumes at the rated "
-            "current efficiency: each mole of alumina yields two moles of "
-            "aluminum, so it takes 2 z F of charge.",
-        )
-        def alumina_feed_relation(b, t):
-            consumed = (
-                b.current[t]
-                * b.current_efficiency
-                * alumina_per_charge
-                / (2 * electrons * faraday)
-            )
-            return b.alumina_feed[t] == n_cells * pyunits.convert(
-                consumed, pyunits.kg / pyunits.hr
-            )
-
-        @self.Constraint(
-            tb.time_index,
             doc="Faraday's law: aluminum made is proportional to the current "
-            "that is efficient, summed over the cells.",
+            "that is efficient (current_efficiency), summed over the cells.",
         )
         def aluminum_output_relation(b, t):
             produced = (
@@ -688,7 +698,19 @@ class AluminumSmelterData(OpsBlockData):
                 produced, pyunits.kg / pyunits.hr
             )
 
-        self.register_relation(self.alumina_feed_relation, self.alumina_feed)
+        # The alumina balance is stoichiometry, not a closure: it is not registered,
+        # so no fitted relation can replace it, and it follows whatever relation
+        # produces the aluminum.
+        @self.Constraint(
+            tb.time_index,
+            doc="Alumina fed replaces what the reduction consumes: each mole of "
+            "alumina yields two moles of aluminum.",
+        )
+        def alumina_feed_balance(b, t):
+            return b.alumina_feed[t] == b.aluminum_output[t] * (
+                corr.MOLAR_MASS_ALUMINA / (2 * corr.MOLAR_MASS_ALUMINUM)
+            )
+
         self.register_relation(self.aluminum_output_relation, self.aluminum_output)
         self.register_boundary_flow(
             self.alumina_feed, resource="alumina", kind=BoundaryKind.FEED
@@ -781,7 +803,8 @@ class AluminumSmelterData(OpsBlockData):
     def _build_etp(self, tb) -> None:
         """ETP fidelity: backward-Euler bath balance at fixed bath mass and ledge.
 
-        ``C (T[t] - T[t-1]) / dt = P[t] / n - losses(T[t]) - reaction heat[t]``.
+        ``C (T[t] - T[t-1]) / dt = P[t] / n - losses(T[t]) - process heat[t]``, with
+        the process heat ``w * aluminum_output[t] / n``.
         Losses go through the top gas, the side ledge (in series with its
         ledge-to-ambient resistance at the fixed ledge thickness) and the bottom
         (metal-to-lining in series with lining-to-ambient). Every term is at the
@@ -797,13 +820,12 @@ class AluminumSmelterData(OpsBlockData):
         bottom_resistance = (
             self.metal_lining_resistance + self.lining_ambient_resistance
         )
-        aluminum_per_charge = corr.MOLAR_MASS_ALUMINUM * pyunits.kg / pyunits.mol
-        faraday = corr.FARADAY * pyunits.C / pyunits.mol
 
         @self.Constraint(
             tb.time_index,
             doc="Backward-Euler bath energy balance with fixed bath mass and "
-            "ledge; reaction heat at the rated current efficiency.",
+            "ledge; the process heat is proportional to aluminum_output, so it "
+            "follows whatever relation produces the aluminum.",
         )
         def bath_temperature_balance(b, t):
             temperature = b.bath_temperature[t]
@@ -812,14 +834,8 @@ class AluminumSmelterData(OpsBlockData):
                 + (temperature - b.ambient_temperature) / side_resistance
                 + (temperature - b.ambient_temperature) / bottom_resistance
             )
-            aluminum = (
-                b.current[t]
-                * b.current_efficiency
-                * aluminum_per_charge
-                / (corr.ELECTRONS_PER_ALUMINUM * faraday)
-            )
             reaction = b.reaction_heat * pyunits.convert(
-                aluminum, pyunits.kg / pyunits.hr
+                b.aluminum_output[t] / n_cells, pyunits.kg / pyunits.hr
             )
             heat_in = b.power_electrical[t] / n_cells
             heat_out = pyunits.convert(losses, pyunits.kW) + pyunits.convert(
