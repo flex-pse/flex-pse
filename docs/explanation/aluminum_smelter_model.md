@@ -362,25 +362,27 @@ it chooses behaves in a real cell. The reference for this is the minute-level
 nonlinear cell model of the paper's case study, public as
 [`matlab/f_simulate_TMC.m`](https://github.com/ruikelyu/thermal-mass-coupled-aluminum-smelting/blob/v1.1.0/matlab/f_simulate_TMC.m)
 at tag `v1.1.0` of the reproduction repository. The schedules of this unit were
-replayed in it, for one cell, the paper's day-ahead prices, its alumina cost and
-aluminum value, a daily output between 0.8 and 1.2 times rated and no ramp or
-regulation limits. The results are from **one day and one price profile** and are
-not a guarantee for another:
+replayed in it for one cell, a 24 h day-ahead schedule at 1 h and 15 min steps and
+no ramp or regulation limits, under two price profiles: the paper's time-of-use
+prices with its alumina cost and aluminum value and a daily output between 0.8
+and 1.2 times rated, and a generic three-level tariff with a daily output of at
+least rated. The rows with a margin or with re-solving use the paper's prices
+only. The results are from **one day** and are not a guarantee for another:
 
 - **`etp`, open loop, default bounds (950 to 970 °C).** The replayed bath never
-  goes below 950 °C, but it ends 4.1 to 6.1 K above 970 °C for 1 to 5 h of the day.
-  The prediction error over the day is 10 to 12 K. The superheat peaks at 15.6 to
+  goes below 950 °C, but it rises up to 4.1 to 6.1 K above 970 °C and stays above
+  for 1 to 5 h of the day. The prediction error over the day is 10 to 12 K. The superheat peaks at 15.6 to
   16.5 °C, above the 15 °C that the paper treats as its limit, and the ledge thins
-  to 77 mm, below its 80 mm limit.
+  to 77 mm, below its 80 mm limit (paper prices).
 - **`etp`, bounds tightened by 6 K (956 to 964 °C).** The replay stays inside 950 to
   970 °C at a 1 h step. At a 15 min step it is 0.3 K above for 12 min. It keeps
-  about 55 % of the savings of the unmargined schedule.
+  about half of the savings of the unmargined schedule.
 - **`etp`, re-solved every hour from the measured bath temperature.** The replay
   stays inside 950 to 970 °C with no margin at a 1 h step, and with a 3 K margin at
   15 min. The hourly power deviates from the day-ahead plan by up to 7 to 9 % of the
   rated power.
-- **`linear`.** Open loop, the replayed bath ends 6 to 27 K below 950 °C, a
-  freeze-out. Re-solved every hour it is still 21 K below.
+- **`linear`.** Open loop, the replayed bath falls 6 to 27 K below 950 °C, a
+  freeze-out. Re-solved every hour it still falls 21 K below.
 
 So: for an open-loop day-ahead schedule, tighten the bounds by about 6 K
 (`min_bath_temperature` and `max_bath_temperature`), or re-solve from measured bath
