@@ -157,14 +157,13 @@ def _efficiency_domain(value):
 def _describe(value) -> str:
     """A value for an error message: its magnitude and units, not its repr."""
     try:
-        return f"{pyo.value(value):g} {pyunits.get_units(value)}"
+        units = pyunits.get_units(value)
+        return f"{pyo.value(value):g} {units if units is not None else '(no units)'}"
     except Exception:
         return repr(value)
 
 
-def _quantity_domain(
-    field: str, units, *, allow_negative: bool = False, allow_none: bool = False
-):
+def _quantity_domain(field: str, units, *, allow_negative: bool = False):
     """Return a domain for a quantity that converts to ``units``.
 
     The value is positive unless ``allow_negative`` is set, in which case any
@@ -173,8 +172,6 @@ def _quantity_domain(
     """
 
     def domain(value):
-        if value is None and allow_none:
-            return None
         try:
             magnitude = float(pyo.value(pyunits.convert(value, units)))
         except Exception:
@@ -206,16 +203,13 @@ def _declare_quantity(
     description: str,
     *,
     allow_negative: bool = False,
-    allow_none: bool = False,
 ):
     """Declare a config option holding a quantity (positive unless told otherwise)."""
     config.declare(
         name,
         ConfigValue(
             default=default,
-            domain=_quantity_domain(
-                name, units, allow_negative=allow_negative, allow_none=allow_none
-            ),
+            domain=_quantity_domain(name, units, allow_negative=allow_negative),
             description=description,
         ),
     )
@@ -485,7 +479,6 @@ class AluminumSmelterData(OpsBlockData):
         pyunits.kA,
         "'linear' only: the cell current before step 0, the initial state that the "
         "change in power at step 0 is taken from. None is the rated current.",
-        allow_none=True,
     )
     _declare_quantity(
         CONFIG,

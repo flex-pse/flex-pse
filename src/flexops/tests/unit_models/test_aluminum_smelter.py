@@ -77,7 +77,15 @@ class TestAluminumSmelterLinear(UnitModelTestHarness):
 
 
 class TestAluminumSmelterEtp(UnitModelTestHarness):
-    """475 kA, ETP: the bath cools toward a lower equilibrium under backward Euler."""
+    """475 kA, ETP: the bath cools toward a lower equilibrium under backward Euler.
+
+    The expected temperatures come from the closed-form recurrence, in degC, with
+    k = dt / C = 900 s / 55.7168 MJ/K = 0.0161531 K/kW, G = 1.0219369 kW/K, power
+    1831.5 kW, process heat 978.3 kW and sum g_i T_ref = 42.0 kW:
+    ``T[t] = (T[t-1] + k * (1831.5 - 978.3 + 42.0)) / (1 + k * G)`` from 966 degC.
+    With these rounded constants it gives 964.5382, 963.1001 and 961.6854 degC,
+    within 3e-4 K of the values below.
+    """
 
     expected_dof = 0
     expected_solution = {
@@ -344,6 +352,7 @@ def test_linear_gain_follows_the_response_time():
         ({"n_cells": True}, "n_cells"),
         ({"rated_current": -1 * pyunits.kA}, "rated_current"),
         ({"rated_current": 500.0}, "rated_current"),
+        ({"rated_current": "500 kA"}, "rated_current"),
         ({"rated_current": 500 * pyunits.V}, "rated_current"),
         ({"min_current_fraction": 0}, "min_current_fraction"),
         ({"max_current_fraction": "high"}, "max_current_fraction"),
@@ -863,6 +872,8 @@ def test_the_options_of_the_chosen_fidelity_are_accepted():
         linear_response_time=2 * pyunits.hr,
         initial_current=480 * pyunits.kA,
     )
+    m.rated = AluminumSmelter(fidelity="linear", initial_current=None)
+    assert pyo.value(m.rated.initial_current) == pytest.approx(500.0)
 
 
 @pytest.mark.unit
