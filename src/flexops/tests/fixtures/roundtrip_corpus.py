@@ -57,7 +57,7 @@ def api_freeze_like() -> pyo.ConcreteModel:
 
 
 def aluminum_smelter() -> pyo.ConcreteModel:
-    """Two potlines, Linear and ETP, priced and scheduled over one day-ahead window."""
+    """Two potlines, Linear and ETP (a free, cyclic start), priced over a window."""
     m = pyo.ConcreteModel(name="aluminum_smelter")
     m.time_block = fo.TimeBlock(
         start_date="2025-01-01", end_date="2025-01-01T06:00", time_step=15 * pyunits.min
@@ -68,17 +68,20 @@ def aluminum_smelter() -> pyo.ConcreteModel:
     )
     m.line = fo.PlantBlock(time_block=m.time_block)
     m.line.linear = fo.AluminumSmelter(
+        fidelity="linear",
         n_cells=20,
         linear_response_time=2 * pyunits.hr,
+        initial_current=480 * pyunits.kA,
         costing_package=m.costing,
     )
     m.line.etp = fo.AluminumSmelter(
-        fidelity="etp",
         n_cells=20,
         rated_current=400 * pyunits.kA,
         min_current_fraction=0.8,
         initial_bath_temperature=(960 + 273.15) * pyunits.K,
         bath_gas_resistance=2.0e-3 * pyunits.K / pyunits.W,
+        fix_initial_state=False,
+        cyclic=True,
         costing_package=m.costing,
     )
     m.costing.cost_process()

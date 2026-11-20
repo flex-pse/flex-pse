@@ -12,9 +12,9 @@ References:
     Smelting Loads for Safe Demand Response Participation", *IEEE Trans. Smart
     Grid*, 2026, DOI 10.1109/TSG.2026.3736640 (Table II for the reference cell).
     The liquidus correlation is the expression in ``matlab/Setup_base.m``, lines
-    222 to 226, of tag ``v1.1.0`` of the public reproduction repository
-    https://github.com/ruikelyu/thermal-mass-coupled-aluminum-smelting. It has no
-    LiF term.
+    223 to 227, of tag ``v1.1.0`` of the public reproduction repository,
+    https://github.com/ruikelyu/thermal-mass-coupled-aluminum-smelting/blob/v1.1.0/matlab/Setup_base.m#L223-L227
+    It has no LiF term. No other source is cited for it.
 """
 
 from typing import NamedTuple

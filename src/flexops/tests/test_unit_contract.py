@@ -133,7 +133,6 @@ def electrolyzer(unit_class, **options):
 CONTRACT_BUILDERS = {
     "AluminumSmelter": no_ports(
         fo.AluminumSmelter,
-        fidelity="etp",
         n_cells=5,
         rated_current=450 * pyunits.kA,
         max_bath_temperature=1240 * pyunits.K,

@@ -6,13 +6,15 @@ of the series circuit). Power, aluminum, alumina use and the bath temperature
 follow from it. States are per cell; ``power_electrical``, ``alumina_feed`` and
 ``aluminum_output`` are for the whole potline (``n_cells`` cells).
 
-Fidelity (``fidelity=``), simplest first:
+Fidelity (``fidelity=``):
 
-* ``linear`` (default): the bath temperature moves with the change in power, with
-  no heat loss. Linear in the variables (LP).
-* ``etp``: equivalent thermal parameters, a one-node bath energy balance with
-  heat loss through the top, side and bottom at a fixed bath mass and ledge.
+* ``etp`` (default): equivalent thermal parameters, a one-node bath energy balance
+  with heat loss through the top, side and bottom at a fixed bath mass and ledge.
   Linear in the variables (LP).
+* ``linear``: a screening baseline. The bath temperature moves with the change in
+  power, with no heat loss. Linear in the variables (LP). It is not credible for
+  scheduling: replayed in the paper's reference simulator, its schedules freeze
+  the cell out (see the model page).
 
 Both are linear programs with the process parameters fixed and the registered
 relations unswapped. The unit enforces bounds on the bath temperature and on the
@@ -152,24 +154,38 @@ def _efficiency_domain(value):
     )
 
 
-def _quantity_domain(field: str, units, *, allow_zero: bool = False):
-    """Return a domain for a positive quantity that converts to ``units``.
+def _describe(value) -> str:
+    """A value for an error message: its magnitude and units, not its repr."""
+    try:
+        return f"{pyo.value(value):g} {pyunits.get_units(value)}"
+    except Exception:
+        return repr(value)
 
-    A bare number is rejected: the value must carry units, so that a kilowatt
-    cannot be mistaken for a watt.
+
+def _quantity_domain(
+    field: str, units, *, allow_negative: bool = False, allow_none: bool = False
+):
+    """Return a domain for a quantity that converts to ``units``.
+
+    The value is positive unless ``allow_negative`` is set, in which case any
+    finite value is accepted. A bare number is rejected: the value must carry
+    units, so that a kilowatt cannot be mistaken for a watt.
     """
 
     def domain(value):
+        if value is None and allow_none:
+            return None
         try:
             magnitude = float(pyo.value(pyunits.convert(value, units)))
         except Exception:
             magnitude = None
         valid = magnitude is not None and math.isfinite(magnitude)
-        if valid and (magnitude > 0 or (allow_zero and magnitude == 0)):
+        if valid and (allow_negative or magnitude > 0):
             return value
+        kind = "finite" if allow_negative else "positive"
         raise FlexConfigError(
-            f"{field} must be a positive quantity in units convertible to "
-            f"{units}, such as 1.0 * {units!s}; got {value!r}.",
+            f"{field} must be a {kind} quantity in units convertible to "
+            f"{units}, such as 1.0 * {units!s}; got {_describe(value)}.",
             field=field,
             value=value,
         )
@@ -189,17 +205,44 @@ def _declare_quantity(
     units,
     description: str,
     *,
-    allow_zero: bool = False,
+    allow_negative: bool = False,
+    allow_none: bool = False,
 ):
-    """Declare a config option holding a positive quantity."""
+    """Declare a config option holding a quantity (positive unless told otherwise)."""
     config.declare(
         name,
         ConfigValue(
             default=default,
-            domain=_quantity_domain(name, units, allow_zero=allow_zero),
+            domain=_quantity_domain(
+                name, units, allow_negative=allow_negative, allow_none=allow_none
+            ),
             description=description,
         ),
     )
+
+
+# Options that only one fidelity uses. A user who sets one for the other fidelity
+# gets an error, as for Boiler and Combustor, instead of a silently ignored value.
+_ETP_ONLY_OPTIONS = (
+    "ambient_temperature",
+    "gas_temperature",
+    "initial_ledge_thickness",
+    "reaction_heat",
+    "bath_gas_resistance",
+    "bath_ledge_resistance",
+    "metal_lining_resistance",
+    "lining_ambient_resistance",
+    "ledge_resistance_intercept",
+    "ledge_resistance_slope",
+)
+_LINEAR_ONLY_OPTIONS = ("linear_response_time", "initial_current")
+
+# A cryolite bath is molten and operated between about 900 and 1100 degC. A
+# temperature option outside this range is almost certainly a units slip (a
+# delta_degC value read as kelvin, say), so the build rejects it. The bound is on
+# the configured values, not on the Vars: a start measured on a real cell may lie
+# outside the scheduling window and the controller must still re-solve from it.
+_PLAUSIBLE_BATH_RANGE_K = (900.0 + K, 1100.0 + K)
 
 
 def _declare_resistances(config) -> None:
@@ -238,6 +281,9 @@ def _declare_resistances(config) -> None:
             pyunits.K / pyunits.W,
             f"'etp' only: {description} The default makes the reference cell's "
             "initial state a steady state.",
+            # R(L) = k * L + b only has to be positive at the ledge thickness, so
+            # b itself may be negative (see _check_config).
+            allow_negative=name == "ledge_resistance_intercept",
         )
 
 
@@ -246,7 +292,14 @@ class AluminumSmelterData(OpsBlockData):
     """A potline of aluminum reduction cells with bounds on its bath temperature.
 
     Config:
-        ``fidelity`` (default ``"linear"``): ``"linear"`` or ``"etp"``.
+        ``fidelity`` (default ``"etp"``): ``"etp"`` or ``"linear"``, a screening
+        baseline that is not credible for scheduling.
+        ``fix_initial_state`` (default True), ``cyclic`` (default False): as for
+        ``Tank`` and ``BatteryModel``. The start is ``initial_bath_temperature``
+        and, for ``"linear"``, ``initial_current``. ``fix_initial_state=False``
+        frees it (inside the model's bounds) so the unit can be used in a design
+        study, and ``cyclic`` requires the final bath temperature to be at least
+        the starting one.
         ``n_cells`` (default 1): identical cells in series. States are per cell;
         power and the boundary flows are for all cells.
         ``rated_current``, ``min_current_fraction``, ``max_current_fraction``:
@@ -259,24 +312,27 @@ class AluminumSmelterData(OpsBlockData):
         ``max_bath_temperature``: the starting bath temperature and the model's
         bounds on ``bath_temperature``. They are not a safety certificate (no
         superheat or ledge is tracked).
-        ``linear_response_time`` (``"linear"``): a modeling choice, see the model page.
+        ``linear_response_time``, ``initial_current`` (``"linear"``): a modeling
+        choice, and the current before step 0.
         ``ambient_temperature``, ``gas_temperature``, ``initial_ledge_thickness``,
         ``reaction_heat``, ``bath_gas_resistance``, ``bath_ledge_resistance``,
         ``metal_lining_resistance``, ``lining_ambient_resistance``,
         ``ledge_resistance_slope``, ``ledge_resistance_intercept`` (``"etp"``):
-        the heat-loss network of the cell.
+        the heat-loss network of the cell. An option that the chosen fidelity does
+        not use raises ``FlexConfigError``.
 
     The unit never has a status. Its Taylor power law has a non-zero intercept,
     which ``CONTRIBUTING.md`` says to tie to a status, but a potline is not
     switched off in scheduling and ``current`` is bounded below by
     ``min_current_fraction * rated_current`` > 0, so the law is only evaluated
-    where it is valid. ``allows_status_element = False`` refuses a spec ``status``
-    element.
+    where it is positive (the build rejects a range where it is not).
+    ``allows_status_element = False`` refuses a spec ``status`` element.
 
     Defaults describe one reference cell of the paper's case study (500 kA, about
-    2 MW; ``n_cells=1``, where the paper's potline has 280). The resistances, heat
-    capacities and the cell voltage law are fixed Vars that parameter estimation
-    can regress.
+    2 MW; ``n_cells=1``, where the paper's potline has 280). Parameter estimation
+    can regress the cell voltage law, the current efficiency and, in ETP, the top
+    and side-plus-bottom resistances and the heat capacity: one parameter for
+    each combination that the balance can identify.
     """
 
     allows_status_element = False
@@ -285,10 +341,31 @@ class AluminumSmelterData(OpsBlockData):
     CONFIG.declare(
         "fidelity",
         ConfigValue(
-            default=SmelterFidelity.LINEAR,
+            default=SmelterFidelity.ETP,
             domain=_fidelity_domain,
-            description="Model fidelity: 'linear' (bath temperature follows the "
-            "change in power) or 'etp' (one-node bath energy balance).",
+            description="Model fidelity: 'etp' (one-node bath energy balance, the "
+            "default) or 'linear' (a screening baseline whose bath temperature "
+            "follows the change in power, with no heat loss).",
+        ),
+    )
+    CONFIG.declare(
+        "fix_initial_state",
+        ConfigValue(
+            default=True,
+            domain=bool,
+            description="Fix the initial_bath_temperature Var (and, for 'linear', "
+            "initial_current) and register it as rolling-horizon initial state; "
+            "False leaves it free, so the solve chooses the start inside the "
+            "model's bath-temperature and current bounds.",
+        ),
+    )
+    CONFIG.declare(
+        "cyclic",
+        ConfigValue(
+            default=False,
+            domain=bool,
+            description="Require the final bath temperature to be at least the "
+            "starting bath temperature, initial_bath_temperature.",
         ),
     )
     CONFIG.declare(
@@ -403,6 +480,15 @@ class AluminumSmelterData(OpsBlockData):
     )
     _declare_quantity(
         CONFIG,
+        "initial_current",
+        None,
+        pyunits.kA,
+        "'linear' only: the cell current before step 0, the initial state that the "
+        "change in power at step 0 is taken from. None is the rated current.",
+        allow_none=True,
+    )
+    _declare_quantity(
+        CONFIG,
         "ambient_temperature",
         (_AMBIENT_TEMPERATURE_C + K) * pyunits.K,
         pyunits.K,
@@ -456,21 +542,75 @@ class AluminumSmelterData(OpsBlockData):
         else:
             self._build_etp_parameters()
             self._build_etp(tb)
+        self._build_state_conditions(tb)
 
     def _check_config(self) -> None:
         """Reject option combinations the individual domains cannot see."""
         cfg = self.config
+        self._check_options_for_fidelity()
         if cfg.min_current_fraction >= cfg.max_current_fraction:
+            user_set = {v.name() for v in cfg.user_values()}
+            blamed = (
+                "max_current_fraction"
+                if "max_current_fraction" in user_set
+                and "min_current_fraction" not in user_set
+                else "min_current_fraction"
+            )
             raise FlexConfigError(
                 f"min_current_fraction ({cfg.min_current_fraction}) must be below "
                 f"max_current_fraction ({cfg.max_current_fraction}).",
-                field="min_current_fraction",
-                value=cfg.min_current_fraction,
+                field=blamed,
+                value=cfg[blamed],
             )
         self._check_power_law_is_positive()
+        self._check_temperatures()
+
+    def _check_options_for_fidelity(self) -> None:
+        """Reject an option that the chosen fidelity does not use."""
+        cfg = self.config
+        user_set = {v.name() for v in cfg.user_values()}
+        linear = cfg.fidelity is SmelterFidelity.LINEAR
+        unused, needs = (
+            (_ETP_ONLY_OPTIONS, SmelterFidelity.ETP)
+            if linear
+            else (_LINEAR_ONLY_OPTIONS, SmelterFidelity.LINEAR)
+        )
+        for option in unused:
+            if option in user_set:
+                raise FlexConfigError(
+                    f"{option} needs fidelity={needs.value!r}; it is not used by "
+                    f"fidelity={cfg.fidelity.value!r}.",
+                    field=option,
+                    value=cfg[option],
+                )
+
+    def _check_temperatures(self) -> None:
+        """Check the bath window, the start and the surroundings against each other.
+
+        A cryolite bath is molten between about 900 and 1100 degC, so a bath
+        temperature outside that range is almost certainly a units slip, such as
+        ``delta_degC`` values read as kelvin. The gas and ambient temperatures must
+        lie below the lowest bath temperature, or the ETP losses become gains.
+        """
+        cfg = self.config
         low = _quantity(cfg.min_bath_temperature, pyunits.K)
         high = _quantity(cfg.max_bath_temperature, pyunits.K)
         start = _quantity(cfg.initial_bath_temperature, pyunits.K)
+        plausible_low, plausible_high = _PLAUSIBLE_BATH_RANGE_K
+        for field, kelvin in (
+            ("min_bath_temperature", low),
+            ("max_bath_temperature", high),
+            ("initial_bath_temperature", start),
+        ):
+            if not plausible_low <= kelvin <= plausible_high:
+                raise FlexConfigError(
+                    f"{field} is {kelvin:g} K ({kelvin - K:g} degC), outside the "
+                    f"{plausible_low - K:g} to {plausible_high - K:g} degC range in "
+                    "which a cryolite bath is molten. Give absolute temperatures in "
+                    "K (a delta_degC value converts without the 273.15 K offset).",
+                    field=field,
+                    value=cfg[field],
+                )
         if not low < high:
             raise FlexConfigError(
                 f"min_bath_temperature ({low:g} K) must be below "
@@ -484,6 +624,37 @@ class AluminumSmelterData(OpsBlockData):
                 f"bath-temperature window [{low:g}, {high:g}] K.",
                 field="initial_bath_temperature",
                 value=cfg.initial_bath_temperature,
+            )
+        if cfg.fidelity is SmelterFidelity.ETP:
+            for field in ("gas_temperature", "ambient_temperature"):
+                kelvin = _quantity(cfg[field], pyunits.K)
+                if kelvin >= low:
+                    raise FlexConfigError(
+                        f"{field} ({kelvin:g} K) must lie below "
+                        f"min_bath_temperature ({low:g} K); the cell loses heat to "
+                        "its surroundings. Check that it is absolute kelvin.",
+                        field=field,
+                        value=cfg[field],
+                    )
+            self._check_ledge_resistance()
+
+    def _check_ledge_resistance(self) -> None:
+        """The ledge-to-ambient resistance k * L + b must be positive at L.
+
+        The intercept b itself may be negative: re-tuning the default resistances
+        for a thicker ledge gives one (``steady_state_resistances``).
+        """
+        cfg = self.config
+        thickness = _quantity(cfg.initial_ledge_thickness, pyunits.m)
+        slope = _quantity(cfg.ledge_resistance_slope, pyunits.K / pyunits.W / pyunits.m)
+        intercept = _quantity(cfg.ledge_resistance_intercept, pyunits.K / pyunits.W)
+        if slope * thickness + intercept <= 0:
+            raise FlexConfigError(
+                f"ledge_resistance_slope * initial_ledge_thickness + "
+                f"ledge_resistance_intercept is {slope * thickness + intercept:g} "
+                "K/W; the ledge-to-ambient resistance must be positive.",
+                field="ledge_resistance_intercept",
+                value=cfg.ledge_resistance_intercept,
             )
 
     def _check_power_law_is_positive(self) -> None:
@@ -548,14 +719,21 @@ class AluminumSmelterData(OpsBlockData):
         )
 
     def _build_bath_parameters(self, tb) -> None:
-        """Declare the thermal mass and the initial bath temperature."""
+        """Declare the thermal mass and the initial bath temperature.
+
+        Of the three thermal-mass parameters only their sum enters the bath
+        balance (as ``C = m_E c_E + m_M c_M``), so in ETP only the pad heat
+        capacity is regressable; it stands for the whole of ``C``.
+        """
         cfg = self.config
+        etp = cfg.fidelity is SmelterFidelity.ETP
         self.declare_process_parameter(
             "bath_mass",
             cfg.bath_mass,
             pyunits.kg,
             "Electrolyte mass in one cell.",
             bounds=(0.0, None),
+            regressable=False,
         )
         self.declare_process_parameter(
             "bath_specific_heat",
@@ -563,26 +741,93 @@ class AluminumSmelterData(OpsBlockData):
             pyunits.J / pyunits.kg / pyunits.K,
             "Specific heat of the electrolyte.",
             bounds=(0.0, None),
+            regressable=False,
         )
         self.declare_process_parameter(
             "metal_heat_capacity",
             cfg.metal_heat_capacity,
             pyunits.J / pyunits.K,
-            "Heat capacity of the aluminum pad in one cell.",
+            "Heat capacity of the aluminum pad in one cell. In ETP it stands for "
+            "the whole heat capacity of the bath node, which is the only "
+            "combination of the thermal masses that the balance can identify.",
             bounds=(0.0, None),
+            regressable=etp,
         )
+        # The bounds are the physical range of a molten cryolite bath, not the
+        # scheduling window: a start measured on a real cell can lie outside the
+        # window and the controller must still be able to re-solve from it.
         self.declare_process_parameter(
             "initial_bath_temperature",
             cfg.initial_bath_temperature,
             pyunits.K,
             "Bath temperature before step 0. Fixed and registered as "
-            "rolling-horizon initial state.",
+            "rolling-horizon initial state by default; free when "
+            "fix_initial_state=False.",
+            bounds=_PLAUSIBLE_BATH_RANGE_K,
             regressable=False,
         )
-        tb.register_initial_state(self.initial_bath_temperature)
+        self._register_initial_state(tb, self.initial_bath_temperature)
+
+    def _register_initial_state(self, tb, var) -> None:
+        """Register ``var`` as rolling-horizon initial state, or leave it free."""
+        if self.config.fix_initial_state:
+            tb.register_initial_state(var)
+        else:
+            var.unfix()
+
+    def _build_state_conditions(self, tb) -> None:
+        """Add the window rows of a free start, and the cyclic condition.
+
+        A free start (``fix_initial_state=False``) must lie in the same bounds as
+        the state itself, or the solve would start the cell wherever it likes. The
+        rows are only built then, so a start measured outside the window can still
+        be fixed and re-solved from.
+        """
+        cfg = self.config
+        if not cfg.fix_initial_state:
+            low = _quantity(cfg.min_bath_temperature, pyunits.K)
+            high = _quantity(cfg.max_bath_temperature, pyunits.K)
+
+            @self.Constraint(doc="initial_bath_temperature >= min_bath_temperature.")
+            def initial_bath_temperature_lower_limit(b):
+                return b.initial_bath_temperature >= low * pyunits.K
+
+            @self.Constraint(doc="initial_bath_temperature <= max_bath_temperature.")
+            def initial_bath_temperature_upper_limit(b):
+                return b.initial_bath_temperature <= high * pyunits.K
+
+            if cfg.fidelity is SmelterFidelity.LINEAR:
+                rated = _quantity(cfg.rated_current, pyunits.kA)
+
+                @self.Constraint(doc="initial_current >= its lower bound.")
+                def initial_current_lower_limit(b):
+                    return b.initial_current >= cfg.min_current_fraction * rated * (
+                        pyunits.kA
+                    )
+
+                @self.Constraint(doc="initial_current <= its upper bound.")
+                def initial_current_upper_limit(b):
+                    return b.initial_current <= cfg.max_current_fraction * rated * (
+                        pyunits.kA
+                    )
+
+        if cfg.cyclic:
+            last = tb.n_points - 1
+
+            @self.Constraint(
+                doc="Final bath temperature is at least the starting temperature."
+            )
+            def cyclic_bath_temperature(b):
+                return b.bath_temperature[last] >= b.initial_bath_temperature
 
     def _build_etp_parameters(self) -> None:
-        """Declare the heat-loss network of the ETP model."""
+        """Declare the heat-loss network of the ETP model.
+
+        Only the gas path conductance and the combined side and bottom conductance
+        enter the balance, and each ledge, lining and side resistance only through
+        that sum. So the bath-to-gas resistance and the bath-to-ledge resistance are
+        regressable, one per identifiable group, and the other resistances are not.
+        """
         cfg = self.config
         for name, units, doc in (
             ("ambient_temperature", pyunits.K, "Ambient temperature."),
@@ -603,18 +848,30 @@ class AluminumSmelterData(OpsBlockData):
             pyunits.kWh / pyunits.kg,
             "Heat absorbed per kg of aluminum made (reaction plus feed preheating).",
             bounds=(0.0, None),
+            regressable=False,
         )
-        for name, doc in (
-            ("bath_gas_resistance", "Thermal resistance, bath to the gas above it."),
-            ("bath_ledge_resistance", "Thermal resistance, bath to the ledge surface."),
+        for name, doc, regressable in (
+            (
+                "bath_gas_resistance",
+                "Thermal resistance, bath to the gas above it. Regressable: it is "
+                "the whole top path.",
+                True,
+            ),
+            (
+                "bath_ledge_resistance",
+                "Thermal resistance, bath to the ledge surface. Regressable: it "
+                "stands for the combined side and bottom paths.",
+                True,
+            ),
             (
                 "metal_lining_resistance",
                 "Thermal resistance, metal pad to the bottom lining.",
+                False,
             ),
-            ("lining_ambient_resistance", "Thermal resistance, lining to ambient."),
             (
-                "ledge_resistance_intercept",
-                "Intercept b of the ledge-to-ambient resistance k * L + b.",
+                "lining_ambient_resistance",
+                "Thermal resistance, lining to ambient.",
+                False,
             ),
         ):
             self.declare_process_parameter(
@@ -623,7 +880,17 @@ class AluminumSmelterData(OpsBlockData):
                 pyunits.K / pyunits.W,
                 doc,
                 bounds=(0.0, None),
+                regressable=regressable,
             )
+        # b may be negative; only k * L + b has to be positive (see _check_config).
+        self.declare_process_parameter(
+            "ledge_resistance_intercept",
+            cfg.ledge_resistance_intercept,
+            pyunits.K / pyunits.W,
+            "Intercept b of the ledge-to-ambient resistance k * L + b; may be "
+            "negative.",
+            regressable=False,
+        )
         self.declare_process_parameter(
             "ledge_resistance_slope",
             cfg.ledge_resistance_slope,
@@ -631,6 +898,15 @@ class AluminumSmelterData(OpsBlockData):
             "Slope k of the ledge-to-ambient resistance k * L + b in the "
             "ledge thickness L.",
             bounds=(0.0, None),
+            regressable=False,
+        )
+
+    def _taylor_power(self, current):
+        """First-order Taylor expansion of ``(emf + slope * I) * I`` about ``I_N``."""
+        return (
+            self.cell_emf * current
+            + 2 * self.cell_voltage_slope * self.rated_current * current
+            - self.cell_voltage_slope * self.rated_current**2
         )
 
     # ----------------------------------------------------- power and flows
@@ -659,13 +935,8 @@ class AluminumSmelterData(OpsBlockData):
             "the rated current, summed over the cells.",
         )
         def power_electrical_relation(b, t):
-            expansion = (
-                b.cell_emf * b.current[t]
-                + 2 * b.cell_voltage_slope * b.rated_current * b.current[t]
-                - b.cell_voltage_slope * b.rated_current**2
-            )
             return b.power_electrical[t] == n_cells * pyunits.convert(
-                expansion, pyunits.kW
+                b._taylor_power(b.current[t]), pyunits.kW
             )
 
         self.register_relation(self.power_electrical_relation, power)
@@ -746,16 +1017,19 @@ class AluminumSmelterData(OpsBlockData):
         """The bath temperature at the end of the previous step."""
         return self.bath_temperature[t - 1] if t > 0 else self.initial_bath_temperature
 
+    def _heat_capacity(self):
+        """Heat capacity of the bath node: the bath plus the metal pad."""
+        return self.bath_mass * self.bath_specific_heat + self.metal_heat_capacity
+
     def _step_over_capacity(self, tb):
         """``dt / C`` in K/kW for the bath plus the metal pad.
 
         Each balance is written as a temperature change equal to this factor times
         flows in kW, so every coefficient is of order 0.01 to 1. Multiplying
-        through by the capacity would put 5e7 next to 3e-3 in one row, and HiGHS
-        would report an optimum that fails its own feasibility check.
+        through by the capacity would put 5.6e7 next to 3e-3 in one row; the
+        scaled form is better conditioned for the solver.
         """
-        capacity = self.bath_mass * self.bath_specific_heat + self.metal_heat_capacity
-        return pyunits.convert(tb.dt / capacity, pyunits.K / pyunits.kW)
+        return pyunits.convert(tb.dt / self._heat_capacity(), pyunits.K / pyunits.kW)
 
     def _build_linear(self, tb) -> None:
         """Linear fidelity: the bath temperature follows the change in power.
@@ -765,6 +1039,13 @@ class AluminumSmelterData(OpsBlockData):
         step length, so a given power profile gives the same temperatures at every
         ``dt``. It is a quasi-steady map with no heat loss: a change in power
         stays in the temperature for as long as the power does.
+
+        The power before step 0 is the Taylor power law at ``initial_current``,
+        written with the live ``cell_emf`` and ``cell_voltage_slope``, so that a
+        regression or ``update_parameters`` that changes them moves it too. If the
+        power relation is swapped, steps after the first use the swapped relation
+        and step 0 still uses the Taylor law: set ``initial_current`` so that the
+        two agree at the cell's real starting point.
         """
         cfg = self.config
         n_cells = cfg.n_cells
@@ -773,32 +1054,41 @@ class AluminumSmelterData(OpsBlockData):
             cfg.linear_response_time,
             pyunits.hr,
             "Time over which a change in power acts on the bath in the Linear "
-            "model; the gain is this time over the heat capacity.",
+            "model; the gain is this time over the heat capacity. A modeling "
+            "choice, not a measured value; the only identifiable combination "
+            "of it and the thermal masses is this time over their sum.",
             bounds=(0.0, None),
         )
-        rated_ka = _quantity(cfg.rated_current, pyunits.kA)
-        rated_power_kw = (
-            _quantity(cfg.cell_emf, pyunits.V)
-            + _quantity(cfg.cell_voltage_slope, pyunits.V / pyunits.kA) * rated_ka
-        ) * rated_ka
+        initial = (
+            cfg.rated_current if cfg.initial_current is None else cfg.initial_current
+        )
         self.declare_process_parameter(
-            "initial_power_electrical",
-            n_cells * rated_power_kw,
-            pyunits.kW,
-            "Potline power before step 0 (rated by default). Fixed and "
-            "registered as rolling-horizon initial state.",
+            "initial_current",
+            initial,
+            pyunits.kA,
+            "Cell current before step 0 (rated by default): the initial state "
+            "that the power change at step 0 is taken from. Fixed and registered "
+            "as rolling-horizon initial state by default; free when "
+            "fix_initial_state=False.",
+            bounds=(0.0, None),
             regressable=False,
         )
-        tb.register_initial_state(self.initial_power_electrical)
-        capacity = self.bath_mass * self.bath_specific_heat + self.metal_heat_capacity
+        self._register_initial_state(tb, self.initial_current)
         gain = pyunits.convert(
-            self.linear_response_time / capacity, pyunits.K / pyunits.kW
+            self.linear_response_time / self._heat_capacity(), pyunits.K / pyunits.kW
         )
+
+        @self.Expression(doc="Potline power before step 0, from the Taylor law.")
+        def initial_power_electrical(b):
+            return n_cells * pyunits.convert(
+                self._taylor_power(b.initial_current), pyunits.kW
+            )
 
         @self.Constraint(
             tb.time_index,
-            doc="T[t] - T[t-1] = gain * (P[t] - P[t-1]) / n_cells, with the "
-            "gain linear_response_time / heat capacity.",
+            doc="linear: T[t] - T[t-1] = gain * (P[t] - P[t-1]) / n_cells, with the "
+            "gain linear_response_time / heat capacity and the power before "
+            "step 0 from the Taylor law at initial_current.",
         )
         def bath_temperature_balance(b, t):
             before = b.power_electrical[t - 1] if t > 0 else b.initial_power_electrical
@@ -830,7 +1120,7 @@ class AluminumSmelterData(OpsBlockData):
 
         @self.Constraint(
             tb.time_index,
-            doc="Backward-Euler bath energy balance with fixed bath mass and "
+            doc="etp: backward-Euler bath energy balance with fixed bath mass and "
             "ledge; the process heat is proportional to aluminum_output, so it "
             "follows whatever relation produces the aluminum.",
         )
