@@ -2,14 +2,23 @@
 
 This page sets out what the `AluminumSmelter` unit represents, every symbol and
 the model quantity it corresponds to, the equations of each fidelity, the
-problem class each produces, the limits of the model, and a worked operating
-point you can check by hand. The unit follows Shen et al., "Thermal-Mass
-Coupled Modeling and Optimal Scheduling of Aluminum Smelting Loads for Safe
-Demand Response Participation", *IEEE Trans. Smart Grid*, 2026,
-DOI [10.1109/TSG.2026.3736640](https://doi.org/10.1109/TSG.2026.3736640).
+problem class each produces, how accurate its schedules are, the limits of the
+model, and a worked operating point you can check by hand. The unit follows Shen
+et al., "Thermal-Mass Coupled Modeling and Optimal Scheduling of Aluminum
+Smelting Loads for Safe Demand Response Participation", *IEEE Trans. Smart
+Grid*, 2026, DOI [10.1109/TSG.2026.3736640](https://doi.org/10.1109/TSG.2026.3736640).
 "Paper eq. (n)" below is that paper's numbering. The paper's third model, which
 couples the bath to the lining, the side ledge and the alumina inventory, is not
 part of the unit yet.
+
+```{warning}
+The unit's bath-temperature bounds are the model's bounds, not a safety
+certificate, and a schedule that rides them can leave them in a real cell. Replayed
+in the paper's reference simulator, an `etp` day-ahead schedule with the default
+bounds ends 4 to 6 K above the upper bound for some hours, and a `linear` schedule
+freezes the cell out. See "How accurate are the schedules" for the numbers and for
+what to do about them.
+```
 
 ## What the unit represents
 
@@ -50,8 +59,9 @@ bath temperature above its liquidus) and on the ledge thickness, and neither
 baseline window and lies below the 953.67 °C liquidus of the reference bath, so a
 schedule inside the bounds can still sit below the liquidus. Tracking the
 superheat and the ledge is the job of the paper's thermal-mass coupled
-fidelity, which the unit does not have yet. A constant energy intensity cannot
-express even the bound on the temperature.
+fidelity, which the unit does not have yet and which is planned to address the
+errors described below. A constant energy intensity cannot express even the bound
+on the temperature.
 
 ### Why there is no status
 
@@ -76,16 +86,19 @@ aimed at the unit.
 
 | `fidelity` | What it keeps | Problem class |
 |---|---|---|
-| `linear` (default) | Bath temperature moves with the change in power. Algebraic, no heat loss, no time constant | LP |
-| `etp` | One bath node (equivalent thermal parameters) with heat loss through the top, side and bottom, at a fixed bath mass and a fixed ledge | LP |
+| `etp` (default) | One bath node (equivalent thermal parameters) with heat loss through the top, side and bottom, at a fixed bath mass and a fixed ledge | LP |
+| `linear` | A screening baseline: bath temperature moves with the change in power. Algebraic, no heat loss, no time constant | LP |
 
 Both are LPs with the process parameters fixed and the registered relations
 unswapped. Fitted or unfixed coefficients can change the class (unfixing a
 resistance makes the ETP balance bilinear, for example).
 
-These are the "Linear" and "ETP" baselines of the paper's model comparison. The
-paper shows that the Linear model, which ignores heat dissipation, can schedule
-the cell into freeze-out.
+These are the "ETP" and "Linear" baselines of the paper's model comparison. The
+default is `etp` because `linear` is not credible for scheduling: it has no heat
+loss, and in the replay below its schedules freeze the cell out even when they are
+re-solved every hour from the measured temperature. The paper reports the same
+for its Linear model. `linear` remains for screening and for comparison with the
+paper.
 
 ## Nomenclature
 
@@ -114,7 +127,7 @@ better.
 | {math}`m_M c_M` | heat capacity of the aluminum pad | J/K | parameter | `metal_heat_capacity` |
 | {math}`C` | heat capacity of the bath node, {math}`m_E c_E + m_M c_M` | J/K | derived | – |
 | {math}`\tau` | time over which a change in power acts (`linear`) | h | parameter | `linear_response_time` |
-| {math}`P[-1]` | potline power before step 0 (`linear`) | kW | initial state | `initial_power_electrical` |
+| {math}`I[-1]` | cell current before step 0 (`linear`) | kA | initial state | `initial_current` |
 | {math}`T_{gas}`, {math}`T_{amb}` | gas and ambient temperature (`etp`) | K | parameters | `gas_temperature`, `ambient_temperature` |
 | {math}`R_{E\text{-}gas}` | bath to the gas above it (`etp`) | K/W | parameter | `bath_gas_resistance` |
 | {math}`R_{E\text{-}ledge}` | bath to the ledge surface (`etp`) | K/W | parameter | `bath_ledge_resistance` |
@@ -123,46 +136,87 @@ better.
 | {math}`L_0` | ledge thickness, held fixed (`etp`) | m | parameter | `initial_ledge_thickness` |
 | {math}`w` | heat absorbed per kg of aluminum made (`etp`) | kWh/kg | parameter | `reaction_heat` |
 
-"Parameter" means a fixed scalar Var, not a `Param`: parameter estimation can
-regress the thermal ones from plant data by unfixing them. The rated current,
-the initial states and the ambient and gas temperatures are registered as not
-regressable. The initial bath temperature (and, for `linear`, the initial power)
-are registered as rolling-horizon initial state.
+"Parameter" means a fixed scalar Var, not a `Param`. Not every parameter is
+regressable, because the balances cannot tell some of them apart:
+
+- **`etp`** depends on the resistances only through the top conductance
+  {math}`g_{gas}` and the sum {math}`g_{side} + g_{bot}`, and on the masses only
+  through {math}`C`. The regressable parameters are `bath_gas_resistance` (the top
+  path), `bath_ledge_resistance` (it stands for the side and bottom paths together)
+  and `metal_heat_capacity` (it stands for {math}`C`), plus `cell_emf`,
+  `cell_voltage_slope` and `current_efficiency`. Fitting the other resistances, the
+  mass and the specific heat separately is not identifiable from bath-temperature
+  data, so they are not regressable.
+- **`linear`** depends on {math}`\tau / C` only, so `linear_response_time` is
+  regressable and the thermal masses are not.
+- The rated current, the reaction heat, the ambient and gas temperatures, the
+  ledge thickness and the initial states are not regressable.
+
+The liquidus correlation, the bath composition, the loss split, the ledge
+thickness and slope and the lining temperature only set the *default* values of
+the resistances (see "The reference cell"). Once the resistances are given they do
+not change the ETP dynamics at all.
+
+The initial bath temperature (and, for `linear`, the initial current) are
+registered as rolling-horizon initial state. As for `Tank` and `BatteryModel`,
+`fix_initial_state=False` leaves them free (inside the model's bounds), which is
+what a `flexdesign` study needs, and `cyclic=True` requires the final bath
+temperature to be at least the starting one. The bounds on the initial-state Var
+are the physical range of a molten bath, 900 to 1100 °C, not the scheduling
+window, so a start measured on a real cell outside the window can still be fixed
+and re-solved from.
 
 ## The reference cell
 
 Every option defaults to the reference cell of the paper's case study, which is
 also what you get from `AluminumSmelter()`. The defaults describe **one cell**
-(`n_cells=1`, about 2 MW); the paper's potline has 280 of them. Table II rounds
-some values (the pad heat capacity, for one), and the defaults below that Table II
-does not list are implementation choices of this unit:
+(`n_cells=1`, about 2 MW); the paper's potline has 280 of them. Each default has a
+source. "Table II" is the paper's parameter table; `Setup_base.m` is
+[`matlab/Setup_base.m`](https://github.com/ruikelyu/thermal-mass-coupled-aluminum-smelting/blob/v1.1.0/matlab/Setup_base.m)
+at tag `v1.1.0` of the public reproduction repository, with the line numbers of
+that file. A value with no source is a modeling choice of this unit.
 
-| Quantity | Default | Quantity | Default |
-|---|---|---|---|
-| rated current | 500 kA | bath mass | 9 324 kg |
-| current range | 0.7 to 1.1 of rated | bath specific heat | 1 200 J/(kg K) |
-| back EMF {math}`E` | 2.16 V | pad heat capacity | 4.4528e7 J/K |
-| ohmic slope {math}`r` | 3.58e-3 V/kA | initial bath temperature | 966 °C |
-| current efficiency | 0.93 | bath window | 950 to 970 °C |
-| rated cell power | 1 975 kW | ambient, gas temperature | 30 °C, 50 °C |
+| Quantity | Default | Source |
+|---|---|---|
+| rated current {math}`I_N` | 500 kA | Table II; `Setup_base.m` line 178 |
+| current range | 0.7 to 1.1 of rated | Table II (350 to 550 kA); lines 179 to 180 |
+| back EMF {math}`E` | 2.16 V | Table II; line 153 |
+| ohmic slope {math}`r` | 3.58e-3 V/kA | Table II; line 154 |
+| current efficiency {math}`\eta` | 0.93 | Table II; line 203 |
+| Faraday constant, electrons per Al, molar masses | 96 485 C/mol, 3, 26.98 and 101.96 g/mol | lines 149 to 152 |
+| bath mass | 9 324 kg | Table II; density and volume at lines 108 to 109, 117 |
+| bath specific heat | 1 200 J/(kg K) | line 110 |
+| pad heat capacity | 4.4528e7 J/K | line 119 (Table II rounds it to 4.45e7) |
+| initial bath temperature | 966 °C | Table II; line 161 |
+| bath-temperature bounds | 950 and 970 °C | Table II; lines 184 to 185 |
+| ambient, gas temperature | 30 °C, 50 °C | Table II; lines 157 to 158 |
+| lining temperature (tuning only) | 680 °C | line 162; not in Table II |
+| ledge thickness {math}`L_0` | 0.09 m | Table II; line 168 |
+| ledge slope {math}`k_L` | 0.033069 K/(W m) | Table II; `1 / (1.5 A_ledge)`, lines 85 and 135 (`A_ledge` = 20.16 m² from lines 73 to 77) |
+| reaction heat {math}`w` | 6.6 kWh/kg | line 238: 1.126 + 5.474; not in Table II |
+| heat-loss split at steady state | 55 % top, 30 % side, 15 % bottom | lines 244 to 246; a modeling choice of the authors' code, not a measurement |
+| `linear_response_time` {math}`\tau` | 1 h | modeling choice: one paper time step; not measured |
+| rated cell power | 1 975 kW | derived: {math}`(E + r I_N) I_N` |
 
 The five thermal resistances of the ETP model are not copied from the paper. They
 are computed so that the reference cell's initial state is a steady state, as
-the paper's own parameters are. At the rated current the cell loses the
-electrical input minus the reaction heat, 945 kW, and it loses it in the shares
-55 % through the top, 30 % through the side ledge and 15 % through the bottom.
-Each resistance is the temperature drop along its path over its share of the loss
+the paper's own parameters are (`Setup_base.m` lines 235 to 258). At the rated
+current the cell loses the electrical input minus the reaction heat, 945 kW, and
+it loses it in the shares above. Each resistance is the temperature drop along its
+path over its share of the loss
 (`flexops.unit_models.metals.correlations.steady_state_resistances`). The side
 path uses the liquidus temperature of the reference bath (3.0 wt.% Al₂O₃, 11.0
-AlF₃, 6.0 CaF₂, 1.5 LiF, 1.0 MgF₂), 953.67 °C, from the empirical correlation
-in the authors' public reference code (see the references). That correlation
-has no LiF term: LiF is in the reference composition but enters only the paper's
-current-efficiency fit. The 55/30/15 split is a modeling choice, the one in the
-authors' reference code, and not a measured value. The results agree with the paper's Table II
-to four digits: 1.762e-3, 4.350e-5, 2.017e-3 and 4.585e-3 K/W, and
-{math}`b_L` = 2.813e-4 K/W. If you change the rating, the initial temperature or
-the ambient, the defaults no longer describe a steady state; call
-`steady_state_resistances` for the new cell and pass the results in.
+AlF₃, 6.0 CaF₂, 1.5 LiF, 1.0 MgF₂; lines 163 to 167), 953.67 °C, from the
+correlation at `Setup_base.m` lines 223 to 227. That correlation has no LiF term:
+LiF is in the reference composition but enters only the paper's current-efficiency
+fit. The results agree with the paper's Table II to four digits: 1.762e-3,
+4.350e-5, 2.017e-3 and 4.585e-3 K/W, and {math}`b_L` = 2.813e-4 K/W. If you
+change the rating, `cell_emf`, `cell_voltage_slope`, `current_efficiency`,
+`reaction_heat`, the initial or gas or ambient temperature or the ledge, the
+defaults no longer describe a steady state; call `steady_state_resistances` for
+the new cell and pass the results in. The ledge-to-ambient intercept
+{math}`b_L` may then be negative (it is, for a ledge thicker than about 0.0985 m);
+only {math}`k_L L_0 + b_L` has to be positive.
 
 ## Equations
 
@@ -196,7 +250,9 @@ EMF, slope and rated current. The paper audits the expansion over 0.7 to 1.1
 of the rated current, with a maximum error of 6.74 % at 0.7 (its Table VII).
 Positivity does not mean the approximation is accurate: below 0.7 the error grows
 quickly, and a range wider than the paper's is your responsibility to justify or
-to replace with a fitted curve.
+to replace with a fitted curve. The error also enters the heat balance: in `etp`
+the heat input is the Taylor power, so at 350 kA the bath receives about 80 kW per
+cell less Joule heat than the exact law gives.
 
 Aluminum follows Faraday's law (paper eq. (21)), registered as the relation
 `aluminum_output_relation`. The alumina fed is a stoichiometric balance on the
@@ -216,6 +272,28 @@ into `total_feed["alumina", t]` and `total_product["aluminum", t]` and
 `FlexCosting` can price them. The alumina feed follows the current; it is not a
 decision, and cell-level feed control is outside the model.
 
+### ETP fidelity
+
+One bath node at constant bath mass and ledge. With the thermal conductances
+{math}`g_{gas} = 1/R_{E\text{-}gas}`,
+{math}`g_{side} = 1/(R_{E\text{-}ledge} + R_{ledge}(L_0))` and
+{math}`g_{bot} = 1/(R_{M\text{-}lin} + R_{lin\text{-}amb})`, and the process heat
+{math}`Q_{proc} = w \, \dot m_{Al}/n_c`, where {math}`\dot m_{Al}` is
+`aluminum_output` (paper eqs. (23), (24)):
+
+```{math}
+C \, \frac{T_E[t] - T_E[t-1]}{\Delta t} = \frac{P[t]}{n_c} - g_{gas}(T_E[t] - T_{gas})
+ - (g_{side} + g_{bot})(T_E[t] - T_{amb}) - Q_{proc}[t]
+```
+
+ETP is discretized by backward Euler: every rate is at the end of the step, so
+the equation is linear in {math}`T_E[t]` and stable at any {math}`\Delta t`. The
+unit writes it as {math}`T_E[t] - T_E[t-1] = (\Delta t / C) \cdot (\text{flows in kW})`
+so that every coefficient is of order 0.01 to 1 (see "Scaling").
+
+The ETP model holds the ledge at {math}`L_0` and the bath mass at its nominal
+value. The paper's thermal-mass coupled model releases both.
+
 ### Linear fidelity
 
 The paper's Linear model maps the power change to a temperature change with no
@@ -223,37 +301,27 @@ heat loss. The unit writes it with a gain that does not depend on the step:
 
 ```{math}
 T_E[t] - T_E[t-1] = \frac{\tau}{C} \cdot \frac{P[t] - P[t-1]}{n_c},
-\qquad P[-1] = P_{N}\, n_c
+\qquad P[-1] = n_c \left( E \, I[-1] + 2 r I_N \, I[-1] - r I_N^2 \right)
 ```
 
 Summed over the steps this is a static map from power to temperature: the
 temperature is flat once the power is, and a power cut stays in the bath for as
 long as the cut lasts. A given power profile therefore gives the same
-temperatures at every time step. {math}`\tau` defaults to one hour and is a
-parameter; it is a modeling choice that sets how many kelvin a kilowatt moves the
-bath.
+temperatures at every time step. `linear` is a direct map, not a time integration,
+so backward Euler does not apply to it. {math}`\tau` defaults to one hour and is a
+modeling choice that sets how many kelvin a kilowatt moves the bath.
 
-### ETP fidelity
+The power before step 0 is the Taylor law at the initial current `initial_current`
+(rated by default), written with the live `cell_emf` and `cell_voltage_slope`, so
+changing them after the build moves it too. If the power relation is swapped,
+steps after the first use the swapped relation and step 0 still uses the Taylor
+law, so choose `initial_current` such that the two agree at the cell's starting
+point.
 
-One bath node at constant bath mass and ledge. With the thermal conductances
-{math}`g_{gas} = 1/R_{E\text{-}gas}`,
-{math}`g_{side} = 1/(R_{E\text{-}ledge} + R_{ledge}(L_0))` and
-{math}`g_{bot} = 1/(R_{M\text{-}lin} + R_{lin\text{-}amb})`, and the process heat
-{math}`Q_{proc} = w \, \dot m_{Al}/n_c`, where {math}`\dot m_{Al}` is `aluminum_output` (paper eqs. (23),
-(24)):
-
-```{math}
-C \, \frac{T_E[t] - T_E[t-1]}{\Delta t} = \frac{P[t]}{n_c} - g_{gas}(T_E[t] - T_{gas})
- - (g_{side} + g_{bot})(T_E[t] - T_{amb}) - Q_{proc}[t]
-```
-
-ETP is discretized by backward Euler: every rate is at the end of the step, so the equation
-is linear in {math}`T_E[t]` and stable at any {math}`\Delta t`. The unit writes it
-as {math}`T_E[t] - T_E[t-1] = (\Delta t / C) \cdot (\text{flows in kW})` so that
-every coefficient is of order 0.01 to 1 (see "Scaling").
-
-The ETP model holds the ledge at {math}`L_0` and the bath mass at its nominal
-value. The paper's thermal-mass coupled model releases both.
+Because `linear` is a static band on the power, with the default bounds the
+temperature bounds allow a power between 247.6 kW below and 61.9 kW above the rated
+power per cell, that is currents from 456.9 to 510.8 kA. The 0.7 to 1.1 current
+bounds never bind.
 
 ## Problem class
 
@@ -270,11 +338,11 @@ The unit accepts any `time_step`. ETP uses backward Euler, which has no
 coefficient that is a decay factor and can change sign, so it is stable at any
 step; what changes with the step is accuracy. `linear` is a direct map from the
 change in power to the change in temperature, with no time integration, so it
-does not depend on the step at all. The ETP bath of the reference cell relaxes slowly, with a
-time constant {math}`C / (g_{gas} + g_{side} + g_{bot})` of about 15 h, so backward
-Euler at one hour is already close. The same current profile at 5 min, 15 min and 1 h gives the same
-energy, aluminum and alumina exactly, and final states that agree within the
-discretization error
+does not depend on the step at all. The ETP bath of the reference cell relaxes
+slowly, with a time constant {math}`C / (g_{gas} + g_{side} + g_{bot})` of about
+15 h, so backward Euler at one hour is already close. The same current profile at
+5 min, 15 min and 1 h gives the same energy, aluminum and alumina exactly, and
+final states that agree within the discretization error
 (`test_same_profile_gives_the_same_totals_at_every_time_step`):
 
 | Fidelity | quantity | 1 h | 15 min | 5 min |
@@ -287,14 +355,46 @@ discretization error
 The profile is 500, 500, 485, 480, 480, 495, 505, 500 kA, held within each hour.
 The ETP error against the 5 min result is 0.20 K at one hour and 0.04 K at 15 min.
 
+## How accurate are the schedules
+
+The model is a scheduling model, and the question that matters is how a schedule
+it chooses behaves in a real cell. The reference for this is the minute-level
+nonlinear cell model of the paper's case study, public as
+[`matlab/f_simulate_TMC.m`](https://github.com/ruikelyu/thermal-mass-coupled-aluminum-smelting/blob/v1.1.0/matlab/f_simulate_TMC.m)
+at tag `v1.1.0` of the reproduction repository. The schedules of this unit were
+replayed in it, for one cell, the paper's day-ahead prices, its alumina cost and
+aluminum value, a daily output between 0.8 and 1.2 times rated and no ramp or
+regulation limits. The results are from **one day and one price profile** and are
+not a guarantee for another:
+
+- **`etp`, open loop, default bounds (950 to 970 °C).** The replayed bath never
+  goes below 950 °C, but it ends 4.1 to 6.1 K above 970 °C for 1 to 5 h of the day.
+  The prediction error over the day is 10 to 12 K. The superheat peaks at 15.6 to
+  16.5 °C, above the 15 °C that the paper treats as its limit, and the ledge thins
+  to 77 mm, below its 80 mm limit.
+- **`etp`, bounds tightened by 6 K (956 to 964 °C).** The replay stays inside 950 to
+  970 °C at a 1 h step. At a 15 min step it is 0.3 K above for 12 min. It keeps
+  about 55 % of the savings of the unmargined schedule.
+- **`etp`, re-solved every hour from the measured bath temperature.** The replay
+  stays inside 950 to 970 °C with no margin at a 1 h step, and with a 3 K margin at
+  15 min. The hourly power deviates from the day-ahead plan by up to 7 to 9 % of the
+  rated power.
+- **`linear`.** Open loop, the replayed bath ends 6 to 27 K below 950 °C, a
+  freeze-out. Re-solved every hour it is still 21 K below.
+
+So: for an open-loop day-ahead schedule, tighten the bounds by about 6 K
+(`min_bath_temperature` and `max_bath_temperature`), or re-solve from measured bath
+temperatures as the day goes on. Do not schedule with `linear`. `etp`
+does not track the superheat or the ledge, and the thermal-mass coupled fidelity,
+which does, is planned to address this.
+
 ## Scaling
 
 Written as {math}`C \, \Delta T = \Delta t \cdot (\text{flows in W})` the ETP
-balance has a coefficient of 5.6e7 next to ones of 3e-3, and HiGHS can then
-declare an optimum that fails its own unscaled feasibility check. The unit
-therefore writes the balance as the state change equal to
-{math}`\Delta t / C` times flows in kW. Any further heat balance added to the unit
-should do the same.
+balance has a coefficient of 5.6e7 next to ones of 3e-3. The unit writes the
+balance as the state change equal to {math}`\Delta t / C` times flows in kW, which
+puts every coefficient between about 0.01 and 1 and is better conditioned for the
+solver. Any further heat balance added to the unit should do the same.
 
 ## Assumptions and limits
 
@@ -304,17 +404,18 @@ should do the same.
   line should keep one.
 - **Valid operating window.** Current 0.7 to 1.1 times rated (350 to 550 kA);
   bath temperature 950 to 970 °C. These are Var bounds, not a certificate of
-  safety (see "What the unit represents"). The Taylor expansion of the power law
-  is validated only over the current range, where its error is 6.74 % at 350 kA,
-  the largest, and 0.39 % at 550 kA (paper Table VII reports 6.743 % for the
-  same range). The build rejects a range where the law is not positive, which is
-  a lower limit on the power, not a statement of accuracy.
+  safety (see "What the unit represents" and "How accurate are the schedules"). The
+  Taylor expansion of the power law is validated only over the current range,
+  where its error is 6.74 % at 350 kA, the largest, and 0.39 % at 550 kA (paper
+  Table VII reports 6.743 % for the same range). The build rejects a range where
+  the law is not positive, which is a lower limit on the power, not a statement of
+  accuracy. It also rejects bath temperatures outside 900 to 1100 °C and gas or
+  ambient temperatures at or above the lower bath bound: the usual cause is a
+  `delta_degC` value, which converts to kelvin without the 273.15 K offset.
 - **No ledge buffering (`etp`).** The ledge is fixed, so its latent heat does not
   buffer the bath temperature. The paper finds that, under a load reduction, the
   bath reaches the lower limit later with the ledge than without it, so ETP
-  predicts the cooling faster than the thermal-mass coupled model does. The
-  Linear model has no heat loss at all, and in the paper's case studies it
-  schedules the cell into freeze-out.
+  predicts the cooling faster than the thermal-mass coupled model does.
 - **Neglected phenomena.** Bath composition and alumina concentration are not
   tracked, additions are neglected, alumina dissolves instantly, there is no
   spatial structure and no anode effect. Ambient and gas temperatures are
@@ -322,10 +423,6 @@ should do the same.
 - **No limit on the rate of change.** The current can change from any value in
   its range to any other between steps. Industrial practice limits it: add
   that with `add_ramp_rate` (`flexops.logic`), or with a rule on the plant.
-- **Rated operation is a steady state of the ETP defaults only.** A cell held at
-  its rated current keeps its initial bath temperature at the default
-  parameters. With a different rating or initial temperature it does not,
-  unless the resistances are recomputed (see "The reference cell").
 - **Defaults and modeling choices.** The defaults describe one reference cell
   from the paper's case study; they are not measurements of a particular plant,
   and the unit is one cell, not the paper's 280-cell potline. Two defaults are
@@ -368,7 +465,8 @@ solved model. These are the views that answer the usual questions:
 A schedule that rides a bound in the model can leave it in the real cell, because
 the model is an approximation, and a bath inside the bounds can still be below its
 liquidus. Treat the bath-temperature bounds as the model's limits, not a
-guarantee, and keep a margin if the schedule will be used on a real line.
+guarantee, and tighten them or re-solve from measurements before using a schedule
+on a real line (see "How accurate are the schedules").
 
 ## References
 
@@ -377,10 +475,13 @@ guarantee, and keep a margin if the schedule will be used on a real line.
   eqs. (23) to (25); power Taylor expansion, eqs. (39), (40); the Linear and ETP
   baselines of the model comparison; case-study parameters, Table II; the
   approximation audit, Table VII.
-- The liquidus correlation in `flexops.unit_models.metals.correlations`, used to
-  set the default side-ledge resistance, is the expression in
+- Defaults, the liquidus correlation and the reference simulator are from the
+  public reproduction repository `ruikelyu/thermal-mass-coupled-aluminum-smelting`,
+  tag `v1.1.0`:
   [`matlab/Setup_base.m`](https://github.com/ruikelyu/thermal-mass-coupled-aluminum-smelting/blob/v1.1.0/matlab/Setup_base.m)
-  (lines 222 to 226) of the public reproduction repository
-  `ruikelyu/thermal-mass-coupled-aluminum-smelting`, tag `v1.1.0`. It has no LiF
-  term. No other source is cited for it.
+  for the parameters, and for the liquidus expression in
+  [lines 223 to 227](https://github.com/ruikelyu/thermal-mass-coupled-aluminum-smelting/blob/v1.1.0/matlab/Setup_base.m#L223-L227)
+  (it has no LiF term; no other source is cited for it), and
+  [`matlab/f_simulate_TMC.m`](https://github.com/ruikelyu/thermal-mass-coupled-aluminum-smelting/blob/v1.1.0/matlab/f_simulate_TMC.m)
+  for the minute-level reference simulator.
 - `docs/explanation/time_and_dynamics.md`, for the backward-Euler convention.

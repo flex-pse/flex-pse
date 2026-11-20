@@ -187,8 +187,9 @@ def _build_cooling(cls):
 
 def _build_aluminum_smelter():
     m = dummy_time_block(3)
-    m.unit = AluminumSmelter(fidelity="etp")
-    return m, m.unit
+    m.etp = AluminumSmelter()
+    m.linear = AluminumSmelter(fidelity="linear")
+    return m, (m.etp, m.linear)
 
 
 def _build_electrolyzer(cls):
@@ -276,26 +277,38 @@ def collect_unit_tables(cls: type) -> dict[str, list[list[str]]]:
             f"{cls.__module__}.{cls.__qualname__}; add one to "
             "docs/_ext/flexdoc.py's _BUILDERS"
         )
-    _model, unit = builder()
+    _model, built = builder()
+    # A builder may return several units (one per fidelity or mode) so that the
+    # tables show every component; a row that repeats is listed once.
+    units = built if isinstance(built, (tuple, list)) else (built,)
 
     variable_rows = [["Name", "Index", "Units", "Role", "Description"]]
     dof_rows = [["Name", "Units", "Description"]]
-    for record in unit._io_registry.io_variables:
-        if not record.var.doc:
-            raise ValueError(
-                f"registered IO variable {record.name!r} on "
-                f"{cls.__module__}.{cls.__qualname__} has no doc= string"
-            )
-        index = "time" if record.time_indexed else "scalar"
-        variable_rows.append(
-            [record.name, index, record.units, record.role, record.var.doc]
-        )
-        if record.role == "input":
-            dof_rows.append([record.name, record.units, record.var.doc])
-
     constraint_rows = [["Name", "Description"]]
-    for constraint in unit.component_objects(pyo.Constraint, descend_into=True):
-        constraint_rows.append([constraint.local_name, constraint.doc or ""])
+    seen_variables: set[tuple[str, str]] = set()
+    seen_constraints: set[tuple[str, str]] = set()
+    for unit in units:
+        for record in unit._io_registry.io_variables:
+            if not record.var.doc:
+                raise ValueError(
+                    f"registered IO variable {record.name!r} on "
+                    f"{cls.__module__}.{cls.__qualname__} has no doc= string"
+                )
+            if (record.name, record.var.doc) in seen_variables:
+                continue
+            seen_variables.add((record.name, record.var.doc))
+            index = "time" if record.time_indexed else "scalar"
+            variable_rows.append(
+                [record.name, index, record.units, record.role, record.var.doc]
+            )
+            if record.role == "input":
+                dof_rows.append([record.name, record.units, record.var.doc])
+
+        for constraint in unit.component_objects(pyo.Constraint, descend_into=True):
+            key = (constraint.local_name, constraint.doc or "")
+            if key not in seen_constraints:
+                seen_constraints.add(key)
+                constraint_rows.append([constraint.local_name, constraint.doc or ""])
 
     if len(variable_rows) == 1 or len(constraint_rows) == 1:
         raise ValueError(
