@@ -37,7 +37,7 @@ from flexcore.config.schema import (
     _SurrogateFields,
 )
 
-SCHEMA_VERSION = "0.2.0"
+SCHEMA_VERSION = "0.2.1"
 """str: the schema version this build writes and validates against."""
 
 KINDS: dict[str, tuple[str, bool]] = {

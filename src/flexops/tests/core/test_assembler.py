@@ -69,7 +69,11 @@ def spec_dict(*elements, name="site", objective=True) -> dict:
     """Return a spec of the base elements plus ``elements``."""
     base = [TIME, COSTING, PACKAGE, *([OBJECTIVE] if objective else [])]
     return {
+<<<<<<< HEAD
         "schema_version": SCHEMA_VERSION,
+=======
+        "schema_version": "0.1.2",
+>>>>>>> 60945df (First attempt to respond to PR feedback)
         "name": name,
         "elements": copy.deepcopy([*base, *elements]),
     }
@@ -128,11 +132,15 @@ def freeze_spec(directory: Path) -> Path:
     path = directory / "freeze.json"
     path.write_text(
         json.dumps(
+<<<<<<< HEAD
             {
                 "schema_version": SCHEMA_VERSION,
                 "name": "waterfacility",
                 "elements": elements,
             }
+=======
+            {"schema_version": "0.1.2", "name": "waterfacility", "elements": elements}
+>>>>>>> 60945df (First attempt to respond to PR feedback)
         )
     )
     return path

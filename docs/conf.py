@@ -56,11 +56,9 @@ nitpick_ignore = [
     ("py:class", "pandas.core.series.Series"),
     ("py:class", "pandas._libs.tslibs.timestamps.Timestamp"),
     ("py:class", "pandas._libs.tslibs.timedeltas.Timedelta"),
-    # pydantic's NonNegativeFloat is Annotated[float, annotated_types.Ge(0)], and
-    # Field(gt=..., min_length=...) adds Gt/MinLen; annotated_types has no target.
+    # pydantic's NonNegativeFloat is Annotated[float, annotated_types.Ge(0)],
+    # and annotated_types has no intersphinx target.
     ("py:class", "annotated_types.Ge"),
-    ("py:class", "annotated_types.Gt"),
-    ("py:class", "annotated_types.MinLen"),
     # Pyomo's TerminationCondition enum has no intersphinx target.
     ("py:class", "pyomo.opt.results.solver.TerminationCondition"),
     # A Field(pattern=...) renders its pydantic metadata, which has no target.
@@ -88,11 +86,11 @@ nitpick_ignore_regex = [
     # pydantic Field constraints (ge=, gt=, min_length=) render as annotated_types
     # metadata classes, which have no intersphinx target.
     ("py:class", r"annotated_types\..*"),
+    ("py:class", r"tuple\[.*"),
     # Field(allow_inf_nan=False) renders as pydantic's AllowInfNan metadata
     # class (newer pydantic; older ones use a private class Sphinx skips),
     # which pydantic's docs don't publish as an intersphinx target.
     ("py:class", r"(pydantic\.(types|fields)\.)?AllowInfNan"),
-    ("py:class", r"tuple\[.*"),
 ]   
 
 html_theme = "furo"
