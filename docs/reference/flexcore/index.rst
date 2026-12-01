@@ -249,6 +249,10 @@ Config folder layout
 
 .. autofunction:: spec_file
 
+.. autofunction:: readme_text
+
+.. autodata:: README_FILE
+
 .. autodata:: SPEC_FILE
 
 .. autodata:: DATA_CATEGORIES

@@ -19,7 +19,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from flexcore.config.layout import spec_file
+from flexcore.config.layout import ConfigLayout, spec_file
 from flexcore.config.schema import TimeConfig
 from flexcore.config.spec import (
     KINDS,
@@ -420,12 +420,15 @@ def dump_spec(spec: FlowsheetSpec, path) -> None:
     Args:
         spec: The spec to serialize; it is not reordered.
         path: Destination path ending in ``.json``, or a config folder (a path
-            with no suffix), which gets the spec as ``config.json`` and is
-            created if missing.
+            with no suffix), which gets the spec as ``config.json`` and a
+            ``README.md`` describing its layout, and is created if missing. A
+            README edited by hand is kept (see
+            :meth:`~flexcore.config.layout.ConfigLayout.write_readme`).
 
     Raises:
         FlexConfigError: For any other suffix.
     """
+    folder = Path(path).is_dir() or not Path(path).suffix
     path = spec_file(path)
     if path.suffix.lower() != ".json":
         raise FlexConfigError(
@@ -435,6 +438,8 @@ def dump_spec(spec: FlowsheetSpec, path) -> None:
         )
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(dumps_spec(spec))
+    if folder:
+        ConfigLayout(path.parent).write_readme()
 
 
 def _plain_descriptions(node) -> None:

@@ -90,3 +90,38 @@ def test_dump_and_load_a_config_folder(tmp_path):
     assert (tmp_path / "config" / "config.json").is_file()
     assert dumps_spec(loaded) == dumps_spec(spec)
     assert loaded._base_dir == tmp_path / "config"
+
+
+@pytest.mark.unit
+def test_saving_a_folder_writes_a_readme(tmp_path):
+    dump_spec(FlowsheetSpec.model_validate(SPEC), tmp_path / "config")
+
+    readme = (tmp_path / "config" / "README.md").read_text()
+    for name in ("config.json", "price/", "opsdata/", "sweep/", "surrogate/"):
+        assert f"`{name}`" in readme
+
+
+@pytest.mark.unit
+def test_saving_a_single_file_writes_no_readme(tmp_path):
+    dump_spec(FlowsheetSpec.model_validate(SPEC), tmp_path / "site.json")
+
+    assert not (tmp_path / "README.md").exists()
+
+
+@pytest.mark.unit
+def test_readme_lists_a_registered_category(tmp_path, registry):
+    register_data_category("dr", "Demand-response programs.")
+
+    assert "| `dr/` | Demand-response programs. |" in layout.readme_text()
+
+
+@pytest.mark.unit
+def test_generated_readme_is_refreshed_but_hand_edits_are_kept(tmp_path):
+    folder = ConfigLayout(tmp_path)
+    folder.readme_path.write_text(layout.readme_text() + "stale\n")
+    assert folder.write_readme()
+    assert folder.readme_path.read_text() == layout.readme_text()
+
+    folder.readme_path.write_text("# Our plant\n")
+    assert not folder.write_readme()
+    assert folder.readme_path.read_text() == "# Our plant\n"

@@ -5,10 +5,16 @@ per kind of data a ``$source`` can point to::
 
     config/
       config.json   the flat spec, fix and unfix values included
+      README.md     what each file and subfolder is for, written with the spec
       price/        energy and export price series, tariff files, DR events
       opsdata/      historian series and tag maps
       sweep/        parameter sweep results
-      surrogate/    surrogate fit data
+      surrogate/    surrogate fit configs, and the fitted data config.json uses
+
+``sweep/`` and ``opsdata/`` are the data a surrogate is fitted to. A fit config in
+``surrogate/`` (a ``flexparameterize`` ``ParameterizeConfig``) names the inputs
+and outputs to fit; fitting it to rows from either gives the surrogate elements
+``config.json`` builds with, and long fitted data is kept in ``surrogate/`` too.
 
 The layout is a convention. A ``$source`` path is still resolved relative to the
 spec file, so a spec keeps loading wherever its files sit; ``emit_model`` and
@@ -28,13 +34,21 @@ from flexcore.exceptions import FlexConfigError
 SPEC_FILE = "config.json"
 """str: name of the spec file inside a config folder."""
 
+README_FILE = "README.md"
+"""str: name of the generated guide to a config folder."""
+
+_README_MARKER = (
+    "<!-- Written by flexcore.config.layout. Delete this line to keep your own "
+    "edits; otherwise the file is rewritten each time the spec is saved. -->"
+)
+
 DATA_CATEGORIES: dict[str, str] = {
     "price": "Energy and export price series, tariff files and demand-response "
     "events.",
     "opsdata": "Measured plant data: historian series and tag maps.",
-    "sweep": "Parameter sweep results: the inputs and outputs of each point.",
-    "surrogate": "Surrogate fit data: the coefficients and terms a surrogate "
-    "element reads.",
+    "sweep": "Parameter sweep results: the inputs and outputs of each solved " "point.",
+    "surrogate": "Surrogate fit configs, which read their data from sweep/ or "
+    "opsdata/, and the fitted surrogate data config.json uses.",
 }
 """Subfolder name -> what it holds."""
 
@@ -119,6 +133,30 @@ class ConfigLayout:
         """Path of the spec file, ``<root>/config.json``."""
         return self.root / SPEC_FILE
 
+    @property
+    def readme_path(self) -> Path:
+        """Path of the folder's guide, ``<root>/README.md``."""
+        return self.root / README_FILE
+
+    def write_readme(self) -> bool:
+        """Write ``README.md`` describing the folder's files and subfolders.
+
+        The guide lists every registered data category, so a module's own
+        subfolder is described too. A README without the generated marker on
+        its first line was written or edited by hand and is left alone.
+
+        Returns:
+            True if the file was written.
+        """
+        path = self.readme_path
+        if path.exists():
+            first = path.read_text(encoding="utf-8").partition("\n")[0]
+            if first.strip() != _README_MARKER:
+                return False
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(readme_text(), encoding="utf-8")
+        return True
+
     def dir(self, category: str) -> Path:
         """Return the subfolder for a data category; it is not created.
 
@@ -161,3 +199,46 @@ def spec_file(path) -> Path:
     if path.is_dir() or not path.suffix:
         return ConfigLayout(path).spec_path
     return path
+
+
+def readme_text() -> str:
+    """Return the ``README.md`` text :meth:`ConfigLayout.write_readme` writes."""
+    rows = "\n".join(
+        f"| `{name}/` | {description} |"
+        for name, description in DATA_CATEGORIES.items()
+    )
+    emitted = ", ".join(
+        f"{kind} to `{category}/`" for kind, category in sorted(EMIT_CATEGORIES.items())
+    )
+    return f"""{_README_MARKER}
+
+# Model config folder
+
+This folder holds one flex-pse model. `{SPEC_FILE}` is the spec the model is
+built from; the subfolders hold the data files it points to. Load it with
+`flexops.build_model("<this folder>")`.
+
+| Path | What it holds |
+| --- | --- |
+| `{SPEC_FILE}` | The spec: units, arcs, costing, and the fix, unfix and \
+dispatch values. |
+{rows}
+
+A subfolder is created only once something is written to it.
+
+## How the files connect
+
+- `{SPEC_FILE}` points to a data file with `{{"$source": "price/<file>"}}`.
+  Paths are relative to `{SPEC_FILE}`, so the folder can be moved or copied as
+  a whole.
+- `sweep/` and `opsdata/` are the data surrogates are fitted to. A fit config
+  in `surrogate/` (a `flexparameterize.config.ParameterizeConfig` saved as
+  JSON) names the inputs and outputs to fit.
+  `flexparameterize.sweep.fit_sweep(config, data)` fits it to rows from
+  `sweep/` or `opsdata/` and returns surrogate specs; added to `{SPEC_FILE}` as
+  surrogate elements, they are what the model builds with. Long fitted data
+  stays in `surrogate/`.
+- `flexops.emit_model(model, config_dir=...)` writes long lists by element
+  kind ({emitted}).
+  Other kinds keep their values in `{SPEC_FILE}`.
+"""
