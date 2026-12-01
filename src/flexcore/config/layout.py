@@ -7,7 +7,8 @@ per kind of data a ``$source`` can point to::
       config.json   the flat spec, fix and unfix values included
       price/        energy and export price series, tariff files, DR events
       opsdata/      historian series and tag maps
-      sweep/        parameter sweep results and surrogate fit data
+      sweep/        parameter sweep results
+      surrogate/    surrogate fit data
 
 The layout is a convention. A ``$source`` path is still resolved relative to the
 spec file, so a spec keeps loading wherever its files sit; ``emit_model`` and
@@ -31,13 +32,15 @@ DATA_CATEGORIES: dict[str, str] = {
     "price": "Energy and export price series, tariff files and demand-response "
     "events.",
     "opsdata": "Measured plant data: historian series and tag maps.",
-    "sweep": "Parameter sweep results and the data surrogates are fitted from.",
+    "sweep": "Parameter sweep results: the inputs and outputs of each point.",
+    "surrogate": "Surrogate fit data: the coefficients and terms a surrogate "
+    "element reads.",
 }
 """Subfolder name -> what it holds."""
 
 EMIT_CATEGORIES: dict[str, str] = {
     "costing": "price",
-    "surrogate": "sweep",
+    "surrogate": "surrogate",
 }
 """Element kind -> subfolder ``emit_model`` writes that kind's long lists to.
 

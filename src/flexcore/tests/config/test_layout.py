@@ -36,7 +36,7 @@ def test_layout_paths(tmp_path):
     assert folder.spec_path == tmp_path / "config" / "config.json"
     assert folder.dir("price") == tmp_path / "config" / "price"
     assert folder.emit_dir("costing") == tmp_path / "config" / "price"
-    assert folder.emit_dir("surrogate") == tmp_path / "config" / "sweep"
+    assert folder.emit_dir("surrogate") == tmp_path / "config" / "surrogate"
 
 
 @pytest.mark.unit
@@ -47,7 +47,7 @@ def test_state_kinds_stay_in_the_spec(tmp_path, kind):
 
 @pytest.mark.unit
 def test_unknown_category_names_the_registered_ones(tmp_path):
-    with pytest.raises(FlexConfigError, match="opsdata, price, sweep"):
+    with pytest.raises(FlexConfigError, match="opsdata, price, surrogate, sweep"):
         ConfigLayout(tmp_path).dir("weather")
 
 

@@ -788,3 +788,18 @@ def test_config_dir_sorts_long_lists_into_the_layout(tmp_path):
 def test_config_dir_refuses_data_dir_and_relative_to(tmp_path, other):
     with pytest.raises(FlexConfigError, match="config_dir alone"):
         emit_quietly(base_model(), config_dir=tmp_path, **{other: tmp_path})
+
+
+@pytest.mark.unit
+def test_config_dir_writes_surrogate_data_to_its_own_folder(tmp_path):
+    """Surrogate data goes to surrogate/, apart from sweep/ results."""
+    m = base_model()
+    m.p.pump = fo.Pump(property_package=m.properties)
+    surrogate = MultilinearSurrogate(MultilinearSurrogate.make_spec(**SURROGATE_DATA))
+    m.p.pump.swap_relation("power_electrical_relation", surrogate)
+    config = tmp_path / "config"
+
+    emit_quietly(m, config_dir=config, inline_limit=0)
+
+    assert list((config / "surrogate").glob("p_pump_*.json.gz"))
+    assert not (config / "sweep").exists()

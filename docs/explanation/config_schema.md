@@ -157,12 +157,13 @@ config/
   config.json   the spec, fix, unfix and dispatch values included
   price/        energy and export price series, tariff files, DR events
   opsdata/      historian series and tag maps
-  sweep/        parameter sweep results and surrogate fit data
+  sweep/        parameter sweep results
+  surrogate/    surrogate fit data
 ```
 
 `emit_model(config_dir="config")` writes long lists into this layout by element
 kind (`flexcore.config.layout.EMIT_CATEGORIES`): costing prices go to `price/`
-and surrogate data to `sweep/`. Kinds with no subfolder keep their values in
+and surrogate data to `surrogate/`. Kinds with no subfolder keep their values in
 `config.json`. `dump_spec(spec, "config")` writes `config/config.json`, and
 `load_spec("config")` and `build_model("config")` read it.
 
