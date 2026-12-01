@@ -21,12 +21,13 @@ classifiers = [
     "Topic :: Scientific/Engineering",
 ]
 dependencies = [
-    "idaes-pse==2.12.0",
+    "idaes-pse==2.13.0",
     "pyomo==6.10.1",
     "eeco==0.4.2",
     "pandas>=3",
     "pydantic>=2",
     "python-dateutil",
+    "numpy-financial",
 ]
 # Dependency policy (decision R12, plan/01_architecture.md §2.1): idaes-pse,
 # pyomo, and eeco are pinned to exact tested versions on purpose, with no
@@ -41,7 +42,9 @@ Repository = "https://github.com/flex-pse/flex-pse"
 Changelog = "https://github.com/flex-pse/flex-pse/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
-parameterize = ["scikit-learn>=1.3"]
+parameterize = ["pandas>=2.0", "scikit-learn>=1.3", "statsmodels>=0.14"]
+# flexparameterize.sweep runs parameter sweeps with watertap-org's parameter-sweep.
+sweep = ["parameter-sweep>=0.2"]
 # HiGHS ships as a self-contained wheel; IPOPT does not (see
 # .github/actions/setup-ipopt and docs installation notes).
 solvers = ["highspy"]
@@ -70,6 +73,7 @@ flexops = [
     "tests/fixtures/api_freeze/*.json",
     "tests/fixtures/api_freeze/data/*.json",
 ]
+flexdesign = ["py.typed"]
 flexparameterize = ["py.typed"]
 flexschedule = ["py.typed"]
 

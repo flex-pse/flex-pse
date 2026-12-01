@@ -37,6 +37,7 @@ from pyomo.network import Port
 from flexcore import nomenclature as nm
 from flexcore.config.schema import (
     ExternalDispatchSpec,
+    SurrogateSpec,
     SurrogateType,
     UnitCommitmentConfig,
     UnitConfig,
@@ -51,9 +52,11 @@ from flexops.core.registration import (
     ParameterRecord,
     PowerRecord,
     RelationRecord,
+    same_variable,
 )
 from flexops.core.time_block import TimeBlockData, find_time_block
 from flexops.surrogates import Surrogate, surrogate_from_spec
+from flexops.surrogates.base import log_parameter_state
 
 
 class RelaxationPolicy(enum.StrEnum):
@@ -821,32 +824,49 @@ class OpsBlockData(UnitModelBlockData):
         ):
             self.swap_relation(relation_name, surrogate_from_spec(spec))
 
-    def resolve_variable(self, name: str, *, field: str):
+    def resolve_variable(self, name: str, *, field: str, model_wide: bool = False):
         """Return the variable ``name`` refers to on this unit.
 
         Part of the documented contract a :class:`~flexops.surrogates.base.Surrogate`
-        uses to resolve its declared input variables at build time (dotted
-        names into a sub-block, e.g. ``"outlet_state.pressure"``, resolve too).
+        uses to resolve its declared variables at build time (dotted names
+        into a sub-block, e.g. ``"outlet_state.pressure"``, resolve too). A
+        mistyped name, or one naming a block or constraint, is refused here so
+        it never reaches a build.
 
         Args:
             name: A component name, possibly dotted into a sub-block.
             field: The surrogate field the name came from, for the error.
+            model_wide: Also accept a name qualified from the model root (a
+                :func:`~flexparameterize.tags.model_alias`, such as
+                ``"plant.unit.flow_out"``) when it is not a name on this unit.
 
         Returns:
-            The resolved Pyomo component.
+            The resolved Var, Expression or Param.
 
         Raises:
-            FlexConfigError: If the name is not a component on this unit.
+            FlexConfigError: If the name is not a component on this unit (or
+                the model, with ``model_wide``), or names something other than
+                a Var, Expression or Param.
         """
-        var = self.find_component(name)
-        if var is None:
+        component = self.find_component(name)
+        if component is None and model_wide:
+            component = self.model().find_component(name)
+        if component is None:
             raise FlexConfigError(
-                f"Fitted relationship names input {name!r}, which is not a "
-                f"variable on {self.name!r}.",
+                f"{field} names {name!r}, which is not a variable on "
+                f"{self.name!r}. Check the spelling against the unit's "
+                f"variables.",
                 field=field,
                 value=name,
             )
-        return var
+        if component.ctype not in (pyo.Var, pyo.Expression, pyo.Param):
+            raise FlexConfigError(
+                f"{field} names {name!r}, which is a {component.ctype.__name__} "
+                f"on {self.name!r}, not a variable.",
+                field=field,
+                value=name,
+            )
+        return component
 
     def register_relation(self, constraint, target) -> None:
         """Declare ``constraint`` swappable: a relationship determining ``target``.
@@ -955,21 +975,28 @@ class OpsBlockData(UnitModelBlockData):
             FlexConfigError: If ``relation_name`` was never registered, or a
                 declared input variable is not found on the unit.
         """
-        record = next(
-            (r for r in self._io_registry.relations if r.name == relation_name), None
-        )
-        if record is None:
-            known = (
-                ", ".join(repr(r.name) for r in self._io_registry.relations) or "none"
-            )
+        record = self._relation_record(relation_name)
+        if not getattr(surrogate, "replaces_relation", True):
             raise FlexConfigError(
-                f"{relation_name!r} is not a registered relation on "
-                f"{self.name!r} (registered: {known}).",
-                field="relation_name",
-                value=relation_name,
+                f"A {surrogate.surrogate_type.value} surrogate swaps no relation; "
+                f"apply it with flexops.core.stages.apply_relation_spec instead of "
+                f"swap_relation.",
+                field="surrogate_type",
+                value=surrogate.surrogate_type,
             )
         for name in surrogate.input_variables:
             self.resolve_variable(name, field="input_variables")
+        for name in surrogate.output_variables:
+            output = self.resolve_variable(name, field="output_variables")
+            if not same_variable(output, record.target):
+                raise FlexConfigError(
+                    f"{surrogate.surrogate_type.value} surrogate names output "
+                    f"{name!r}, but {relation_name!r} on {self.name!r} determines "
+                    f"{record.target.local_name!r}. Name that variable as the "
+                    f"output.",
+                    field="output_variables",
+                    value=name,
+                )
 
         (record.fitted if record.fitted is not None else record.constraint).deactivate()
         for component in record.components:
@@ -991,17 +1018,19 @@ class OpsBlockData(UnitModelBlockData):
         if surrogate_block is not None:
             self.add_component(block_name, surrogate_block)
             record.surrogate_blocks.append(surrogate_block)
+            record.surrogate_instances.append(surrogate)
             record.surrogate_block = surrogate_block
+            record.surrogate_instance = surrogate
             block_component = surrogate_block
         else:
             record.surrogate_block = None
+            record.surrogate_instance = None
             block_component = None
             legacy_aux_components = [
                 self.find_component(name) for name in set(self.component_map()) - before
             ]
 
         record.swap_count += 1
-        record.spec = getattr(surrogate, "spec", None)
         fitted_name = (
             "fitted" if record.swap_count == 1 else f"fitted_{record.swap_count}"
         )
@@ -1068,6 +1097,10 @@ class OpsBlockData(UnitModelBlockData):
             if coefficients is not None and hasattr(coefficients, "items"):
                 self.register_surrogate_coefficients(relation_name)
 
+        if surrogate_block is not None and hasattr(surrogate, "read_spec"):
+            spec = surrogate.read_spec(surrogate_block, target)
+            if isinstance(spec, SurrogateSpec):
+                log_parameter_state(f"{self.name}.{relation_name}", spec, "swapped in")
         return record.surrogate_block
 
     def list_surrogate_blocks(self, relation_name: str | None = None) -> list[str]:
@@ -1088,17 +1121,7 @@ class OpsBlockData(UnitModelBlockData):
                 registered relation.
         """
         if relation_name is not None:
-            record = next(
-                (r for r in self._io_registry.relations if r.name == relation_name),
-                None,
-            )
-            if record is None:
-                raise FlexConfigError(
-                    f"{relation_name!r} is not a registered relation on "
-                    f"{self.name!r}.",
-                    field="relation_name",
-                    value=relation_name,
-                )
+            record = self._relation_record(relation_name)
             return [b.local_name for b in record.surrogate_blocks]
         return [
             b.local_name
@@ -1129,17 +1152,7 @@ class OpsBlockData(UnitModelBlockData):
                 registered relation.
         """
         if relation_name is not None:
-            record = next(
-                (r for r in self._io_registry.relations if r.name == relation_name),
-                None,
-            )
-            if record is None:
-                raise FlexConfigError(
-                    f"{relation_name!r} is not a registered relation on "
-                    f"{self.name!r}.",
-                    field="relation_name",
-                    value=relation_name,
-                )
+            record = self._relation_record(relation_name)
             if record.surrogate_block is None:
                 return None
             return record.surrogate_block.local_name
@@ -1150,14 +1163,202 @@ class OpsBlockData(UnitModelBlockData):
         }
         return result if result else None
 
+    def _relation_record(self, relation_name: str):
+        """Return the registered relation record named ``relation_name``.
+
+        Raises:
+            FlexConfigError: If no relation with that name is registered.
+        """
+        record = next(
+            (r for r in self._io_registry.relations if r.name == relation_name), None
+        )
+        if record is None:
+            known = (
+                ", ".join(repr(r.name) for r in self._io_registry.relations) or "none"
+            )
+            raise FlexConfigError(
+                f"{relation_name!r} is not a registered relation on "
+                f"{self.name!r} (registered: {known}).",
+                field="relation_name",
+                value=relation_name,
+            )
+        return record
+
+    def _active_surrogate_records(self, relation_name: str | None) -> list:
+        """Return the relation records that currently carry a surrogate block.
+
+        Args:
+            relation_name: If provided, select only that relation, which must
+                have an active surrogate block. If ``None``, select every
+                relation with an active surrogate block, in registration order.
+
+        Returns:
+            A non-empty list of relation records.
+
+        Raises:
+            FlexConfigError: If ``relation_name`` is not registered or has no
+                active surrogate block, or if ``relation_name`` is ``None``
+                and no relation on this unit has an active surrogate block.
+        """
+        if relation_name is not None:
+            record = self._relation_record(relation_name)
+            if record.surrogate_block is None:
+                raise FlexConfigError(
+                    f"{relation_name!r} on {self.name!r} has no active "
+                    "surrogate block; call swap_relation first.",
+                    field="relation_name",
+                    value=relation_name,
+                )
+            return [record]
+        records = [
+            r for r in self._io_registry.relations if r.surrogate_block is not None
+        ]
+        if not records:
+            raise FlexConfigError(
+                f"{self.name!r} has no active surrogate blocks; call "
+                "swap_relation first.",
+                field="relation_name",
+                value=None,
+            )
+        return records
+
+    def _single_active_surrogate_record(self, relation_name: str | None):
+        """Return the one relation record a single-surrogate query targets.
+
+        Args:
+            relation_name: The relation to select. If ``None``, the unit must
+                carry exactly one active surrogate block.
+
+        Raises:
+            FlexConfigError: For the cases :meth:`_active_surrogate_records`
+                rejects, or if ``relation_name`` is ``None`` and more than one
+                relation has an active surrogate block.
+        """
+        records = self._active_surrogate_records(relation_name)
+        if len(records) > 1:
+            names = ", ".join(repr(r.name) for r in records)
+            raise FlexConfigError(
+                f"{self.name!r} has {len(records)} active surrogate blocks "
+                f"({names}); pass relation_name to choose one.",
+                field="relation_name",
+                value=None,
+            )
+        return records[0]
+
+    def get_surrogate_spec(self, relation_name: str | None = None) -> SurrogateSpec:
+        """Return the active surrogate's current spec, read from its block.
+
+        A pure read: it changes nothing. ``config`` is the surrogate's own
+        (including any state recorded by :meth:`update_surrogate_state`), and
+        each parameter's value and fixed flag come from the live block. For the
+        receding-horizon handoff, call :meth:`update_surrogate_state` after the
+        solve, then this.
+
+        Args:
+            relation_name: The relation whose active surrogate spec to
+                retrieve. If ``None``, use the unit's only active surrogate.
+
+        Returns:
+            A :class:`~flexcore.config.schema.SurrogateSpec` that rebuilds the
+            surrogate as it stands.
+
+        Raises:
+            FlexConfigError: If the relation is not registered, has no
+                active surrogate block, ``relation_name`` is ``None`` while
+                several surrogates are active, or the surrogate does not
+                implement ``read_spec``.
+        """
+        record = self._single_active_surrogate_record(relation_name)
+        surrogate = self._spec_capable(record, "read_spec")
+        return surrogate.read_spec(record.surrogate_block, record.target)
+
+    def update_surrogate_state(self, relation_name: str | None = None) -> None:
+        """Record the active surrogate's solved state into its config.
+
+        Call after a successful solve. A surrogate with time-dependent state
+        rewrites its own ``config`` from the solution -- ARIMA replaces its
+        ``history``, so its spec initializes the next horizon from the solve.
+        Surrogates without such state are unchanged. Never runs implicitly;
+        :meth:`get_surrogate_spec` and ``emit_model`` then see the new state.
+
+        Args:
+            relation_name: The relation whose surrogate to update. If
+                ``None``, use the unit's only active surrogate.
+
+        Raises:
+            FlexConfigError: If there is no single active surrogate to update,
+                it does not implement ``update_state``, or it reports that the
+                block has not been solved.
+        """
+        record = self._single_active_surrogate_record(relation_name)
+        surrogate = self._spec_capable(record, "update_state")
+        surrogate.update_state(record.surrogate_block, record.target)
+
+    def _spec_capable(self, record, method: str):
+        surrogate = record.surrogate_instance
+        if surrogate is None or not hasattr(surrogate, method):
+            raise FlexConfigError(
+                f"Surrogate block {record.surrogate_block.local_name!r} on "
+                f"{self.name!r} does not implement {method}; cannot use its spec.",
+                field="relation_name",
+                value=record.name,
+            )
+        return surrogate
+
+    def get_surrogate_objective(
+        self,
+        relation_name: str | None = None,
+        **kwargs,
+    ):
+        """Return the active surrogate's objective expression, if it exposes one.
+
+        This mirrors :meth:`get_surrogate_spec`: the method picks the active
+        surrogate on the selected relation and delegates to the surrogate block's
+        objective helper when available, without creating a persistent Objective.
+
+        Args:
+            relation_name: The relation whose active surrogate objective to fetch.
+                If ``None``, use the unit's only active surrogate.
+            **kwargs: Extra arguments forwarded to the surrogate block's objective
+                helper (for example, ``innovation_scale`` or ``time_index``).
+
+        Returns:
+            A Pyomo expression representing the objective contribution from the
+            active surrogate block.
+
+        Raises:
+            FlexConfigError: If there is no active surrogate block,
+                ``relation_name`` is ``None`` while several surrogates are
+                active, or the active surrogate block does not expose a
+                regression/objective helper.
+        """
+        record = self._single_active_surrogate_record(relation_name)
+
+        block = record.surrogate_block
+        objective = block.find_component("get_regression_objective")
+        if callable(objective):
+            return objective(**kwargs)
+
+        objective = block.find_component("get_objective")
+        if callable(objective):
+            return objective(**kwargs)
+
+        raise FlexConfigError(
+            f"Surrogate block {block.local_name!r} on {self.name!r} does not "
+            "expose a usable objective expression; add a helper like "
+            "get_regression_objective() to the surrogate block.",
+            field="relation_name",
+            value=record.name,
+        )
+
     def switch_surrogate_block(self, block_name: str) -> None:
         """Switch to a previously built surrogate block by its local name.
 
         Looks up the block on this unit by name, finds the ``RelationRecord``
         it belongs to, deactivates whatever is currently active for that
-        relation, activates the named block, updates ``record.surrogate_block``
-        to point to it, and re-registers its coefficients as regressable
-        parameters.
+        relation, activates the named block, points ``record.surrogate_block``
+        and ``record.surrogate_instance`` at it and the surrogate that built
+        it, and re-registers its coefficients as regressable parameters.
 
         Args:
             block_name: The local name of the surrogate block to activate
@@ -1193,6 +1394,13 @@ class OpsBlockData(UnitModelBlockData):
         block.activate()
 
         record.surrogate_block = block
+        record.surrogate_instance = next(
+            instance
+            for candidate, instance in zip(
+                record.surrogate_blocks, record.surrogate_instances, strict=True
+            )
+            if candidate is block
+        )
         record.fitted = None
         for candidate in (
             "fitted",
@@ -1235,15 +1443,7 @@ class OpsBlockData(UnitModelBlockData):
         Returns:
             The local names of the registered coefficient parameters.
         """
-        record = next(
-            (r for r in self._io_registry.relations if r.name == relation_name), None
-        )
-        if record is None:
-            raise FlexConfigError(
-                f"{relation_name!r} is not a registered relation on " f"{self.name!r}.",
-                field="relation_name",
-                value=relation_name,
-            )
+        record = self._relation_record(relation_name)
         if record.surrogate_block is None:
             raise FlexConfigError(
                 f"{relation_name!r} on {self.name!r} has no surrogate block; "
@@ -1302,42 +1502,7 @@ class OpsBlockData(UnitModelBlockData):
             FlexConfigError: If ``relation_name`` is provided but is not
                 registered or has no active surrogate block.
         """
-        if relation_name is not None:
-            records = [
-                next(
-                    (r for r in self._io_registry.relations if r.name == relation_name),
-                    None,
-                )
-            ]
-            if records[0] is None:
-                raise FlexConfigError(
-                    f"{relation_name!r} is not a registered relation on "
-                    f"{self.name!r}.",
-                    field="relation_name",
-                    value=relation_name,
-                )
-        else:
-            records = [
-                r for r in self._io_registry.relations if r.surrogate_block is not None
-            ]
-            if not records:
-                raise FlexConfigError(
-                    f"{self.name!r} has no active surrogate blocks; call "
-                    "swap_relation first.",
-                    field="relation_name",
-                    value=None,
-                )
-
-        for record in records:
-            if record.surrogate_block is None:
-                if relation_name is not None:
-                    raise FlexConfigError(
-                        f"{record.name!r} on {self.name!r} has no active "
-                        "surrogate block; call swap_relation first.",
-                        field="relation_name",
-                        value=record.name,
-                    )
-                continue
+        for record in self._active_surrogate_records(relation_name):
             coefficients = getattr(record.surrogate_block, "coefficients", None)
             if coefficients is not None:
                 coefficients.unfix()
@@ -1358,42 +1523,7 @@ class OpsBlockData(UnitModelBlockData):
             FlexConfigError: If ``relation_name`` is provided but is not
                 registered or has no active surrogate block.
         """
-        if relation_name is not None:
-            records = [
-                next(
-                    (r for r in self._io_registry.relations if r.name == relation_name),
-                    None,
-                )
-            ]
-            if records[0] is None:
-                raise FlexConfigError(
-                    f"{relation_name!r} is not a registered relation on "
-                    f"{self.name!r}.",
-                    field="relation_name",
-                    value=relation_name,
-                )
-        else:
-            records = [
-                r for r in self._io_registry.relations if r.surrogate_block is not None
-            ]
-            if not records:
-                raise FlexConfigError(
-                    f"{self.name!r} has no active surrogate blocks; call "
-                    "swap_relation first.",
-                    field="relation_name",
-                    value=None,
-                )
-
-        for record in records:
-            if record.surrogate_block is None:
-                if relation_name is not None:
-                    raise FlexConfigError(
-                        f"{record.name!r} on {self.name!r} has no active "
-                        "surrogate block; call swap_relation first.",
-                        field="relation_name",
-                        value=record.name,
-                    )
-                continue
+        for record in self._active_surrogate_records(relation_name):
             coefficients = getattr(record.surrogate_block, "coefficients", None)
             if coefficients is not None:
                 coefficients.fix()
@@ -1418,7 +1548,9 @@ class OpsBlockData(UnitModelBlockData):
         Raises:
             FlexConfigError: If a name is not a registered process parameter.
         """
-        registered = {rec.name: rec.param for rec in self._io_registry.parameters}
+        registered: dict[str, list] = {}
+        for rec in self._io_registry.parameters:
+            registered.setdefault(rec.name, []).append(rec)
         for name, value in values.items():
             if name not in registered:
                 known = ", ".join(repr(n) for n in registered) or "none"
@@ -1428,7 +1560,55 @@ class OpsBlockData(UnitModelBlockData):
                     field=name,
                     value=value,
                 )
-            registered[name].set_value(value)
+            records = registered[name]
+            if len(records) > 1:
+                relations = sorted(str(rec.relation_name) for rec in records)
+                raise FlexConfigError(
+                    f"{name!r} names a parameter of several relations on "
+                    f"{self.name!r} ({relations}); use "
+                    f"update_surrogate_parameters(values, relation_name=...) to "
+                    "pick one.",
+                    field=name,
+                    value=relations,
+                )
+            record = records[0]
+            if record.relation_name is not None:
+                self.update_surrogate_parameters(
+                    {name: value}, relation_name=record.relation_name
+                )
+            else:
+                record.param.set_value(value)
+
+    def update_surrogate_parameters(
+        self, values: dict, relation_name: str | None = None
+    ) -> None:
+        """Set the active surrogate's parameter values in place, by name.
+
+        Fixed flags are unchanged. An array parameter takes nested lists of
+        its shape.
+
+        Args:
+            values: ``{parameter name: value}``, by the names the surrogate
+                registers (e.g. ``"ar.L1"``, ``"exog.feed"``).
+            relation_name: The relation whose surrogate to update. If
+                ``None``, use the unit's only active surrogate.
+
+        Raises:
+            FlexConfigError: If there is no single active surrogate, a name is
+                not one of its parameters, or a value has the wrong shape.
+        """
+        record = self._single_active_surrogate_record(relation_name)
+        coefficients = getattr(record.surrogate_block, "coefficients", None)
+        known = [] if coefficients is None else list(coefficients)
+        for name, value in values.items():
+            if name not in known:
+                raise FlexConfigError(
+                    f"{name!r} is not a parameter of the surrogate on "
+                    f"{self.name}.{record.name} (parameters: {known}).",
+                    field=name,
+                    value=value,
+                )
+            coefficients.set_value(name, value)
 
     # -- external dispatch (DERMS) -----------------------------------------
 
@@ -1534,12 +1714,14 @@ class OpsBlockData(UnitModelBlockData):
         resolved against ``flexops.unit_models``. Persisted construction
         options carry their units as data: a value written
         ``{"value": 0.5, "units": "kWh/m^3"}`` becomes a units-carrying Pyomo
-        expression, anything else passes through unchanged -- including a plain
-        string naming an enum member (``"detail": "polarization"``), which the
-        receiving ``ConfigValue``'s own domain then validates. Runtime-only
-        options that cannot be serialized (``property_package``,
-        ``costing_package``) are supplied by the caller through ``kwargs``,
-        which wins over the config on a key collision.
+        expression, as does each such value inside a mapping option
+        (``heating_values``); anything else passes through unchanged --
+        including a plain string naming an enum member
+        (``"detail": "polarization"``), which the receiving ``ConfigValue``'s
+        own domain then validates. Runtime-only options that cannot be
+        serialized (``property_package``, ``costing_package``) are supplied by
+        the caller through ``kwargs``, which wins over the config on a key
+        collision.
 
         Args:
             cfg: A ``UnitConfig``, or a mapping/path to validate into one.
@@ -1572,10 +1754,12 @@ class OpsBlockData(UnitModelBlockData):
                 field="unit_model_class",
                 value=cfg.unit_model_class,
             )
-        options = {
-            name: parse_quantity(value, strict=False)
-            for name, value in cfg.construction_options.items()
-        }
+        options = {}
+        for name, value in cfg.construction_options.items():
+            if isinstance(value, dict) and set(value) != {"value", "units"}:
+                # A mapping option (e.g. heating_values) holds quantities as values.
+                value = {k: parse_quantity(v, strict=False) for k, v in value.items()}
+            options[name] = parse_quantity(value, strict=False)
         if cfg.unit_commitment is not None:
             options["unit_commitment"] = cfg.unit_commitment
         return block_class(

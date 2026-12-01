@@ -1,17 +1,16 @@
 # Data center and cooling models
 
 This page sets out the equations behind the server and cooling unit
-models, {class}`~flexops.unit_models.datacenter.server.Server`,
-{class}`~flexops.unit_models.cooling.space_cooling.SpaceCooling` and
-{class}`~flexops.unit_models.cooling.chiller.Chiller`, what problem class they
-produce, and the assumptions that limit them.
+models, {class}`~flexops.unit_models.datacenter.server.Server` and
+{class}`~flexops.unit_models.thermalmanagement.space_cooling.SpaceCooling`, what
+problem class they produce, and the assumptions that limit them.
 
 ## What the units represent
 
 A data center is a plant of parallel servers plus the cooling that removes their
 heat. Each server is its own `Server` unit, so servers can differ in hardware,
-utilization and on/off status. Each cooling unit is its own `SpaceCooling` or
-`Chiller`. None of them has fluid ports, and each registers its own
+utilization and on/off status. Each cooling unit, a CRAH or a chiller plant,
+is its own `SpaceCooling`. None of them has fluid ports, and each registers its own
 `power_electrical[t]`, so the plant total is the sum of the server and cooling
 draws.
 
@@ -22,7 +21,7 @@ setting each cooling unit's `cooling_load` input, for example:
 m.site.r1 = fo.Server(utilization=u1, idle_power=4 * pyunits.kW, ...)
 m.site.r2 = fo.Server(utilization=u2, idle_power=5 * pyunits.kW, ...)
 m.site.crah = fo.SpaceCooling(cop=4.0, ancillary_intensity=0.08)
-m.site.chiller = fo.Chiller(cop=5.0)
+m.site.chiller = fo.SpaceCooling(cop=5.0)  # a chiller plant
 
 @m.site.Constraint(m.time_block.time_index)
 def room_heat(b, t):
@@ -132,18 +131,18 @@ the ungated build. The unit keeps `allows_status_element = False`, since a spec
 
 ## Cooling units
 
-Both cooling units remove their cooling load at a constant COP, plus fan and
-pump power proportional to the load:
+A cooling unit removes its cooling load at a constant COP, plus fan and pump
+power proportional to the load:
 
 ```{math}
 P^{comp}_t\,\mathrm{COP} = L_t, \qquad P_t = P^{comp}_t + \kappa\,L_t
 ```
 
 `power_compressor_relation` is registered, so a fitted COP curve can replace
-it. `SpaceCooling` (for example a CRAH or CRAC) defaults to a COP of 3 and
-`Chiller` to a COP of 5, both with {math}`\kappa = 0.05`. These defaults are
-illustrative placeholders, not values from a source; calibrate them to the
-equipment.
+it. `SpaceCooling` defaults to a COP of 3, for a CRAH or CRAC, with
+{math}`\kappa = 0.05`. A chiller plant has no class of its own: it is the same
+balance at a higher COP, built as `SpaceCooling(cop=5.0)`. Both COPs are
+placeholders, not values from a source; calibrate them to the equipment.
 
 ## Problem class
 

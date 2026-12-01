@@ -9,6 +9,7 @@ Class docstrings and field descriptions here are exported verbatim into the
 JSON Schema, so keep them plain text.
 """
 
+import copy
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -17,22 +18,25 @@ from pydantic import (
     Field,
     PrivateAttr,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
 from flexcore.config.schema import (
     CostingConfig,
+    DegradationSpec,
     DRConfig,
     IOVariableSpec,
     PriceSpec,
     PropertyPackageSpec,
-    SurrogateType,
+    SurrogateSpec,
     TimeConfig,
     UnitCommitmentConfig,
     _StrictModel,
+    _SurrogateFields,
 )
 
-SCHEMA_VERSION = "0.1.0"
+SCHEMA_VERSION = "0.2.0"
 """str: the schema version this build writes and validates against."""
 
 KINDS: dict[str, tuple[str, bool]] = {
@@ -43,6 +47,7 @@ KINDS: dict[str, tuple[str, bool]] = {
     "plant": ("topology", False),
     "set": ("topology", False),
     "unit": ("topology", False),
+    "degradation": ("degradation", False),
     "surrogate": ("surrogates", True),
     "ramp": ("ramping", False),
     "status": ("logic", False),
@@ -252,8 +257,15 @@ class UnitElement(_StrictModel):
     )
 
 
-class SurrogateElement(_StrictModel):
-    """A fitted relationship swapped into a unit after it is built."""
+_PLACEMENT_FIELDS = ("kind", "unit", "relation", "name")
+
+
+class SurrogateElement(_SurrogateFields):
+    """A surrogate placed on one relation of a unit after the unit is built.
+
+    It carries a unit and relation plus exactly the fields of a SurrogateSpec
+    (surrogate_type, config_version, config, parameters, provenance).
+    """
 
     kind: Literal["surrogate"]
     unit: str = Field(description="Name of the unit element it applies to.")
@@ -261,21 +273,55 @@ class SurrogateElement(_StrictModel):
         default="power_electrical_relation",
         description="Name of the unit's relation to replace.",
     )
-    surrogate_type: SurrogateType = Field(
-        description="Which predefined surrogate class the data describes."
-    )
-    data: dict[str, Any] = Field(
-        default_factory=dict,
-        description="The relationship's data, in the shape surrogate_type's "
-        "class defines.",
-    )
-    provenance: dict[str, Any] = Field(
-        default_factory=dict,
-        description="Free-form fit metadata (metrics, data window, versions).",
-    )
     name: str | None = Field(
         default=None, description="Optional label; not used to build anything."
     )
+
+    @model_serializer(mode="wrap")
+    def _placement_first(self, handler):
+        dumped = handler(self)
+        dumped["config_version"] = self.config_version
+        placement = {key: dumped.pop(key) for key in _PLACEMENT_FIELDS if key in dumped}
+        return {**placement, **dumped}
+
+    def to_surrogate_spec(self) -> SurrogateSpec:
+        """Return this element's surrogate, without its placement.
+
+        Returns:
+            A :class:`~flexcore.config.schema.SurrogateSpec` with this element's
+            type, config version, config, parameters, and provenance.
+        """
+        fields = {
+            name: copy.deepcopy(getattr(self, name))
+            for name in _SurrogateFields.model_fields
+        }
+        return SurrogateSpec(**fields)
+
+    @classmethod
+    def from_surrogate_spec(
+        cls,
+        spec: SurrogateSpec,
+        *,
+        unit: str,
+        relation: str = "power_electrical_relation",
+        name: str | None = None,
+    ) -> "SurrogateElement":
+        """Place ``spec`` on ``relation`` of ``unit``.
+
+        Args:
+            spec: The surrogate to place.
+            unit: Name of the unit element it applies to.
+            relation: Name of the unit's relation to replace.
+            name: Optional label.
+
+        Returns:
+            The surrogate element.
+        """
+        fields = {
+            field: copy.deepcopy(getattr(spec, field))
+            for field in _SurrogateFields.model_fields
+        }
+        return cls(kind="surrogate", unit=unit, relation=relation, name=name, **fields)
 
 
 class DispatchElement(_StrictModel):
@@ -543,6 +589,18 @@ class ParallelGroupElement(_StrictModel):
     name: str | None = _label_field()
 
 
+class DegradationElement(DegradationSpec):
+    """A priced degradation (wear) penalty on a unit's variables."""
+
+    kind: Literal["degradation"]
+    unit: str = _unit_field()
+    costing_package: str | None = Field(
+        default=AUTO,
+        description="Name of the costing element the wear cost is billed to. "
+        "'auto' means the model's only one; null leaves it unbilled.",
+    )
+
+
 class ExtensionElement(_StrictModel):
     """A user function that adds constraints or an objective to the model.
 
@@ -598,6 +656,7 @@ Element = Annotated[
     | StartupDelayElement
     | ConditionalElement
     | ParallelGroupElement
+    | DegradationElement
     | DispatchElement
     | FixElement
     | UnfixElement
@@ -636,6 +695,7 @@ LOGIC_KINDS = (
     "startup_delay",
     "conditional",
     "parallel_group",
+    "degradation",
 )
 """Kinds that add operating logic to units they name."""
 
@@ -652,6 +712,7 @@ TARGET_FIELDS: dict[str, tuple[str, ...]] = {
     "startup_delay": ("unit",),
     "conditional": ("unit",),
     "parallel_group": ("units",),
+    "degradation": ("unit", "name"),
 }
 """Kind -> the fields that say what an element sets; two equal targets clash."""
 
@@ -807,10 +868,13 @@ class FlowsheetSpec(_StrictModel):
 
     @model_validator(mode="after")
     def _packages_resolve(self) -> "FlowsheetSpec":
-        """Require each unit's and the objective's packages to resolve."""
+        """Require every unit, degradation and objective package to resolve."""
         for el in self.of_kind("unit"):
             label = f"unit {el.name!r}"
             self._check_package(label, el.property_package, "property_package")
+            self._check_package(label, el.costing_package, "costing")
+        for el in self.of_kind("degradation"):
+            label = f"degradation {el.name!r} on {el.unit!r}"
             self._check_package(label, el.costing_package, "costing")
         for el in self.of_kind("objective"):
             if el.expression == "cost":

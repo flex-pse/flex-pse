@@ -1,4 +1,4 @@
-r"""Digestor(OpsBlockData): multi-feed anaerobic digester with biogas and optional
+r"""Digester(OpsBlockData): multi-feed anaerobic digester with biogas and optional
 sludge outlets.
 
 A wastewater anaerobic digester: an arbitrary number of feed streams, each
@@ -52,10 +52,10 @@ Config:
 
 Example:
     >>> from flexops.testing import dummy_time_block
-    >>> from flexops.unit_models.watertreatment import Digestor
+    >>> from flexops.unit_models.watertreatment import Digester
     >>> from flexops.properties.simple_gas import SimpleGasFlow
     >>> m = dummy_time_block(3)
-    >>> m.unit = Digestor(  # doctest: +SKIP
+    >>> m.unit = Digester(  # doctest: +SKIP
     ...     inlet_packages={"sludge": m.properties},
     ...     biogas_property_package=SimpleGasFlow(),
     ... )
@@ -113,8 +113,8 @@ def _biogas_fraction_domain(value):
     )
 
 
-@declare_process_block_class("Digestor")
-class DigestorData(OpsBlockData):
+@declare_process_block_class("Digester")
+class DigesterData(OpsBlockData):
     """Multi-feed anaerobic digester with biogas and optional sludge outlets.
 
     See the module docstring for the balance, the intensive-state treatment,
@@ -210,14 +210,14 @@ class DigestorData(OpsBlockData):
             tb.time_index,
             initialize=pyo.value(self.config.operating_temperature),
             units=pyunits.K,
-            doc="Digestor reactor operating temperature (K).",
+            doc="Digester reactor operating temperature (K).",
         )
         self.reactor_temperature.fix()
         self.reactor_pressure = pyo.Var(
             tb.time_index,
             initialize=pyo.value(self.config.operating_pressure),
             units=pyunits.Pa,
-            doc="Digestor reactor operating pressure (Pa).",
+            doc="Digester reactor operating pressure (Pa).",
         )
         self.reactor_pressure.fix()
 
@@ -228,21 +228,21 @@ class DigestorData(OpsBlockData):
         packages = self.config.inlet_packages
         if not packages:
             raise FlexConfigError(
-                "inlet_packages must contain at least one inlet; got an empty " "dict.",
+                "inlet_packages must contain at least one inlet; got an empty dict.",
                 field="inlet_packages",
                 value=packages,
             )
         for name, pkg in packages.items():
             if not isinstance(name, str) or not name:
                 raise FlexConfigError(
-                    "inlet_packages keys must be non-empty strings, got " f"{name!r}.",
+                    f"inlet_packages keys must be non-empty strings, got {name!r}.",
                     field="inlet_packages",
                     value=packages,
                 )
             phases = list(pkg.phase_list)
             if len(phases) != 1:
                 raise FlexConfigError(
-                    "Digestor requires each inlet property package to carry "
+                    "Digester requires each inlet property package to carry "
                     f"exactly one phase; inlet '{name}' has "
                     f"phase_list={phases!r}.",
                     field="inlet_packages",
@@ -251,7 +251,7 @@ class DigestorData(OpsBlockData):
         names = list(packages.keys())
         if len(set(names)) != len(names):
             raise FlexConfigError(
-                "inlet_packages keys must be unique, got " f"{names!r}.",
+                f"inlet_packages keys must be unique, got {names!r}.",
                 field="inlet_packages",
                 value=packages,
             )
@@ -438,16 +438,18 @@ class DigestorData(OpsBlockData):
                 "reactor_pressure_eq",
                 pyo.Constraint(
                     tb.time_index,
-                    rule=lambda b, t: b.reactor_pressure[t]
-                    == b.outlet_biogas_state.pressure[t],
+                    rule=lambda b, t: (
+                        b.reactor_pressure[t] == b.outlet_biogas_state.pressure[t]
+                    ),
                 ),
             )
             self.add_component(
                 "reactor_temperature_eq",
                 pyo.Constraint(
                     tb.time_index,
-                    rule=lambda b, t: b.reactor_temperature[t]
-                    == b.outlet_biogas_state.temperature[t],
+                    rule=lambda b, t: (
+                        b.reactor_temperature[t] == b.outlet_biogas_state.temperature[t]
+                    ),
                 ),
             )
 
@@ -460,16 +462,19 @@ class DigestorData(OpsBlockData):
                     "sludge_pressure_eq",
                     pyo.Constraint(
                         tb.time_index,
-                        rule=lambda b, t: b.reactor_pressure[t]
-                        == b.outlet_sludge_state.pressure[t],
+                        rule=lambda b, t: (
+                            b.reactor_pressure[t] == b.outlet_sludge_state.pressure[t]
+                        ),
                     ),
                 )
                 self.add_component(
                     "sludge_temperature_eq",
                     pyo.Constraint(
                         tb.time_index,
-                        rule=lambda b, t: b.reactor_temperature[t]
-                        == b.outlet_sludge_state.temperature[t],
+                        rule=lambda b, t: (
+                            b.reactor_temperature[t]
+                            == b.outlet_sludge_state.temperature[t]
+                        ),
                     ),
                 )
 

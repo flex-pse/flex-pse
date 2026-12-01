@@ -14,6 +14,10 @@ from flexops.core.ops_block import OpsBlockData
 class SpaceCoolingData(OpsBlockData):
     """A cooling unit whose draw is its load over a COP plus an ancillary share.
 
+    The default COP of 3 suits a CRAH or CRAC. A chiller plant is the same
+    balance at a higher COP, built as ``SpaceCooling(cop=5.0)``. Both values are
+    placeholders, not sourced defaults: calibrate ``cop`` to the equipment.
+
     Config:
         Inherits the OpsBlock config; each added option is documented on its
         ``CONFIG`` entry.
@@ -84,7 +88,9 @@ class SpaceCoolingData(OpsBlockData):
         self.register_io_variable(power, role="output")
         self.power_electrical_definition = pyo.Constraint(
             tb.time_index,
-            rule=lambda b, t: power[t]
-            == b.power_compressor[t] + b.ancillary_intensity * b.cooling_load[t],
+            rule=lambda b, t: (
+                power[t]
+                == b.power_compressor[t] + b.ancillary_intensity * b.cooling_load[t]
+            ),
             doc="Draw: compressor power plus ancillary_intensity * cooling load.",
         )

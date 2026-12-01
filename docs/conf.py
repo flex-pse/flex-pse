@@ -49,13 +49,30 @@ nitpick_ignore = [
     # pydantic documents its validation error under pydantic_core, so the name
     # config-facing Raises: entries use has no intersphinx target.
     ("py:exc", "pydantic.ValidationError"),
+    # pandas type hints (pd.DataFrame, etc.) resolve to internal pandas class
+    # paths that are not present in the pandas intersphinx inventory.
+    ("py:class", "pandas.core.frame.DataFrame"),
+    ("py:class", "pandas.core.indexes.datetimes.DatetimeIndex"),
+    ("py:class", "pandas.core.series.Series"),
+    ("py:class", "pandas._libs.tslibs.timestamps.Timestamp"),
+    ("py:class", "pandas._libs.tslibs.timedeltas.Timedelta"),
     # pydantic's NonNegativeFloat is Annotated[float, annotated_types.Ge(0)],
     # and annotated_types has no intersphinx target.
     ("py:class", "annotated_types.Ge"),
+    # Pyomo's TerminationCondition enum has no intersphinx target.
+    ("py:class", "pyomo.opt.results.solver.TerminationCondition"),
     # A Field(pattern=...) renders its pydantic metadata, which has no target.
     ("py:class", "_PydanticGeneralMetadata"),
     ("py:class", "FieldInfo"),
     ("py:class", "NoneType"),
+    # Strict/bounded Field metadata (strict=True, ge=, gt=, le=) on surrogate
+    # config models renders by its bare annotated_types/pydantic class name.
+    ("py:class", "Strict"),
+    ("py:class", "Ge"),
+    ("py:class", "Gt"),
+    ("py:class", "Le"),
+    # A recursive type alias (number or nested lists) is not a class target.
+    ("py:class", "flexcore.config.schema.ParameterValue"),
 ]
 
 # autodoc renders the subscripted generics in a pydantic model's constructor
@@ -64,6 +81,15 @@ nitpick_ignore = [
 # resolve fine; ignore only these signature-parsing fragments.
 nitpick_ignore_regex = [
     ("py:class", r"dict\[.*"),
+    # The same comma split of an Annotated[...] field type.
+    ("py:obj", r"typing\.Annotated\[.*"),
+    # pydantic Field constraints (ge=, gt=, min_length=) render as annotated_types
+    # metadata classes, which have no intersphinx target.
+    ("py:class", r"annotated_types\..*"),
+    # Field(allow_inf_nan=False) renders as pydantic's AllowInfNan metadata
+    # class (newer pydantic; older ones use a private class Sphinx skips),
+    # which pydantic's docs don't publish as an intersphinx target.
+    ("py:class", r"(pydantic\.(types|fields)\.)?AllowInfNan"),
 ]
 
 html_theme = "furo"

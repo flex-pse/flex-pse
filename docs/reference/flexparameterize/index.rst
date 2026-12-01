@@ -76,9 +76,55 @@ Protocol, and reduces its fit to a shared
 
    LinearRegressor
 
+.. currentmodule:: flexparameterize.regression.arima
+
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   ArimaRegressor
+
 .. currentmodule:: flexparameterize.regression
 
 .. autofunction:: get_regressor
+
+Sweep configuration
+-------------------
+
+.. currentmodule:: flexparameterize.config
+
+Everything a parameter sweep and its fit need: the swept inputs, the recorded
+outputs and the flex-pse relations they are fitted to, the sampler, the
+solver, and the holdout and acceptance limits.
+
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   ParameterizeConfig
+   SweepInput
+   SweepOutput
+   SamplerType
+   SamplerConfig
+   SolverConfig
+   HoldoutConfig
+   AcceptanceConfig
+
+.. autofunction:: config_hash
+
+Running and fitting sweeps
+--------------------------
+
+.. currentmodule:: flexparameterize.sweep
+
+``run_sweep`` and ``solve_point`` need the ``[sweep]`` extra. See
+:doc:`../../how_to/fit_a_surrogate_from_a_sweep`.
+
+.. autofunction:: run_sweep
+
+.. autofunction:: solve_point
+
+.. autofunction:: fit_sweep
 
 Applying a fit to a live model
 ------------------------------

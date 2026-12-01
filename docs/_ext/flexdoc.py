@@ -42,14 +42,14 @@ from flexops.unit_models.base.product import Product
 from flexops.unit_models.base.sido import SIDOBlock
 from flexops.unit_models.base.siso import SISOBlock
 from flexops.unit_models.base.splitter import Splitter
-from flexops.unit_models.cooling import Chiller, SpaceCooling
 from flexops.unit_models.datacenter import Server
 from flexops.unit_models.general.battery import BatteryModel
 from flexops.unit_models.general.pump import Pump
 from flexops.unit_models.general.tank import Tank
 from flexops.unit_models.powergeneration.combustor import Combustor
 from flexops.unit_models.powergeneration.generic_renewables import GenericRenewables
-from flexops.unit_models.watertreatment.digestor import Digestor
+from flexops.unit_models.thermalmanagement import SpaceCooling
+from flexops.unit_models.watertreatment.digester import Digester
 from flexops.unit_models.watertreatment.electrolyzer import (
     CO2Electrolyzer,
     Electrolyzer,
@@ -91,7 +91,7 @@ def _build_tank():
 def _build_battery():
     m = dummy_time_block(3)
     m.unit = BatteryModel(
-        capacity=10 * pyunits.kWh,
+        energy_capacity=10 * pyunits.kWh,
         unit_commitment=UnitCommitmentConfig(status=False),
     )
     return m, m.unit
@@ -153,11 +153,11 @@ def _build_generic_renewables():
     return m, m.unit
 
 
-def _build_digestor():
+def _build_digester():
     m = dummy_time_block(3)
     m._biogas_pkg = SimpleGasFlow()
     m._sludge_pkg = SimpleAqueousFlow()
-    m.unit = Digestor(
+    m.unit = Digester(
         inlet_packages={"feed": m.properties},
         biogas_property_package=m._biogas_pkg,
         sludge_property_package=m._sludge_pkg,
@@ -207,13 +207,12 @@ _BUILDERS: dict[type, Callable[[], tuple[Any, Any]]] = {
     Splitter: _build_splitter,
     Combustor: _build_combustor,
     GenericRenewables: _build_generic_renewables,
-    Digestor: _build_digestor,
+    Digester: _build_digester,
     Electrolyzer: lambda: _build_electrolyzer(Electrolyzer),
     WaterElectrolyzer: lambda: _build_electrolyzer(WaterElectrolyzer),
     CO2Electrolyzer: lambda: _build_electrolyzer(CO2Electrolyzer),
     Server: _build_server,
     SpaceCooling: lambda: _build_cooling(SpaceCooling),
-    Chiller: lambda: _build_cooling(Chiller),
 }
 
 

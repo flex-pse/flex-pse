@@ -3,13 +3,15 @@
 The classifier walks a model's *active* constraints and objective, inspects
 each expression's polynomial degree, and inspects which variables are discrete,
 to decide the smallest problem class that describes the model. It never
-transforms the model — it only reports.
+transforms the model — it only reports. The result is cached on the model and
+reused until a cheap structural fingerprint changes.
 """
 
 import enum
 
 import pyomo.environ as pyo
 from pyomo.core.expr import identify_variables
+from pyomo.repn import generate_standard_repn
 
 # Expression-shape ranking, worst-wins when combined across expressions.
 _LINEAR = 0
@@ -36,11 +38,26 @@ class ProblemClass(enum.Enum):
     MINLP_TR = "MINLP_TR"  # trust region, post-v0
 
 
+def _degree(expr) -> int | None:
+    """Return an expression's degree with fixed variables treated as constants.
+
+    Args:
+        expr: A Pyomo expression.
+
+    Returns:
+        1 if linear, 2 if quadratic, or None if general nonlinear.
+    """
+    repn = generate_standard_repn(expr, quadratic=True)
+    if repn.is_linear():
+        return 1
+    return 2 if repn.is_quadratic() else None
+
+
 def _shape(degree: int | None) -> int:
     """Rank a polynomial degree as linear, quadratic, or general nonlinear.
 
     Args:
-        degree: The value returned by ``expr.polynomial_degree()`` — an integer
+        degree: The value returned by :func:`_degree` — an integer
             degree, or ``None`` for a general (non-polynomial) expression.
 
     Returns:
@@ -56,6 +73,37 @@ def _shape(degree: int | None) -> int:
     return _NONLINEAR
 
 
+def _fingerprint(model: pyo.ConcreteModel) -> tuple[frozenset[int], ...]:
+    """Identify the model features that can change its problem class.
+
+    Args:
+        model: A constructed Pyomo model.
+
+    Returns:
+        The ids of ``(active constraints, active objectives, fixed vars, unfixed
+        discrete vars)``.
+    """
+    cons = frozenset(
+        id(c)
+        for c in model.component_data_objects(
+            pyo.Constraint, active=True, descend_into=True
+        )
+    )
+    objs = frozenset(
+        id(o)
+        for o in model.component_data_objects(
+            pyo.Objective, active=True, descend_into=True
+        )
+    )
+    fixed, discrete = set(), set()
+    for var in model.component_data_objects(pyo.Var, descend_into=True):
+        if var.fixed:
+            fixed.add(id(var))
+        elif var.is_integer():
+            discrete.add(id(var))
+    return cons, objs, frozenset(fixed), frozenset(discrete)
+
+
 def classify(model: pyo.ConcreteModel) -> ProblemClass:
     """Classify a Pyomo model into a :class:`ProblemClass`.
 
@@ -66,6 +114,11 @@ def classify(model: pyo.ConcreteModel) -> ProblemClass:
     classifies ``NLP``, not ``QP``: only a quadratic *objective* over
     all-linear constraints is ``QP`` (smallest choice consistent with
     the QP capability matrix).
+
+    The result is cached on the model and reused while the sets of active
+    constraints, active objectives, fixed variables, and unfixed discrete
+    variables are unchanged. Replacing a constraint's expression in place
+    is not detected.
 
     Args:
         model: A constructed Pyomo model to classify.
@@ -83,6 +136,24 @@ def classify(model: pyo.ConcreteModel) -> ProblemClass:
         >>> classify(m) is ProblemClass.LP
         True
     """
+    fingerprint = _fingerprint(model)
+    cached = getattr(model, "_flexcore_problem_class", None)
+    if cached is not None and cached[0] == fingerprint:
+        return cached[1]
+    problem_class = _classify_uncached(model)
+    model._flexcore_problem_class = (fingerprint, problem_class)
+    return problem_class
+
+
+def _classify_uncached(model: pyo.ConcreteModel) -> ProblemClass:
+    """Walk the model's active constraints and objectives to find its class.
+
+    Args:
+        model: A constructed Pyomo model to classify.
+
+    Returns:
+        The problem class.
+    """
     constraint_shape = _LINEAR
     objective_shape = _LINEAR
     has_discrete = False
@@ -96,13 +167,13 @@ def classify(model: pyo.ConcreteModel) -> ProblemClass:
     for con in model.component_data_objects(
         pyo.Constraint, active=True, descend_into=True
     ):
-        constraint_shape = max(constraint_shape, _shape(con.body.polynomial_degree()))
+        constraint_shape = max(constraint_shape, _shape(_degree(con.body)))
         _scan(con.body)
 
     for obj in model.component_data_objects(
         pyo.Objective, active=True, descend_into=True
     ):
-        objective_shape = max(objective_shape, _shape(obj.expr.polynomial_degree()))
+        objective_shape = max(objective_shape, _shape(_degree(obj.expr)))
         _scan(obj.expr)
 
     all_linear = constraint_shape == _LINEAR and objective_shape == _LINEAR

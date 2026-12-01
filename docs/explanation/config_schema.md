@@ -39,7 +39,7 @@ inside it:
 
 ```json
 {
-  "schema_version": "0.1.0",
+  "schema_version": "0.1.1",
   "name": "waterfacility",
   "elements": [
     {"kind": "unit", "name": "waterfacility.plant",
@@ -65,8 +65,8 @@ them, with `**` changed to `^`.
 
 ## Assembly order
 
-`build_model` runs eight stages in a fixed order
-({data}`~flexops.core.stages.STAGES`): declare, topology, surrogates,
+`build_model` runs nine stages in a fixed order
+({data}`~flexops.core.stages.STAGES`): declare, topology, degradation, surrogates,
 ramping, logic, state, extensions, costing. Each kind belongs to one
 stage, and is either **mutable** (it can be changed on a built model) or not:
 
@@ -79,6 +79,7 @@ stage, and is either **mutable** (it can be changed on a built model) or not:
 | `plant` | topology | no |
 | `set` | topology | no |
 | `unit` | topology | no |
+| `degradation` | degradation | no |
 | `surrogate` | surrogates | yes |
 | `ramp` | ramping | no |
 | `status` | logic | no |
@@ -96,7 +97,9 @@ stage, and is either **mutable** (it can be changed on a built model) or not:
 
 Within the logic stage, kinds build in {data}`~flexops.core.stages.LOGIC_ORDER`:
 status first, because startup, conditional and parallel logic hang off a
-status binary, and logic between units last. **Costing is processed last
+status binary, and logic between units last. Degradation builds before
+surrogates, so a `surrogate` element can replace the wear relations it registers.
+**Costing is processed last
 because `cost_process` aggregates whatever is registered when it runs**: every
 power term a unit, a surrogate or an extension registers has to exist by then.
 
@@ -126,7 +129,7 @@ or a fixed demand profile, can live beside the spec:
  "value": {"$source": "data/demand.json.gz"}}
 ```
 
-A `$source` path is relative to the spec file and names a `.json` or gzipped
+A `$source` also works anywhere in a unit's `construction_options`. A `$source` path is relative to the spec file and names a `.json` or gzipped
 `.json.gz` file. `emit_model(data_dir=..., inline_limit=2000)` writes every list
 longer than `inline_limit` this way, and `relative_to=` writes paths relative to
 where the spec will be saved.
@@ -142,7 +145,7 @@ gives its values. An `unfix` element frees one, such as a parameter a unit
 fixes by default:
 
 ```json
-{"kind": "fix", "variable": "plant.battery.soc[0]", "value": 0.5},
+{"kind": "fix", "variable": "plant.battery.charge[0]", "value": 5.0},
 {"kind": "fix", "variable": "plant.pretreatment[*].status", "value": 1},
 {"kind": "fix", "variable": "plant.intake.flow_in", "value": [120, 120, 95, 80], "units": "m^3/hr"},
 {"kind": "unfix", "variable": "plant.ro[*].recovery"}
@@ -201,7 +204,7 @@ element, and a fix on some time points uses `at`. Bounds changed in code
 
 Each `flexops.logic` helper (except `relax` and `unrelax`, which are solve
 strategy) has one element kind: `status`, `startup_shutdown`, `dwell`, `bypass`,
-`ramp`, `startup_delay`, `conditional` and `parallel_group`. An element names
+`ramp`, `startup_delay`, `conditional`, `parallel_group` and `degradation`. An element names
 its unit and never sits inside it. The spec checks that every unit named exists
 and that nothing is set twice on the same unit. Two status rules are checked
 when the model is built, since only the unit knows them: logic needing an on/off
@@ -235,32 +238,107 @@ element, names a **predefined surrogate class**, one of
 mapping in the shape that class defines. The class (`flexops.surrogates`)
 validates `data` and builds the Pyomo relationship. A type not yet implemented
 raises `NotImplementedError` when the model is built (`quadratic`,
-`exponential`, `arima` and `neural_network` are reserved names, see
+`exponential` and `neural_network` are reserved names, see
 {doc}`../reference/flexops/surrogates`).
 
-The only implemented class, `multilinear`
-({class}`~flexops.surrogates.multilinear.MultilinearSurrogate`), is a constant
-plus a sum of `coefficient * (product of distinct declared inputs)`. A
-coefficient key is a `*`-separated product of names from `input_variables`,
-each at most once. The reserved key `intercept` is the constant term.
+`arima` is implemented by {class}`~flexops.surrogates.arima.ArimaSurrogate`
+and fitted by {class}`~flexparameterize.regression.arima.ArimaRegressor`.
+
+Every surrogate element carries the same envelope, whichever type it is and
+whether a fit, a live model or a person wrote it:
+
+- `surrogate_type` picks the class that defines and validates the rest.
+- `config` holds everything the surrogate needs besides its fitted values:
+  variables and units, structure, options, and any state. Its shape belongs to
+  the class (see {doc}`../reference/flexops/surrogates`).
+- `config_version` is the version of that type's config format. A class
+  migrates older versions of its own config when the surrogate is built.
+- `parameters` maps each fitted value, by the name the built block registers,
+  to `{"value": ..., "fixed": true|false}`. A value is a number or a list
+  (nested lists for a matrix). `fixed` covers the whole parameter, defaults to
+  `true`, and is always written on emit. A free parameter may leave out
+  `value` to start from the class's documented initial guess. The names must
+  match the class's parameters exactly, so a typo is an error rather than a
+  silently fixed coefficient.
+- `provenance` is free-form fit metadata.
+
+The `multilinear` class
+({class}`~flexops.surrogates.multilinear.MultilinearSurrogate`) is a constant
+plus a sum of `coefficient * (product of distinct declared inputs)`. Each entry
+of `terms` is a `*`-separated product of names from `input_variables`, each at
+most once. The parameters are `intercept`, the constant term, plus one per
+term, named by the term.
 
 ```json
 {
   "kind": "surrogate",
   "unit": "plant.pump",
   "surrogate_type": "multilinear",
-  "data": {
+  "config_version": 1,
+  "config": {
     "input_variables": {"flow_out": "m^3/hr", "outlet_state.pressure": "Pa"},
     "output_variables": {"power_electrical": "kW"},
-    "coefficients": {
-      "intercept": 5.0,
-      "flow_out": 0.42,
-      "outlet_state.pressure": 1.1e-5,
-      "flow_out*outlet_state.pressure": 2.3e-6
-    }
+    "terms": ["flow_out", "outlet_state.pressure", "flow_out*outlet_state.pressure"]
+  },
+  "parameters": {
+    "intercept": {"value": 5.0, "fixed": true},
+    "flow_out": {"value": 0.42, "fixed": true},
+    "outlet_state.pressure": {"value": 1.1e-5, "fixed": true},
+    "flow_out*outlet_state.pressure": {"value": 2.3e-6, "fixed": true}
   }
 }
 ```
+
+An `arima` surrogate puts its order, deterministic term, options and
+pre-horizon history in `config`, and names its coefficients `intercept` (or
+`drift`), `ar.L1`, `ma.L1` and `exog.<input>`. Naming each exogenous
+coefficient after its input keeps the pair together even if a JSON tool
+reorders `input_variables`. Here one coefficient is left free for estimation:
+
+```json
+{
+  "kind": "surrogate",
+  "unit": "plant.ro",
+  "relation": "power_electrical_relation",
+  "surrogate_type": "arima",
+  "config_version": 1,
+  "config": {
+    "order": [1, 0, 1],
+    "deterministic": "intercept",
+    "input_variables": {"permeate": "m^3/hr"},
+    "output_variables": {"power_electrical": "kW"},
+    "history": {
+      "start_date": "2025-01-01T00:00:00",
+      "time_step_seconds": 3600.0,
+      "eta_values": [1.0],
+      "eps_values": [0.0]
+    }
+  },
+  "parameters": {
+    "intercept": {"value": 2.0, "fixed": true},
+    "ar.L1": {"value": 0.5, "fixed": false},
+    "ma.L1": {"value": 0.2, "fixed": true},
+    "exog.permeate": {"value": 0.8, "fixed": true}
+  }
+}
+```
+
+A `constant_intensity` surrogate swaps no relation. It sets the unit's own
+`energy_intensity`, its one parameter:
+
+```json
+{
+  "kind": "surrogate",
+  "unit": "plant.pump",
+  "surrogate_type": "constant_intensity",
+  "parameters": {"energy_intensity": {"value": 0.9, "fixed": true}}
+}
+```
+
+A unit can carry several surrogates, one element per relation. An RO skid can
+have one on `split_definition` and another on `power_electrical_relation`.
+Building, applying or emitting a surrogate logs which of its parameters are
+free, at INFO when any are and at DEBUG when all are fixed.
 
 The declared units are the basis the relationship was fitted in. Each input
 converts from the model's units into its declared ones before the coefficient
@@ -282,9 +360,20 @@ Every spec carries a mandatory `schema_version`, a semantic version string
 or too-new version raises a `FlexConfigError`, and an older one steps through
 {data}`~flexcore.config.io.MIGRATIONS` before validation. Pydantic models in
 `flexcore.config.spec` are the schema authority and reject undocumented keys.
+
+Schema 0.2.0 replaced each surrogate element's `data` with `config` and
+`parameters`. A 0.1.1 file still loads: every coefficient the old build
+created becomes a fixed parameter at the value the old build gave it, so the
+migrated spec builds the same model. A saved standalone surrogate spec can be
+upgraded with {func}`~flexcore.config.surrogate_migration.migrate_surrogate_spec`.
+Changes to one surrogate type's `config` don't change the schema version; that
+type bumps its own `config_version` instead.
 Their exported JSON Schema is checked in under `src/flexcore/config/schemas/`,
 so schema changes show up in review and other tools can validate against it.
 Changing the default fix policy is a breaking change and needs a new version.
+Version 0.1.1 renames the `BatteryModel` `capacity` option and Var to
+`energy_capacity`; a 0.1.0 spec is rewritten on load, except for extension
+functions, which are user code.
 
 ## The FlexParameterize and FlexOps seam
 

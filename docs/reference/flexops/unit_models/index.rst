@@ -140,6 +140,32 @@ swap.
 
    Combustor
 
+.. currentmodule:: flexops.unit_models.powergeneration.boiler
+
+A linear steam boiler with a first-order thermal lag, fired (``BoilerType.FIRED``)
+or heat recovery (``BoilerType.HEAT_RECOVERY``, with optional duct firing). Fuel
+enters through inlet ports (``fuel_inlet_names``), from utilities
+(``utility_fuel_source``), or both. Feedwater enters at ``inlet_feedwater`` and
+steam leaves at ``outlet_steam``. Steam heat is a thermal export
+(``power_thermal`` upper-bounded at 0). See :doc:`/explanation/boiler` for the
+equations and for how to set its parameters from a detailed boiler model.
+
+.. autosummary::
+   :toctree: generated
+   :template: unit_model.rst
+   :nosignatures:
+
+   Boiler
+
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   BoilerType
+   BoilerInletName
+   FiringOption
+   HeatRecoveryOption
+
 .. currentmodule:: flexops.unit_models.powergeneration.generic_renewables
 
 Like ``Combustor`` and ``BatteryModel``, this unit has no fluid ports (no
@@ -149,6 +175,10 @@ capacity factor series, into an electrical export, scaled by a fixable
 nameplate ``capacity``. Like a discharging ``BatteryModel`` or an exporting
 ``Combustor``, the draw is negative (export), and the sign is split from the
 relation for the magnitude of generation the same way ``Combustor`` splits them.
+With ``curtailable=True`` the optimizer may spill output: ``power_curtailed``
+is subtracted from the available ``power_generated`` to give
+``power_delivered``, which is what gets exported. By default ``power_curtailed``
+is fixed at 0, and every available kWh is exported.
 
 .. autosummary::
    :toctree: generated
@@ -187,7 +217,7 @@ you want the split prescribed rather than optimized.
 
    Splitter
 
-.. currentmodule:: flexops.unit_models.watertreatment.digestor
+.. currentmodule:: flexops.unit_models.watertreatment.digester
 
 An anaerobic digester that accepts an arbitrary number of feed streams, each
 carrying its own property package, and converts them into one biogas outlet
@@ -200,7 +230,7 @@ surrogate.
    :template: autosummary/unit_model.rst
    :nosignatures:
 
-   Digestor
+   Digester
 
 .. currentmodule:: flexops.unit_models.watertreatment.electrolyzer
 
@@ -251,13 +281,14 @@ on/off status, which gates both its draw and the heat it releases.
 
    Server
 
-.. currentmodule:: flexops.unit_models.cooling
+.. currentmodule:: flexops.unit_models.thermalmanagement
 
-Cooling units remove a ``cooling_load`` input at a coefficient of performance,
-plus fan and pump power proportional to the load. They have no ports: a
-flowsheet sets each load, for example to the summed ``air_heat`` of the servers a
-space-cooling unit serves. Both use a constant COP and are LPs;
-``SpaceCooling`` defaults to a COP of 3 and ``Chiller`` to 5.
+``SpaceCooling`` removes a ``cooling_load`` input at a coefficient of
+performance, plus fan and pump power proportional to the load. It has no ports:
+a flowsheet sets each load, for example to the summed ``air_heat`` of the
+servers a space-cooling unit serves. The COP is constant, so the unit is an LP.
+It defaults to a COP of 3, for a CRAH or CRAC; a chiller plant is the same unit
+built as ``SpaceCooling(cop=5.0)``. Both values are placeholders to calibrate.
 
 .. autosummary::
    :toctree: generated
@@ -265,7 +296,6 @@ space-cooling unit serves. Both use a constant COP and are LPs;
    :nosignatures:
 
    SpaceCooling
-   Chiller
 
 Boundary blocks
 ---------------
@@ -319,7 +349,7 @@ disposal) and negative is revenue (potable water sold).
 
    Product
 
-.. currentmodule:: flexops.unit_models.watertreatment.grid_connection
+.. currentmodule:: flexops.unit_models.general.grid_connection
 
 The plant's point of interconnection with the electric grid. Built directly on a
 ``PlantBlock`` (anywhere else raises ``FlexConfigError``), it splits the plant's

@@ -9,9 +9,11 @@ versions step through :data:`MIGRATIONS`), then validates against
 path.
 """
 
+import copy
 import gzip
 import json
 import re
+import warnings
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
@@ -25,9 +27,112 @@ from flexcore.config.spec import (
     SourceRef,
     element_target,
 )
-from flexcore.exceptions import FlexConfigError
+from flexcore.config.surrogate_migration import (
+    is_legacy_surrogate,
+    migrate_surrogate_spec,
+)
+from flexcore.exceptions import FlexConfigError, FlexMigrationWarning
 
-MIGRATIONS: dict[str, Callable[[dict], dict]] = {}
+
+def _migrate_0_1_0(data: dict) -> dict:
+    """Rename BatteryModel's ``capacity`` option and Var to ``energy_capacity``.
+
+    Args:
+        data: A parsed 0.1.0 spec; left unchanged.
+
+    Returns:
+        A copy of the spec at version 0.1.1.
+    """
+
+    migrated = copy.deepcopy(data)
+    raw = migrated.get("elements")
+    elements = (
+        [el for el in raw if isinstance(el, dict)] if isinstance(raw, list) else []
+    )
+
+    batteries = set()
+    for el in elements:
+        if el.get("kind") == "unit" and el.get("unit_model_class") == "BatteryModel":
+            batteries.add(el.get("name"))
+            options = el.get("construction_options")
+            if isinstance(options, dict) and "capacity" in options:
+                options["energy_capacity"] = options.pop("capacity")
+
+    for el in elements:
+        variable = el.get("variable")
+        if el.get("kind") in ("fix", "unfix") and isinstance(variable, str):
+            owner, dot, leaf = variable.rpartition(".")
+            if leaf == "capacity" and re.sub(r"\[.*?\]", "", owner) in batteries:
+                el["variable"] = f"{owner}{dot}energy_capacity"
+
+    warnings.warn(
+        "The spec was migrated from schema_version 0.1.0 to 0.1.1. The "
+        "BatteryModel option and variable 'capacity' were renamed to "
+        "'energy_capacity'. Please update your config files accordingly.",
+        FlexMigrationWarning,
+        stacklevel=3,
+    )
+
+    return {**migrated, "schema_version": "0.1.1"}
+
+
+def _migrate_0_1_1(data: dict) -> dict:
+    """Split every surrogate element's ``data`` into ``config`` and ``parameters``.
+
+    See :func:`~flexcore.config.surrogate_migration.migrate_surrogate_spec` for
+    the per-type translation. The migrated spec builds the same model as
+    before, with every coefficient fixed.
+
+    Args:
+        data: A parsed 0.1.1 spec; left unchanged.
+
+    Returns:
+        A copy of the spec at version 0.2.0.
+
+    Raises:
+        FlexConfigError: If a surrogate element cannot be translated
+            faithfully; the message names the element.
+    """
+    migrated = copy.deepcopy(data)
+    raw = migrated.get("elements")
+    elements = raw if isinstance(raw, list) else []
+    count = 0
+    for position, el in enumerate(elements):
+        if not (isinstance(el, dict) and el.get("kind") == "surrogate"):
+            continue
+        if not is_legacy_surrogate(el):
+            continue
+        try:
+            elements[position] = migrate_surrogate_spec(el)
+        except FlexConfigError as exc:
+            target = (
+                f"{el.get('unit')}.{el.get('relation', 'power_electrical_relation')}"
+            )
+            raise FlexConfigError(
+                f"Cannot migrate the surrogate element on {target} to schema_version "
+                f"0.2.0: {exc}",
+                field=f"elements.{position}.{exc.field}" if exc.field else None,
+                value=exc.value,
+            ) from exc
+        count += 1
+
+    if count:
+        warnings.warn(
+            f"The spec was migrated from schema_version 0.1.1 to 0.2.0. {count} "
+            "surrogate element(s) had their 'data' split into 'config' and "
+            "'parameters' (each parameter now records its value and whether it "
+            "is fixed). Please re-export your config files.",
+            FlexMigrationWarning,
+            stacklevel=3,
+        )
+
+    return {**migrated, "schema_version": "0.2.0"}
+
+
+MIGRATIONS: dict[str, Callable[[dict], dict]] = {
+    "0.1.0": _migrate_0_1_0,
+    "0.1.1": _migrate_0_1_1,
+}
 """Source version -> upgrade hook, applied in sequence on load. Each hook must
 set the new ``schema_version`` on the dict it returns."""
 

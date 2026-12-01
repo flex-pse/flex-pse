@@ -18,10 +18,14 @@ schedule flexible industrial energy operations.
    explanation/time_and_dynamics
    explanation/model_and_block_structure
    explanation/relaxation_policies
+   explanation/solve_strategies
    explanation/config_schema
    explanation/energy_nomenclature
    explanation/reported_cost
    explanation/pass_through_and_bypass
+   explanation/degradation
+   explanation/design_annualization
+   explanation/boiler
    explanation/electrolyzer_model
    explanation/datacenter_model
 
@@ -32,6 +36,8 @@ schedule flexible industrial energy operations.
    how_to/build_a_plant
    how_to/round_trip_a_model
    how_to/parameterize_from_data
+   how_to/fit_a_surrogate_from_a_sweep
+   how_to/run_a_design_study
 
 .. toctree::
    :maxdepth: 2
@@ -58,4 +64,5 @@ schedule flexible industrial energy operations.
    reference/flexops/testing
    reference/flexops/unit_models/index
    reference/flexparameterize/index
+   reference/flexdesign/index
    reference/glossary

@@ -50,7 +50,20 @@ def no_ports(unit_class, **options):
 def build_battery():
     m = plant_model()
     m.plant.unit = fo.BatteryModel(
-        capacity=10 * pyunits.kWh,
+        energy_capacity=10 * pyunits.kWh,
+        unit_commitment=UnitCommitmentConfig(status=False),
+    )
+    return m
+
+
+def build_boiler():
+    m = plant_model(gas=True)
+    m.water = fo.SimpleAqueousFlow()
+    m.plant.unit = fo.Boiler(
+        feedwater_property_package=m.water,
+        steam_property_package=m.properties,
+        utility_fuel_source="natural_gas",
+        heating_values={"natural_gas": 10.5 * pyunits.kWh / pyunits.m**3},
         unit_commitment=UnitCommitmentConfig(status=False),
     )
     return m
@@ -79,11 +92,11 @@ def build_grid_connection():
     return m
 
 
-def build_digestor():
+def build_digester():
     m = plant_model()
     m.biogas = fo.SimpleGasFlow()
     m.sludge = fo.SimpleAqueousFlow()
-    m.plant.unit = fo.Digestor(
+    m.plant.unit = fo.Digester(
         inlet_packages={"feed": m.properties},
         biogas_property_package=m.biogas,
         sludge_property_package=m.sludge,
@@ -120,11 +133,11 @@ def electrolyzer(unit_class, **options):
 CONTRACT_BUILDERS = {
     "CO2Electrolyzer": electrolyzer(fo.CO2Electrolyzer),
     "BatteryModel": build_battery,
-    "Chiller": no_ports(fo.Chiller),
+    "Boiler": build_boiler,
     "Combustor": build_combustor,
     "ConstantEnergyIntensityModel": simple(fo.ConstantEnergyIntensityModel),
     "DIDOBlock": simple(fo.DIDOBlock),
-    "Digestor": build_digestor,
+    "Digester": build_digester,
     "Electrolyzer": electrolyzer(fo.Electrolyzer),
     "Exchanger": simple(fo.Exchanger),
     "Feed": simple(fo.Feed, outlet_names=("a",)),
