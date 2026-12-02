@@ -1,0 +1,101 @@
+"""Shared types for the reformulator: presets, actions and the transformation base."""
+
+import dataclasses
+import enum
+from typing import Any, ClassVar
+
+from pyomo.common.collections import ComponentSet
+
+
+class Preset(enum.StrEnum):
+    """How far the reformulator may move away from the model as built.
+
+    * ``EXACT``: only rewrites that keep the same optimum.
+    """
+
+    EXACT = "exact"
+
+
+class Exactness(enum.StrEnum):
+    """What a transformation guarantees about the solution it leads to.
+
+    * ``EXACT``: the reformulated model has the same feasible set, once its
+      solution is mapped back, as the original.
+    * ``RELAXATION``: the reformulated model is larger; a solution must be
+      checked against the original after the solve.
+    * ``APPROXIMATION``: the reformulated model is a different, nearby model;
+      the error is reported.
+    """
+
+    EXACT = "exact"
+    RELAXATION = "relaxation"
+    APPROXIMATION = "approximation"
+
+
+@dataclasses.dataclass
+class Action:
+    """One planned use of a transformation on one constraint component.
+
+    Attributes:
+        transformation: The transformation's name.
+        target: The full name of the constraint component it acts on.
+        constraints: The ``ComponentUID`` of each constraint data it acts on.
+            A UID finds the same constraint on a clone of the model.
+        exactness: What the transformation guarantees.
+        reason: A plain-English sentence on why it applies.
+        details: Per-constraint data the transformation needs at apply time,
+            index-aligned with ``constraints``.
+        enabled: Whether ``Plan.skip`` has turned it off.
+    """
+
+    transformation: str
+    target: str
+    constraints: list[Any]
+    exactness: Exactness
+    reason: str
+    details: list[Any] = dataclasses.field(default_factory=list)
+    enabled: bool = True
+
+
+@dataclasses.dataclass
+class PlanningContext:
+    """What transformations share while a plan is built.
+
+    Attributes:
+        analysis: The model's :class:`~flexops.reformulate.analysis.Analysis`.
+        claimed: Constraints an earlier transformation already acts on; a
+            later one leaves them alone.
+        notes: Plain-English reasons a candidate was left as it is.
+    """
+
+    analysis: Any
+    claimed: ComponentSet = dataclasses.field(default_factory=ComponentSet)
+    notes: list[str] = dataclasses.field(default_factory=list)
+
+
+class Transformation:
+    """Base class of a reformulator transformation.
+
+    A subclass proposes actions on the original model, applies them to the
+    clone the solve runs on, and may recover values on the clone (for example
+    a variable it eliminated) before the solution is copied back.
+    """
+
+    name: ClassVar[str]
+    exactness: ClassVar[Exactness]
+    presets: ClassVar[frozenset[Preset]]
+
+    def propose(self, context: PlanningContext) -> list[Action]:
+        """Return the actions this transformation would take on the model."""
+        raise NotImplementedError
+
+    def apply(self, model, actions: list[Action], block) -> Any:
+        """Apply ``actions`` to ``model`` (the clone), adding components to ``block``.
+
+        Returns:
+            Any state :meth:`recover` and later steps need.
+        """
+        raise NotImplementedError
+
+    def recover(self, model, state) -> None:
+        """Set values on ``model`` that the transformation removed from the solve."""
