@@ -42,12 +42,17 @@ calling :func:`get_solver`.
      - LP, MILP
    * - ``cbc``
      - LP, MILP
+   * - ``pounce``
+     - NLP, QP (preferred over IPOPT when installed)
    * - ``ipopt``
-     - NLP (built from idaes with HSL ``ma27`` when available, else stock IPOPT)
+     - NLP, QP (built from idaes with HSL ``ma57`` when available, else stock IPOPT)
    * - ``scip``
      - MILP, MINLP (preferred over HiGHS for MILP, the default open source MINLP solver)
    * - ``gurobi``
      - LP, QP, MILP
+
+IPOPT's ``ma57`` linear solver is from HSL, a collection of Fortran codes for
+large-scale scientific computation. See http://www.hsl.rl.ac.uk.
 
 Solve strategies
 ~~~~~~~~~~~~~~~~

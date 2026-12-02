@@ -7,8 +7,8 @@ to a real plant is a correctness hazard, so the facade never returns one.
 
 The default open source solver stack routes each class to a genuine solver
 for that class. HiGHS handles LP, **SCIP** handles MILP and MINLP, and
-IPOPT (built from idaes with the HSL ``ma27`` linear solver when available)
-handles NLP. Solving a MINLP directly with a MINLP capable solver isn't the
+pounce (when installed) or IPOPT (built from idaes with the HSL ``ma57``
+linear solver when available) handles NLP. Solving a MINLP directly with a MINLP capable solver isn't the
 silent transformation this facade refuses to do. It's the sanctioned path
 ("install a MINLP capable solver").
 

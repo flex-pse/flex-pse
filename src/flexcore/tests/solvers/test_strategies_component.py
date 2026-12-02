@@ -325,13 +325,13 @@ def _sized_unit_commitment() -> pyo.ConcreteModel:
 
 
 @pytest.mark.component
-@pytest.mark.needs_ipopt
-def test_rounds_solve_a_minlp_with_ipopt_alone():
+@pytest.mark.needs_pounce
+def test_rounds_solve_a_minlp_with_pounce_alone():
     """The answer is integral, feasible and no worse than never running the unit."""
     m = _sized_unit_commitment()
     solver = get_solver(model=m, strategy=RelaxAndFix(rounds=True))
     assert solver.problem_class is ProblemClass.MINLP
-    assert solver.name == "ipopt"
+    assert solver.name == "pounce"
     assert pyo.check_optimal_termination(solver.solve(m))
     assert all(m.on[t].value in (0, 1) for t in m.T)
     assert all(m.on[t].domain is pyo.Binary and not m.on[t].fixed for t in m.T)
@@ -340,4 +340,4 @@ def test_rounds_solve_a_minlp_with_ipopt_alone():
     relaxation, *rounds = solver.last_report.steps
     assert relaxation.objective - 1e-6 <= solver.last_report.objective
     assert solver.last_report.objective <= 3 * 1 + 2 * 57
-    assert {step.solver for step in rounds} == {"ipopt"}
+    assert {step.solver for step in rounds} == {"pounce"}

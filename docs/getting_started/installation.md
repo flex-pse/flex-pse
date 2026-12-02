@@ -9,7 +9,8 @@ This installs `flexcore`, `flexops`, `flexdesign`, `flexparameterize`, and
 [release notes](../changelog.md)), plus their required dependencies
 (`idaes-pse`, `pyomo`, `eeco`, `pandas`, `pydantic`). The `[solvers]` extra
 adds [HiGHS](https://highs.dev/) (`highspy`), a self-contained wheel covering
-LP and MILP problems.
+LP and MILP problems, and [pounce](https://github.com/jkitchin/pounce)
+(`pyomo-pounce`), the default NLP solver when installed.
 
 ## Solver setup: IPOPT
 
