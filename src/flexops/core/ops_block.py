@@ -52,6 +52,7 @@ from flexops.core.registration import (
     ParameterRecord,
     PowerRecord,
     RelationRecord,
+    RelaxDirection,
     same_variable,
 )
 from flexops.core.time_block import TimeBlockData, find_time_block
@@ -868,7 +869,9 @@ class OpsBlockData(UnitModelBlockData):
             )
         return component
 
-    def register_relation(self, constraint, target) -> None:
+    def register_relation(
+        self, constraint, target, *, relax: RelaxDirection | str | None = None
+    ) -> None:
         """Declare ``constraint`` swappable: a relationship determining ``target``.
 
         Only a *registered* relationship may ever be swapped by
@@ -885,9 +888,14 @@ class OpsBlockData(UnitModelBlockData):
             target: The live Var/Reference it determines. Must be indexed over
                 exactly one dimension (time); a target indexed over more (a
                 per-component flux, say) is out of scope for this milestone.
+            relax: The direction ``flexops.reformulate`` may relax the
+                relation in (see :class:`~flexops.core.registration.RelaxDirection`),
+                or ``None`` (the default) if the optimizer could gain by moving
+                the target off the relation.
 
         Raises:
-            FlexConfigError: If ``target``'s index set is not one-dimensional.
+            FlexConfigError: If ``target``'s index set is not one-dimensional,
+                or ``relax`` is not a ``RelaxDirection`` value.
         """
         if target.index_set().dimen != 1:
             raise FlexConfigError(
@@ -899,12 +907,23 @@ class OpsBlockData(UnitModelBlockData):
                 field="target",
                 value=target.local_name,
             )
+        if relax is not None:
+            try:
+                relax = RelaxDirection(relax)
+            except ValueError as exc:
+                allowed = ", ".join(repr(d.value) for d in RelaxDirection)
+                raise FlexConfigError(
+                    f"relax must be one of {allowed} or None, got {relax!r}.",
+                    field="relax",
+                    value=relax,
+                ) from exc
         self._io_registry.relations.append(
             RelationRecord(
                 constraint=constraint,
                 name=constraint.local_name,
                 target=target,
                 target_name=target.local_name,
+                relax=relax,
             )
         )
 

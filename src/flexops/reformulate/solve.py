@@ -30,6 +30,11 @@ _SOLVED = (
     pyo.TerminationCondition.feasible,
 )
 
+_UNBOUNDED = (
+    pyo.TerminationCondition.unbounded,
+    pyo.TerminationCondition.infeasibleOrUnbounded,
+)
+
 
 def _variables(model):
     return list(model.component_data_objects(pyo.Var, descend_into=True))
@@ -67,6 +72,21 @@ class Reformulation:
                 state = transformation.apply(self.model, actions, block)
                 self._states.append((transformation, state))
 
+    def repair(self, tol: float) -> list[str]:
+        """Repair every relaxation the current solution shows was not tight.
+
+        Args:
+            tol: How far off a relaxed point may be before it is repaired; a
+                negative value repairs every relaxed point.
+
+        Returns:
+            The names of the constraints repaired.
+        """
+        repaired = []
+        for transformation, state in self._states:
+            repaired.extend(transformation.repair(self.model, state, tol))
+        return repaired
+
     def push_solution(self) -> None:
         """Copy the clone's variable values onto the original's free variables."""
         for transformation, state in self._states:
@@ -76,7 +96,7 @@ class Reformulation:
                 original.set_value(clone.value, skip_validation=True)
 
 
-def reformulate(model, preset: Preset | str = Preset.EXACT, *, plan=None):
+def reformulate(model, preset: Preset | str = Preset.SAFE, *, plan=None):
     """Clone ``model`` and apply a plan to the clone.
 
     Args:
@@ -159,6 +179,8 @@ class ReformulationResult:
         solved: Whether the last solve found a solution.
         verification: The original model checked at the mapped solution, or
             ``None`` if no solution was found.
+        repaired: For each repair round, the constraints restored to equality
+            because their relaxation was not tight.
     """
 
     plan: Plan
@@ -167,15 +189,17 @@ class ReformulationResult:
     reports: list[SolveReport]
     solved: bool
     verification: Verification | None
+    repaired: list[list[str]] = dataclasses.field(default_factory=list)
 
 
 def solve(
     model,
-    preset: Preset | str = Preset.EXACT,
+    preset: Preset | str = Preset.SAFE,
     *,
     plan: Plan | None = None,
     prefer: str | None = None,
     tol: float = 1e-6,
+    max_repair_rounds: int = 3,
     **solve_kwargs,
 ) -> ReformulationResult:
     """Reformulate ``model``, solve the clone, and load the solution into ``model``.
@@ -184,13 +208,23 @@ def solve(
     :func:`~flexcore.solvers.get_solver`, so a reformulation that removes every
     nonlinear term lets a MILP solver run.
 
+    When a relaxed relation is not tight at the solution (its target moved
+    off the relation, as it may in a period with a negative price), the
+    points that moved are restored to equalities and the clone is solved
+    again, up to ``max_repair_rounds`` times. If points still move after that,
+    every relaxed point is restored and the clone is solved once more, so the
+    final solution satisfies the original relations. A relaxed clone that is
+    unbounded is handled the same way: every relaxed point is restored first.
+
     Args:
         model: The model to solve. Its variables receive the solution; its
             constraints and objective are not changed.
         preset: The preset to plan with, when ``plan`` is not given.
         plan: A plan from :func:`~flexops.reformulate.plan.plan`, possibly edited.
         prefer: A solver name to try first.
-        tol: Tolerance for :func:`verify`.
+        tol: Tolerance for :func:`verify` and for deciding a relaxation was tight.
+        max_repair_rounds: How many times to repair only the loose points
+            before restoring every relaxed point.
         **solve_kwargs: Passed to :meth:`~flexcore.solvers.SolverFacade.solve`.
 
     Returns:
@@ -202,6 +236,26 @@ def solve(
     results = facade.solve(reformulation.model, **solve_kwargs)
     reports = [facade.last_report]
     solved = results.solver.termination_condition in _SOLVED
+    repaired: list[list[str]] = []
+    if results.solver.termination_condition in _UNBOUNDED:
+        # A relaxation can make a bounded model unbounded (a target pushed off
+        # its relation without limit); restore every relaxed point and retry.
+        loose = reformulation.repair(-1)
+        if loose:
+            _log.info("Relaxed model is unbounded; restoring every relaxed point.")
+            repaired.append(loose)
+            results = facade.solve(reformulation.model, **solve_kwargs)
+            reports.append(facade.last_report)
+            solved = results.solver.termination_condition in _SOLVED
+    while solved:
+        loose = reformulation.repair(tol if len(repaired) < max_repair_rounds else -1)
+        if not loose:
+            break
+        _log.info("Restoring %d relaxed point(s) to equality.", len(loose))
+        repaired.append(loose)
+        results = facade.solve(reformulation.model, **solve_kwargs)
+        reports.append(facade.last_report)
+        solved = results.solver.termination_condition in _SOLVED
     verification = None
     if solved:
         reformulation.push_solution()
@@ -219,4 +273,5 @@ def solve(
         reports=reports,
         solved=solved,
         verification=verification,
+        repaired=repaired,
     )

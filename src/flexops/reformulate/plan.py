@@ -2,7 +2,10 @@
 
 import dataclasses
 
+from pyomo.common.collections import ComponentMap
+
 from flexcore.exceptions import FlexConfigError
+from flexops.core.registration import RelaxDirection
 from flexops.reformulate._base import Action, PlanningContext, Preset
 from flexops.reformulate.analysis import Analysis, analyze
 from flexops.reformulate.transformations import TRANSFORMATIONS
@@ -80,7 +83,7 @@ class Plan:
         return "\n".join(lines)
 
 
-def plan(model, preset: Preset | str = Preset.EXACT, *, eligible=()) -> Plan:
+def plan(model, preset: Preset | str = Preset.SAFE, *, eligible=(), relax=None) -> Plan:
     """Plan the transformations ``preset`` would apply to ``model``.
 
     The model is not changed.
@@ -91,12 +94,16 @@ def plan(model, preset: Preset | str = Preset.EXACT, *, eligible=()) -> Plan:
         eligible: Constraints, beyond the registered relations, the
             transformations may change. Only pass constraints that are not
             conservation laws.
+        relax: A mapping from an eligible constraint (component or data) to
+            the :class:`~flexops.core.registration.RelaxDirection` (or
+            ``"ge"``/``"le"``) it may be relaxed in, overriding the direction
+            its unit declared.
 
     Returns:
         The :class:`Plan`.
 
     Raises:
-        FlexConfigError: If ``preset`` is not a known preset.
+        FlexConfigError: If ``preset`` or a ``relax`` direction is not known.
     """
     try:
         preset = Preset(preset)
@@ -106,7 +113,9 @@ def plan(model, preset: Preset | str = Preset.EXACT, *, eligible=()) -> Plan:
             f"preset must be one of {allowed}, got {preset!r}.", value=preset
         ) from exc
     eligible = tuple(eligible)
-    context = PlanningContext(analysis=analyze(model, eligible))
+    context = PlanningContext(
+        analysis=analyze(model, eligible), directions=_directions(relax)
+    )
     actions = []
     for transformation in TRANSFORMATIONS:
         if preset in transformation.presets:
@@ -120,7 +129,25 @@ def plan(model, preset: Preset | str = Preset.EXACT, *, eligible=()) -> Plan:
     )
 
 
-def explain(model, preset: Preset | str = Preset.EXACT, *, eligible=()) -> str:
+def _directions(relax) -> ComponentMap:
+    """Expand a ``{constraint: direction}`` mapping to constraint data."""
+    directions = ComponentMap()
+    for component, direction in (relax or {}).items():
+        try:
+            direction = RelaxDirection(direction)
+        except ValueError as exc:
+            allowed = ", ".join(repr(d.value) for d in RelaxDirection)
+            raise FlexConfigError(
+                f"relax direction must be one of {allowed}, got {direction!r}.",
+                value=direction,
+            ) from exc
+        datas = component.values() if component.is_indexed() else (component,)
+        for data in datas:
+            directions[data] = direction
+    return directions
+
+
+def explain(model, preset: Preset | str = Preset.SAFE, *, eligible=()) -> str:
     """Describe a model's nonlinear constraints and what ``preset`` would do.
 
     Args:

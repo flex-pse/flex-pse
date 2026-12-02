@@ -9,7 +9,7 @@ from flexops.core.extensions import extension
 from flexops.core.fixing import FixReport, FixViolation
 from flexops.core.network_block import NetworkBlock
 from flexops.core.plant_block import PlantBlock
-from flexops.core.registration import BoundaryKind
+from flexops.core.registration import BoundaryKind, RelaxDirection
 from flexops.core.stages import apply_spec
 from flexops.core.time_block import TimeBlock
 from flexops.costing import FlexCosting
@@ -78,6 +78,7 @@ __all__ = [
     "Product",
     "ProductPhase",
     "Pump",
+    "RelaxDirection",
     "ReverseOsmosis",
     "SIDOBlock",
     "SISOBlock",

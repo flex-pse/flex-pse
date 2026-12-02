@@ -4,16 +4,19 @@ import dataclasses
 import enum
 from typing import Any, ClassVar
 
-from pyomo.common.collections import ComponentSet
+from pyomo.common.collections import ComponentMap, ComponentSet
 
 
 class Preset(enum.StrEnum):
     """How far the reformulator may move away from the model as built.
 
     * ``EXACT``: only rewrites that keep the same optimum.
+    * ``SAFE``: also relaxations that are checked after the solve and repaired
+      where they were not tight, so the final solution satisfies the model.
     """
 
     EXACT = "exact"
+    SAFE = "safe"
 
 
 class Exactness(enum.StrEnum):
@@ -66,10 +69,13 @@ class PlanningContext:
         claimed: Constraints an earlier transformation already acts on; a
             later one leaves them alone.
         notes: Plain-English reasons a candidate was left as it is.
+        directions: Relaxation directions the caller set, by constraint data;
+            they override a relation's declared direction.
     """
 
     analysis: Any
     claimed: ComponentSet = dataclasses.field(default_factory=ComponentSet)
+    directions: ComponentMap = dataclasses.field(default_factory=ComponentMap)
     notes: list[str] = dataclasses.field(default_factory=list)
 
 
@@ -99,3 +105,17 @@ class Transformation:
 
     def recover(self, model, state) -> None:
         """Set values on ``model`` that the transformation removed from the solve."""
+
+    def repair(self, model, state, tol: float) -> list[str]:
+        """Undo the transformation where the solution shows it was not tight.
+
+        Args:
+            model: The solved clone.
+            state: What :meth:`apply` returned.
+            tol: How far off the original a point may be before it is repaired;
+                a negative value repairs every point.
+
+        Returns:
+            The names of the constraints repaired; empty if none needed it.
+        """
+        return []
