@@ -45,9 +45,9 @@ Changelog = "https://github.com/flex-pse/flex-pse/blob/main/CHANGELOG.md"
 parameterize = ["pandas>=2.0", "scikit-learn>=1.3", "statsmodels>=0.14"]
 # flexparameterize.sweep runs parameter sweeps with watertap-org's parameter-sweep.
 sweep = ["parameter-sweep>=0.2"]
-# HiGHS ships as a self-contained wheel; IPOPT does not (see
+# HiGHS and pounce ship as self-contained wheels; IPOPT does not (see
 # .github/actions/setup-ipopt and docs installation notes).
-solvers = ["highspy"]
+solvers = ["highspy", "pyomo-pounce>=0.13"]
 # `flexops.testing` (UnitModelTestHarness) imports pytest at runtime, so users
 # subclassing the harness in their own test suites need this extra.
 testing = ["pytest"]
@@ -86,6 +86,7 @@ markers = [
     "integration: end-to-end tests (minutes); any solver",
     "needs_highs: skip if the HiGHS solver is unavailable",
     "needs_ipopt: skip if the IPOPT solver is unavailable",
+    "needs_pounce: skip if the pounce solver is unavailable",
     "needs_cbc: skip if the CBC solver is unavailable",
     "needs_gurobi: skip if the Gurobi solver is unavailable",
     "needs_scip: skip if the SCIP solver is unavailable",

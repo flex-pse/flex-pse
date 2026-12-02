@@ -6,6 +6,14 @@ pytest_plugins = ["pytester"]
 
 TIER_MARKERS = {"unit", "component", "integration"}
 
+# Solvers the test suite requires, mapped to the command that installs each.
+SOLVER_INSTALL = {
+    "highs": 'pip install -e ".[solvers]"',
+    "pounce": 'pip install -e ".[solvers]"',
+    "scip": "conda env update -f environment.yml",
+    "ipopt": "idaes get-extensions",
+}
+
 
 def _solver_availability():
     """Probe installed solvers once per session via the M05 registry.
@@ -20,13 +28,14 @@ def _solver_availability():
     return available_solvers()
 
 
+@pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(config, items):
-    """Enforce tier markers and skip tests whose required solver is absent.
+    """Enforce tier markers and check that the solvers selected tests need exist.
 
-    Fails collection if any test carries zero or more than one tier marker.
-    For each ``needs_<name>`` marker, consults the solver registry once per
-    session and attaches a ``skip`` (never a failure) when that solver is not
-    installed.
+    Fails collection if any test carries zero or more than one tier marker, or
+    if a selected test needs a solver in ``SOLVER_INSTALL`` that is not
+    installed (the error names the install command). Tests needing any other
+    missing solver are skipped.
     """
     errors = []
     for item in items:
@@ -48,6 +57,12 @@ def pytest_collection_modifyitems(config, items):
     if not needs:
         return
     available = _solver_availability()
+    missing = sorted((needs & SOLVER_INSTALL.keys()) - available.keys())
+    if missing:
+        raise pytest.UsageError(
+            "Selected tests need solvers that are not installed:\n"
+            + "\n".join(f"  {name}: {SOLVER_INSTALL[name]}" for name in missing)
+        )
     for item in items:
         for marker in item.iter_markers():
             if marker.name.startswith("needs_"):

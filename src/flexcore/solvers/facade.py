@@ -7,7 +7,7 @@ and solves by ``RelaxAndFix(rounds=True)``, which returns an integer-feasible
 schedule or a failure, never a relaxed one; with neither it is an error.
 
 IPOPT is bound to idaes's HSL-built binary (``idaes.bin_directory/ipopt``, whose
-default linear solver is ``ma27``) when idaes is importable, rather than the
+linear solver is set to ``ma57``) when idaes is importable, rather than the
 MUMPS-linked stock IPOPT — an order of magnitude faster and more robust on stiff
 NLPs. It falls back to ``pyo.SolverFactory`` when idaes is unavailable, keeping
 idaes an optional dependency (see :func:`_idaes_ipopt`).
@@ -48,16 +48,17 @@ _log = get_logger(__name__)
 
 # Fixed fallback priority (implementer's choice): commercial first, then SCIP
 # (benchmark-preferred over HiGHS for MILP, and the default open-source MINLP
-# solver), then the open-source LP/MILP solvers, then the NLP solver. SCIP is
+# solver), then the open-source LP/MILP solvers, then the NLP solvers (pounce
+# ahead of IPOPT when installed). SCIP is
 # not LP-capable in the registry, so pure LP still resolves to HiGHS.
-_PRIORITY = ["gurobi", "scip", "highs", "cbc", "ipopt"]
+_PRIORITY = ["gurobi", "scip", "highs", "cbc", "pounce", "ipopt"]
 
 
 def _idaes_ipopt():
     """Return idaes's HSL-linked IPOPT solver, or ``None`` if idaes is absent.
 
     ``idaes get-extensions`` installs an IPOPT built against HSL under
-    ``idaes.bin_directory``; its default linear solver is ``ma27`` — an order of
+    ``idaes.bin_directory``; it is run with the ``ma57`` linear solver — an order of
     magnitude faster and more robust on stiff NLPs than the MUMPS-linked stock
     IPOPT. The binary is targeted **explicitly** rather than via
     :func:`idaes.core.solvers.get_solver`: in a conda env that also ships an
@@ -82,7 +83,7 @@ def _idaes_ipopt():
         _log.debug("no idaes IPOPT binary at %s; using stock IPOPT.", executable)
         return None
     solver = pyo.SolverFactory("ipopt", executable=executable)
-    solver.options["linear_solver"] = "ma27"  # ensure ma27 is default
+    solver.options["linear_solver"] = "ma57"
     return solver
 
 
@@ -90,7 +91,7 @@ def _pyomo_solver(name: str, warmstart: bool = False):
     """Construct the Pyomo solver object for a solver name.
 
     IPOPT is routed through idaes (see :func:`_idaes_ipopt`) when available so
-    the faster HSL ``ma27`` build is used. A warm-started ``highs`` uses the
+    the faster HSL ``ma57`` linear solver is used. A warm-started ``highs`` uses the
     ``appsi_highs`` interface, the one HiGHS interface that accepts a warm
     start. Every other solver is constructed with ``pyo.SolverFactory``.
 
