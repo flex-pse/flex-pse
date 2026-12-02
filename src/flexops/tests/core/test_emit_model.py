@@ -511,17 +511,17 @@ def test_emit_deterministic(tmp_path):
 
 
 @pytest.mark.unit
-def test_digestor_package_options_become_package_references():
+def test_digester_package_options_become_package_references():
     m = base_model()
     m.biogas = fo.SimpleGasFlow()
     m.sludge = fo.SimpleAqueousFlow()
-    m.p.digestor = fo.Digestor(
+    m.p.digester = fo.Digester(
         inlet_packages={"feed": m.properties},
         biogas_property_package=m.biogas,
         sludge_property_package=m.sludge,
     )
 
-    unit = elements(emit_quietly(m), "unit")["p.digestor"]
+    unit = elements(emit_quietly(m), "unit")["p.digester"]
 
     assert unit.construction_options["inlet_packages"] == {
         "feed": {"$package": "properties"}

@@ -27,6 +27,7 @@ schedule flexible industrial energy operations.
    explanation/design_annualization
    explanation/boiler
    explanation/electrolyzer_model
+   explanation/datacenter_model
 
 .. toctree::
    :maxdepth: 2

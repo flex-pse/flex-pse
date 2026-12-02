@@ -292,7 +292,7 @@ def test_generic_renewables_registers_power_curtailed_as_an_io_output():
 def _solar_behind_export_limit(curtailable: bool):
     """Build a plant whose solar exceeds a 3 kW export cap, with no load."""
     from flexops import PlantBlock
-    from flexops.unit_models.grid_connection import GridConnection
+    from flexops.unit_models.general.grid_connection import GridConnection
 
     m = dummy_time_block(3)
     m.plant = PlantBlock(time_block=m.time_block)
