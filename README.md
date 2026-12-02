@@ -19,7 +19,8 @@ and **FlexSchedule**. See the [changelog](CHANGELOG.md) for structural decisions
 pip install "flex-pse[solvers]"
 ```
 
-`[solvers]` pulls in HiGHS (`highspy`) for LP/MILP. IPOPT (NLP) ships its
+`[solvers]` pulls in HiGHS (`highspy`) for LP/MILP and pounce (`pyomo-pounce`)
+for NLP. IPOPT (NLP) ships its
 binaries separately: run `idaes get-extensions` once after installing (it
 fetches the HSL-linked build `flexcore.solvers.get_solver` prefers).
 

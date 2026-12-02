@@ -1,7 +1,7 @@
-name: setup-ipopt
+name: setup-solvers
 description: >-
-  Install the IDAES binary extensions (IPOPT) and put them on PATH, caching the
-  binary directory keyed on OS + idaes version.
+  Install the IDAES binary extensions (IPOPT) and SCIP and put them on PATH,
+  caching the idaes binary directory keyed on OS + idaes version.
 
 runs:
   using: composite
@@ -53,3 +53,19 @@ runs:
     # Early warning for IPOPT install failure via IDAES get-extensions
     - shell: bash
       run: ipopt --version
+
+    # SCIP (MILP/MINLP) ships only through conda-forge, so install it with
+    # micromamba into its own env and put that env's binaries on PATH.
+    - uses: mamba-org/setup-micromamba@v2
+      with:
+        environment-name: scip
+        create-args: scip=10.0
+        cache-environment: true
+        init-shell: none
+    - shell: bash
+      run: |
+        prefix="$MAMBA_ROOT_PREFIX/envs/scip"
+        if [ "$RUNNER_OS" = "Windows" ]; then prefix="$prefix/Library"; fi
+        echo "$prefix/bin" >> "$GITHUB_PATH"
+    - shell: bash
+      run: scip --version

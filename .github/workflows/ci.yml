@@ -65,7 +65,7 @@ jobs:
           extras="dev,solvers"
           if [ "${{ matrix.coverage }}" = "true" ]; then extras="$extras,parameterize,sweep"; fi
           uv pip install --system -e ".[$extras]"
-      - uses: ./.github/actions/setup-ipopt
+      - uses: ./.github/actions/setup-solvers
 
       - name: Tests (unit + component, no coverage)
         if: ${{ !matrix.coverage }}
@@ -109,7 +109,7 @@ jobs:
           enable-cache: true
           cache-dependency-glob: pyproject.toml
       - run: uv pip install --system -e ".[dev,solvers]"
-      - uses: ./.github/actions/setup-ipopt
+      - uses: ./.github/actions/setup-solvers
       # The integration set is empty until M12; pytest exits 5 (no tests
       # collected) in that case, which is treated as success so this job is
       # structural from day one rather than aspirational. When M12 lands:
