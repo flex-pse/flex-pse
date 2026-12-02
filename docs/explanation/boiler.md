@@ -25,7 +25,7 @@ can be reduced to boiler parameters directly (see the mapping table below).
 | `inlet_feedwater` | feedwater | `feedwater_property_package` (liquid) |
 | `outlet_steam` | steam | `steam_property_package` (gas) |
 
-Fuels can enter through inlet ports, for example biogas from a `Digestor`.
+Fuels can enter through inlet ports, for example biogas from a `Digester`.
 They can also come from utilities (`utility_fuel_source`), for example
 natural gas billed through the tariff. A boiler can use both kinds at once.
 Every fuel needs an entry in `heating_values`. A fired boiler needs at least

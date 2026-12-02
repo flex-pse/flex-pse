@@ -36,6 +36,17 @@ def simple(unit_class, **options):
     return build
 
 
+def no_ports(unit_class, **options):
+    """Return a builder placing a portless ``unit_class(**options)``."""
+
+    def build():
+        m = plant_model()
+        m.plant.unit = unit_class(**options)
+        return m
+
+    return build
+
+
 def build_battery():
     m = plant_model()
     m.plant.unit = fo.BatteryModel(
@@ -81,14 +92,24 @@ def build_grid_connection():
     return m
 
 
-def build_digestor():
+def build_digester():
     m = plant_model()
     m.biogas = fo.SimpleGasFlow()
     m.sludge = fo.SimpleAqueousFlow()
-    m.plant.unit = fo.Digestor(
+    m.plant.unit = fo.Digester(
         inlet_packages={"feed": m.properties},
         biogas_property_package=m.biogas,
         sludge_property_package=m.sludge,
+    )
+    return m
+
+
+def build_server():
+    m = plant_model()
+    m.plant.unit = fo.Server(
+        utilization=[0.2, 0.5, 0.8],
+        idle_power=4 * pyunits.kW,
+        peak_power=12 * pyunits.kW,
     )
     return m
 
@@ -116,7 +137,7 @@ CONTRACT_BUILDERS = {
     "Combustor": build_combustor,
     "ConstantEnergyIntensityModel": simple(fo.ConstantEnergyIntensityModel),
     "DIDOBlock": simple(fo.DIDOBlock),
-    "Digestor": build_digestor,
+    "Digester": build_digester,
     "Electrolyzer": electrolyzer(fo.Electrolyzer),
     "Exchanger": simple(fo.Exchanger),
     "Feed": simple(fo.Feed, outlet_names=("a",)),
@@ -128,6 +149,8 @@ CONTRACT_BUILDERS = {
     "ReverseOsmosis": simple(fo.ReverseOsmosis),
     "SIDOBlock": simple(fo.SIDOBlock),
     "SISOBlock": simple(fo.SISOBlock),
+    "Server": build_server,
+    "SpaceCooling": no_ports(fo.SpaceCooling),
     "Splitter": simple(fo.Splitter, outlet_names=("a", "b")),
     "Tank": simple(fo.Tank),
     "WaterElectrolyzer": electrolyzer(fo.WaterElectrolyzer),
