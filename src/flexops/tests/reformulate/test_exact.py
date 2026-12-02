@@ -62,7 +62,7 @@ def test_partner_that_can_be_negative_is_not_eliminated():
     m = product_model(partner_lb=-5.0)
     plan = fr.plan(m, eligible=[m.define])
     assert plan.actions == []
-    assert any("left as is" in note for note in plan.notes)
+    assert any("is not eliminated" in note for note in plan.notes)
 
 
 @pytest.mark.unit

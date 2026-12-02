@@ -13,10 +13,15 @@ class Preset(enum.StrEnum):
     * ``EXACT``: only rewrites that keep the same optimum.
     * ``SAFE``: also relaxations that are checked after the solve and repaired
       where they were not tight, so the final solution satisfies the model.
+    * ``APPROXIMATE``: also approximations that make the clone a mixed-integer
+      linear program (a factor on a grid, a function as a piecewise-linear
+      curve). The solution is then polished on the original model with the
+      integer decisions fixed.
     """
 
     EXACT = "exact"
     SAFE = "safe"
+    APPROXIMATE = "approximate"
 
 
 class Exactness(enum.StrEnum):
@@ -68,15 +73,44 @@ class PlanningContext:
         analysis: The model's :class:`~flexops.reformulate.analysis.Analysis`.
         claimed: Constraints an earlier transformation already acts on; a
             later one leaves them alone.
-        notes: Plain-English reasons a candidate was left as it is.
+        notes: ``(constraint, reason)`` for each candidate left as it is; see
+            :meth:`note`.
         directions: Relaxation directions the caller set, by constraint data;
             they override a relation's declared direction.
+        levels: Grid levels the caller set for a factor to discretize, by
+            ``VarData``.
+        n_levels: Number of evenly spaced levels for a factor chosen
+            automatically.
+        pwl_points: Breakpoints per piecewise-linear approximation.
     """
 
     analysis: Any
     claimed: ComponentSet = dataclasses.field(default_factory=ComponentSet)
     directions: ComponentMap = dataclasses.field(default_factory=ComponentMap)
-    notes: list[str] = dataclasses.field(default_factory=list)
+    levels: ComponentMap = dataclasses.field(default_factory=ComponentMap)
+    n_levels: int = 8
+    pwl_points: int = 8
+    notes: list[tuple[Any, str]] = dataclasses.field(default_factory=list)
+
+    def note(self, constraint, reason: str) -> None:
+        """Record why ``constraint`` was left as it is."""
+        self.notes.append((constraint, reason))
+
+    def summarized_notes(self) -> list[str]:
+        """One line per constraint component and reason, for constraints left alone.
+
+        A constraint a later transformation took on is not listed.
+        """
+        counts: dict[tuple[str, str], int] = {}
+        for constraint, reason in self.notes:
+            if constraint in self.claimed:
+                continue
+            key = (constraint.parent_component().name, reason)
+            counts[key] = counts.get(key, 0) + 1
+        return [
+            f"{name}: {reason} ({count} point(s))."
+            for (name, reason), count in counts.items()
+        ]
 
 
 class Transformation:
