@@ -74,7 +74,7 @@ def test_variable_used_elsewhere_is_not_eliminated():
 
 @pytest.mark.unit
 def test_explain_shows_analysis_and_plan():
-    text = fr.explain(design_tank(2))
+    text = fr.explain(design_tank(2), "exact")
     assert "Problem class NLP" in text
     assert "Preset 'exact'" in text
 

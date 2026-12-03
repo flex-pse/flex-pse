@@ -69,3 +69,7 @@ Transformations
 .. currentmodule:: flexops.reformulate.transformations
 
 .. autoclass:: EliminateDefinitionalProducts
+
+.. autoclass:: RelaxEqualities
+
+.. autofunction:: curvature

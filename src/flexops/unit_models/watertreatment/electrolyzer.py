@@ -13,6 +13,7 @@ from flexcore.config.schema import SurrogateType
 from flexcore.exceptions import FlexConfigError
 from flexcore.logger import get_logger
 from flexops.core.ops_block import OpsBlockData
+from flexops.core.registration import RelaxDirection
 from flexops.surrogates import surrogate_from_spec
 from flexops.unit_models.base._multiport import single_flow_phase
 
@@ -618,7 +619,11 @@ class ElectrolyzerData(OpsBlockData):
             doc="Electrical draw: N_cells * operating_voltage * current * "
             "(1 + bop_fraction). Swapped in place for a fitted polarization curve.",
         )
-        self.register_relation(self.power_electrical_relation, target=power)
+        # Drawing more power than the stack needs only adds cost, so the
+        # reformulator may relax this to power >= f(current density).
+        self.register_relation(
+            self.power_electrical_relation, target=power, relax=RelaxDirection.GE
+        )
 
         v_tn = _magnitude(self.config.thermoneutral_voltage, pyunits.V) * pyunits.V
         self.waste_heat = pyo.Expression(

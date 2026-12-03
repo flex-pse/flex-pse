@@ -57,6 +57,7 @@ transformation says what it guarantees:
 | Preset | Transformations | Guarantee |
 |---|---|---|
 | `exact` | `eliminate_definitional_products` | The same optimum as the original model |
+| `safe` (default) | adds `relax_equalities` | A solution that satisfies the original model; any relaxation that was not tight is repaired |
 
 `fr.plan(m, preset)` returns the plan without applying it. Turn off an
 action with `plan.skip("unit.level_definition")` or a whole transformation
@@ -78,6 +79,55 @@ limits `x.lb * y <= (rhs - rest) / q <= x.ub * y`. For the tank this is
 deactivated on the clone, the limits are added, and after the solve
 `x = (rhs - rest) / (q * y)`. When `y` is zero any `x` in its bounds is
 feasible, and `x` keeps its value.
+
+## Relaxing an equality
+
+A relation `target == f(x)` is often written as an equality only because
+that is what the physics says, while the optimizer would never want the
+target off the relation anyway. An electrolyzer's power draw is an example:
+drawing more power than the stack needs only adds cost. With `ohmic_loss`
+on, `f` is a convex quadratic in current density, and the equality makes the
+model nonconvex. The inequality `power >= f(current density)` is convex, so a
+local NLP solver finds its global optimum and SCIP needs no spatial branching
+on it.
+
+`relax_equalities` relaxes a relation only when all of these hold:
+
+- the unit declared a direction when it registered the relation
+  (`register_relation(..., relax=RelaxDirection.GE)`), or you passed one:
+  `fr.plan(m, relax={m.unit.some_relation: "ge"})`;
+- the target appears in the relation only linearly;
+- `f` provably has the matching curvature: convex for `GE`
+  (`target >= f(x)`), concave for `LE` (`target <= f(x)`). The check proves
+  it for a quadratic, from its Hessian, and for a function whose nonlinear
+  part has one bounded variable, from bounds on its second derivative.
+  Anything else is left as an equality, with a note in the plan.
+
+On the clone, Pyomo's `core.add_slack_variables` adds a non-negative slack
+on each side of the equality, and the slack the direction forbids is fixed at
+zero. The remaining slack is how far the target moved off the relation.
+
+### Checking and repairing after the solve
+
+A declared direction describes the usual case, not every case. With a
+negative electricity price, drawing extra power earns money, and the
+relaxed electrolyzer would waste power. So after each solve, `fr.solve`
+looks at every remaining slack:
+
+1. If a point's slack is above the tolerance, that point is restored to an
+   equality (its slack is fixed at zero) and the clone is solved again.
+   `result.repaired` lists the restored constraints, one list per round.
+2. After `max_repair_rounds` rounds (default 3), any relaxed point still
+   loose and every other relaxed point is restored, and the clone is solved
+   once more.
+3. If the relaxed clone is unbounded, every relaxed point is restored first.
+
+The final solution therefore satisfies the original relations, which
+`result.verification` confirms.
+
+A unit should only declare a direction for a relation where moving the target
+off it is never useful in normal operation. Declaring one where it often is
+useful costs extra solves, though the answer stays correct.
 
 ## Which solver runs
 
