@@ -58,6 +58,7 @@ transformation says what it guarantees:
 |---|---|---|
 | `exact` | `eliminate_definitional_products` | The same optimum as the original model |
 | `safe` (default) | adds `relax_equalities` | A solution that satisfies the original model; any relaxation that was not tight is repaired |
+| `approximate` | `exact` plus `discretize_factor` and `piecewise_linearize` | A mixed-integer linear clone for HiGHS or SCIP, then a polish on the original model |
 
 `fr.plan(m, preset)` returns the plan without applying it. Turn off an
 action with `plan.skip("unit.level_definition")` or a whole transformation
@@ -128,6 +129,45 @@ The final solution therefore satisfies the original relations, which
 A unit should only declare a direction for a relation where moving the target
 off it is never useful in normal operation. Declaring one where it often is
 useful costs extra solves, though the answer stays correct.
+
+## Approximating with a MILP
+
+The `approximate` preset turns what is left nonlinear into a mixed-integer
+linear program, so HiGHS (or SCIP) can solve it, then polishes the answer on
+your model.
+
+### Putting a factor on a grid
+
+`discretize_factor` handles products of two continuous variables, such as
+`out[t] == eff[t] * capacity` when `capacity` is a design decision. It
+restricts one factor to levels `y_1 .. y_K`: binaries pick one level, the
+other factor is split into one copy per level, and each product becomes an
+exact linear sum on that grid.
+
+The factor is the one that appears in the most products, which is usually a
+size shared by every time step, on 8 evenly spaced levels between its
+bounds. Give your own levels, such as catalog sizes, with
+`fr.plan(m, "approximate", discretize=[(m.unit.capacity, [250, 500, 1000])])`
+(a list of pairs, because Pyomo variables can't be dictionary keys), or
+change the count with `n_levels=`. The other factor needs finite bounds.
+
+### Piecewise-linear curves
+
+`piecewise_linearize` replaces a relation whose nonlinear part has one
+variable, such as the electrolyzer's power curve in current density, with a
+piecewise-linear curve on `pwl_points` (default 8) breakpoints over that
+variable's bounds. It wraps Pyomo's `contrib.piecewise.nonlinear_to_pwl` and
+`contrib.piecewise.incremental`.
+
+### Polishing
+
+A grid or a curve is an approximation, so after the MILP solve, `fr.solve`
+fixes every integer decision of your model at the MILP solution and solves
+the rest of the original model (with pounce for an NLP), starting from the
+MILP values. A discretized factor is free again in this step. If the polish
+solves, its solution is kept (`result.polished is True`); if not, the MILP
+solution is kept and `result.verification` shows how far off it is. Pass
+`polish=False` to keep the MILP solution as it is.
 
 ## Which solver runs
 

@@ -13,7 +13,7 @@ import pyomo.environ as pyo
 
 from flexcore.logger import get_logger
 from flexcore.solvers import SolveReport, get_solver
-from flexops.reformulate._base import Preset
+from flexops.reformulate._base import Exactness, Preset
 from flexops.reformulate.plan import Plan
 from flexops.reformulate.plan import plan as build_plan
 from flexops.reformulate.transformations import TRANSFORMATIONS
@@ -181,6 +181,8 @@ class ReformulationResult:
             ``None`` if no solution was found.
         repaired: For each repair round, the constraints restored to equality
             because their relaxation was not tight.
+        polished: Whether the polish solve on the original model succeeded;
+            ``None`` when no approximation ran, so no polish was needed.
     """
 
     plan: Plan
@@ -190,6 +192,7 @@ class ReformulationResult:
     solved: bool
     verification: Verification | None
     repaired: list[list[str]] = dataclasses.field(default_factory=list)
+    polished: bool | None = None
 
 
 def solve(
@@ -200,6 +203,7 @@ def solve(
     prefer: str | None = None,
     tol: float = 1e-6,
     max_repair_rounds: int = 3,
+    polish: bool = True,
     **solve_kwargs,
 ) -> ReformulationResult:
     """Reformulate ``model``, solve the clone, and load the solution into ``model``.
@@ -216,6 +220,13 @@ def solve(
     final solution satisfies the original relations. A relaxed clone that is
     unbounded is handled the same way: every relaxed point is restored first.
 
+    When the plan approximates (the ``approximate`` preset), the clone's
+    solution is then polished: a second clone of the original model, with
+    every integer decision fixed at the approximate solution, is solved
+    (pounce for an NLP), so the result satisfies the original constraints. If
+    the polish fails, the approximate solution is kept and
+    ``result.verification`` shows how far off it is.
+
     Args:
         model: The model to solve. Its variables receive the solution; its
             constraints and objective are not changed.
@@ -225,6 +236,7 @@ def solve(
         tol: Tolerance for :func:`verify` and for deciding a relaxation was tight.
         max_repair_rounds: How many times to repair only the loose points
             before restoring every relaxed point.
+        polish: Whether to polish an approximate solution on the original model.
         **solve_kwargs: Passed to :meth:`~flexcore.solvers.SolverFacade.solve`.
 
     Returns:
@@ -257,8 +269,16 @@ def solve(
         reports.append(facade.last_report)
         solved = results.solver.termination_condition in _SOLVED
     verification = None
+    polished = None
     if solved:
         reformulation.push_solution()
+        approximated = any(
+            action.exactness is Exactness.APPROXIMATION
+            for action in reformulation.plan.enabled_actions
+        )
+        if approximated and polish:
+            polished, report = _polish(model, prefer, solve_kwargs)
+            reports.append(report)
         verification = verify(model, tol)
         if not verification.ok:
             _log.warning(
@@ -274,4 +294,30 @@ def solve(
         solved=solved,
         verification=verification,
         repaired=repaired,
+        polished=polished,
     )
+
+
+def _polish(model, prefer, solve_kwargs):
+    """Solve a clone of ``model`` with its integer decisions fixed; keep it if solved.
+
+    Returns:
+        Whether the polish solved, and the facade's report.
+    """
+    clone = model.clone()
+    pairs = list(zip(_variables(model), _variables(clone), strict=True))
+    for var in clone.component_data_objects(pyo.Var, descend_into=True):
+        if (var.is_binary() or var.is_integer()) and not var.fixed:
+            var.fix(round(var.value) if var.value is not None else 0)
+    facade = get_solver(model=clone, prefer=prefer)
+    results = facade.solve(clone, **solve_kwargs)
+    if results.solver.termination_condition not in _SOLVED:
+        _log.warning(
+            "Polish solve failed (%s); keeping the approximate solution.",
+            results.solver.termination_condition,
+        )
+        return False, facade.last_report
+    for original, twin in pairs:
+        if not original.fixed:
+            original.set_value(twin.value, skip_validation=True)
+    return True, facade.last_report

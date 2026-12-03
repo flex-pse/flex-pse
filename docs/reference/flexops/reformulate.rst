@@ -73,3 +73,7 @@ Transformations
 .. autoclass:: RelaxEqualities
 
 .. autofunction:: curvature
+
+.. autoclass:: DiscretizeFactor
+
+.. autoclass:: PiecewiseLinearize
