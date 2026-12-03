@@ -83,7 +83,16 @@ class Plan:
         return "\n".join(lines)
 
 
-def plan(model, preset: Preset | str = Preset.SAFE, *, eligible=(), relax=None) -> Plan:
+def plan(
+    model,
+    preset: Preset | str = Preset.SAFE,
+    *,
+    eligible=(),
+    relax=None,
+    discretize=None,
+    n_levels: int = 8,
+    pwl_points: int = 8,
+) -> Plan:
     """Plan the transformations ``preset`` would apply to ``model``.
 
     The model is not changed.
@@ -94,10 +103,19 @@ def plan(model, preset: Preset | str = Preset.SAFE, *, eligible=(), relax=None) 
         eligible: Constraints, beyond the registered relations, the
             transformations may change. Only pass constraints that are not
             conservation laws.
-        relax: A mapping from an eligible constraint (component or data) to
-            the :class:`~flexops.core.registration.RelaxDirection` (or
+        relax: A mapping (or ``(constraint, direction)`` pairs) from an
+            eligible constraint (component or data) to the
+            :class:`~flexops.core.registration.RelaxDirection` (or
             ``"ge"``/``"le"``) it may be relaxed in, overriding the direction
             its unit declared.
+        discretize: For the ``approximate`` preset, ``(variable, levels)``
+            pairs (or a ``ComponentMap``) giving the levels a variable
+            (component or data) may take, overriding the automatic choice of
+            factor and grid. Pyomo variables cannot be dict keys, so pass a
+            list of pairs: ``[(m.unit.capacity, [250, 500, 1000])]``.
+        n_levels: Number of evenly spaced levels for a factor chosen
+            automatically.
+        pwl_points: Breakpoints per piecewise-linear curve.
 
     Returns:
         The :class:`Plan`.
@@ -114,7 +132,11 @@ def plan(model, preset: Preset | str = Preset.SAFE, *, eligible=(), relax=None) 
         ) from exc
     eligible = tuple(eligible)
     context = PlanningContext(
-        analysis=analyze(model, eligible), directions=_directions(relax)
+        analysis=analyze(model, eligible),
+        directions=_directions(relax),
+        levels=_levels(discretize),
+        n_levels=n_levels,
+        pwl_points=pwl_points,
     )
     actions = []
     for transformation in TRANSFORMATIONS:
@@ -124,7 +146,7 @@ def plan(model, preset: Preset | str = Preset.SAFE, *, eligible=(), relax=None) 
         preset=preset,
         analysis=context.analysis,
         actions=actions,
-        notes=context.notes,
+        notes=context.summarized_notes(),
         eligible=eligible,
     )
 
@@ -132,7 +154,8 @@ def plan(model, preset: Preset | str = Preset.SAFE, *, eligible=(), relax=None) 
 def _directions(relax) -> ComponentMap:
     """Expand a ``{constraint: direction}`` mapping to constraint data."""
     directions = ComponentMap()
-    for component, direction in (relax or {}).items():
+    pairs = relax.items() if hasattr(relax, "items") else relax
+    for component, direction in pairs or ():
         try:
             direction = RelaxDirection(direction)
         except ValueError as exc:
@@ -145,6 +168,23 @@ def _directions(relax) -> ComponentMap:
         for data in datas:
             directions[data] = direction
     return directions
+
+
+def _levels(discretize) -> ComponentMap:
+    """Expand ``(variable, levels)`` pairs to variable data."""
+    levels = ComponentMap()
+    pairs = discretize.items() if hasattr(discretize, "items") else discretize
+    for component, values in pairs or ():
+        values = tuple(sorted(float(v) for v in values))
+        if not values:
+            raise FlexConfigError(
+                f"discretize needs at least one level for {component.name}.",
+                value=component.name,
+            )
+        datas = component.values() if component.is_indexed() else (component,)
+        for data in datas:
+            levels[data] = values
+    return levels
 
 
 def explain(model, preset: Preset | str = Preset.SAFE, *, eligible=()) -> str:

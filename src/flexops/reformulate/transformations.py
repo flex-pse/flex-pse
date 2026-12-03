@@ -9,7 +9,7 @@ from collections import defaultdict
 
 import numpy as np
 import pyomo.environ as pyo
-from pyomo.common.collections import ComponentSet
+from pyomo.common.collections import ComponentMap, ComponentSet
 from pyomo.contrib.fbbt.fbbt import compute_bounds_on_expr
 from pyomo.core.base.componentuid import ComponentUID
 from pyomo.core.base.transformation import TransformationFactory
@@ -26,6 +26,11 @@ from flexops.reformulate._base import (
     Transformation,
 )
 from flexops.reformulate.analysis import TermKind
+
+
+def _local(var) -> str:
+    """A variable's name on its block, without its index."""
+    return var.parent_component().local_name
 
 
 def _linear_part(repn):
@@ -57,7 +62,7 @@ class EliminateDefinitionalProducts(Transformation):
 
     name = "eliminate_definitional_products"
     exactness = Exactness.EXACT
-    presets = frozenset({Preset.EXACT, Preset.SAFE})
+    presets = frozenset({Preset.EXACT, Preset.SAFE, Preset.APPROXIMATE})
 
     def propose(self, context: PlanningContext) -> list[Action]:
         """Propose eliminating each defined variable that qualifies."""
@@ -77,9 +82,10 @@ class EliminateDefinitionalProducts(Transformation):
             choice = self._choose(analysis, repn, first, second)
             name = con.parent_component().name
             if choice is None:
-                context.notes.append(
-                    f"{con.name}: {first.name} * {second.name} is left as is; "
-                    "neither factor appears only here with a non-negative partner."
+                context.note(
+                    con,
+                    f"{_local(first)} * {_local(second)} is not eliminated; "
+                    "neither factor appears only here with a non-negative partner",
                 )
                 continue
             defined, partner = choice
@@ -287,9 +293,8 @@ class RelaxEqualities(Transformation):
             direction = RelaxDirection(direction)
             target = _target_of(info, con)
             if target is None or target not in ComponentSet(info.repn.linear_vars):
-                context.notes.append(
-                    f"{con.name}: no single target appears only linearly, so it "
-                    "is not relaxed."
+                context.note(
+                    con, "no single target appears only linearly, so it is not relaxed"
                 )
                 continue
             if target in ComponentSet(v for p in info.repn.quadratic_vars for v in p):
@@ -310,9 +315,10 @@ class RelaxEqualities(Transformation):
             )
             found = curvature(-rest / coef)
             if found != needed:
-                context.notes.append(
-                    f"{con.name}: declared {direction.value} needs a {needed} "
-                    f"relation, but it is {found}; left as an equality."
+                context.note(
+                    con,
+                    f"declared {direction.value} needs a {needed} relation, but it "
+                    f"is {found}; left as an equality",
                 )
                 continue
             # body + plus - minus == rhs; moving the target in the allowed
@@ -375,8 +381,296 @@ class RelaxEqualities(Transformation):
         return repaired
 
 
+def _continuous_product_vars(repn):
+    """Return the distinct continuous factors of a representation's products."""
+    found = ComponentSet()
+    for a, b in repn.quadratic_vars:
+        for v in (a, b):
+            if not (v.is_binary() or v.is_integer()):
+                found.add(v)
+    return found
+
+
+def _finite_bounds(var) -> bool:
+    return var.lb is not None and var.ub is not None
+
+
+class DiscretizeFactor(Transformation):
+    """Restrict one factor of each continuous product to a grid of levels.
+
+    A product ``y * x`` of two continuous variables becomes linear once ``y``
+    can only take levels ``y_1 .. y_K``: binaries ``z_k`` pick one level
+    (``sum(z) == 1``, ``y == sum(y_k * z_k)``), ``x`` is split into one copy
+    per level (``x == sum(x_k)``, ``x.lb * z_k <= x_k <= x.ub * z_k``), and
+    ``y * x == sum(y_k * x_k)`` exactly. A square ``y * y`` becomes
+    ``sum(y_k**2 * z_k)``. The clone is then exact on the grid, and the
+    original model is polished afterwards with ``y`` free.
+
+    The factor is the one passed as ``discretize=`` to
+    :func:`~flexops.reformulate.plan.plan`, or else the factor that appears in the
+    most eligible products (a size shared by every time step, typically), on
+    ``n_levels`` evenly spaced levels between its bounds. The other factor
+    needs finite bounds.
+    """
+
+    name = "discretize_factor"
+    exactness = Exactness.APPROXIMATION
+    presets = frozenset({Preset.APPROXIMATE})
+
+    _ALLOWED = frozenset({TermKind.CONTINUOUS_CONTINUOUS, TermKind.SQUARE})
+
+    def propose(self, context: PlanningContext) -> list[Action]:
+        """Propose a grid for one factor of each eligible continuous product."""
+        candidates = [
+            info
+            for info in context.analysis.nonlinear
+            if info.eligible
+            and info.constraint not in context.claimed
+            and TermKind.CONTINUOUS_CONTINUOUS in info.kinds
+            and info.kinds <= self._ALLOWED
+        ]
+        counts = ComponentMap()
+        for info in candidates:
+            for a, b in info.repn.quadratic_vars:
+                if a is not b:
+                    for v in (a, b):
+                        counts[v] = counts.get(v, 0) + 1
+        grouped: dict[str, list] = defaultdict(list)
+        for info in candidates:
+            con = info.constraint
+            factors = self._factors(context, info.repn, counts)
+            if factors is None:
+                context.note(
+                    con,
+                    "a product has no factor with a grid and a bounded partner, so "
+                    "it is not discretized",
+                )
+                continue
+            grouped[con.parent_component().name].append((con, factors))
+        actions = []
+        for name, items in grouped.items():
+            factor_names = sorted({f.name for _, factors in items for f, _ in factors})
+            for con, _ in items:
+                context.claimed.add(con)
+            actions.append(
+                Action(
+                    transformation=self.name,
+                    target=name,
+                    constraints=[ComponentUID(con) for con, _ in items],
+                    exactness=self.exactness,
+                    reason=(
+                        f"{', '.join(factor_names)} restricted to a grid, which "
+                        "makes each product linear"
+                    ),
+                    details=[
+                        [(ComponentUID(f), levels) for f, levels in factors]
+                        for _, factors in items
+                    ],
+                )
+            )
+        return actions
+
+    @staticmethod
+    def _factors(context, repn, counts):
+        """Choose a factor for every product, or ``None`` if one cannot be chosen."""
+        chosen = ComponentMap()
+
+        def levels_for(var):
+            if var in context.levels:
+                return context.levels[var]
+            if not _finite_bounds(var):
+                return None
+            return tuple(np.linspace(var.lb, var.ub, context.n_levels))
+
+        for a, b in repn.quadratic_vars:
+            if a is b:
+                continue
+            if a in context.levels or b in context.levels:
+                order = (a, b) if a in context.levels else (b, a)
+            else:
+                order = (a, b) if counts.get(a, 0) >= counts.get(b, 0) else (b, a)
+            for factor, partner in (order, order[::-1]):
+                if factor in chosen:
+                    break
+                levels = levels_for(factor)
+                if levels is not None and _finite_bounds(partner):
+                    chosen[factor] = levels
+                    break
+            else:
+                return None
+        for a, b in repn.quadratic_vars:
+            if a is b:
+                if a not in chosen:
+                    return None
+                continue
+            if a not in chosen and b not in chosen:
+                return None
+            # apply() splits the factor that is not the grid (``b`` when both are).
+            partner = b if a in chosen else a
+            if not _finite_bounds(partner):
+                return None
+        return [(factor, tuple(levels)) for factor, levels in chosen.items()]
+
+    def apply(self, model, actions: list[Action], block):
+        """Add the grid binaries and split partners, and rewrite each constraint."""
+        block.discretized = pyo.Block()
+        grids = {}
+        partners = {}
+        block.discretized.rewritten = pyo.ConstraintList()
+
+        def grid(factor, levels):
+            key = id(factor)
+            if key not in grids:
+                sub = pyo.Block()
+                block.discretized.add_component(f"grid_{len(grids)}", sub)
+                sub.K = pyo.RangeSet(0, len(levels) - 1)
+                sub.pick = pyo.Var(sub.K, domain=pyo.Binary)
+                sub.one_level = pyo.Constraint(expr=sum(sub.pick.values()) == 1)
+                sub.level = pyo.Constraint(
+                    expr=factor == sum(lv * sub.pick[k] for k, lv in enumerate(levels))
+                )
+                grids[key] = (sub, levels)
+            return grids[key]
+
+        def split(factor, levels, partner):
+            key = (id(factor), id(partner))
+            if key not in partners:
+                sub, _ = grid(factor, levels)
+                name = f"split_{len([k for k in partners if k[0] == id(factor)])}"
+                part = pyo.Block()
+                sub.add_component(name, part)
+                part.copy = pyo.Var(sub.K)
+                part.total = pyo.Constraint(
+                    expr=partner == sum(part.copy[k] for k in sub.K)
+                )
+                part.lower = pyo.Constraint(
+                    sub.K, rule=lambda _b, k: partner.lb * sub.pick[k] <= part.copy[k]
+                )
+                part.upper = pyo.Constraint(
+                    sub.K, rule=lambda _b, k: part.copy[k] <= partner.ub * sub.pick[k]
+                )
+                partners[key] = part
+            return partners[key]
+
+        for action in actions:
+            for uid, factor_uids in zip(
+                action.constraints, action.details, strict=True
+            ):
+                con = uid.find_component_on(model)
+                factors = ComponentMap(
+                    (f_uid.find_component_on(model), levels)
+                    for f_uid, levels in factor_uids
+                )
+                repn = generate_standard_repn(
+                    con.body, quadratic=True, compute_values=True
+                )
+                body = _linear_part(repn)
+                for coef, (a, b) in zip(
+                    repn.quadratic_coefs, repn.quadratic_vars, strict=True
+                ):
+                    if a is b:
+                        sub, levels = grid(a, factors[a])
+                        body += coef * sum(
+                            lv**2 * sub.pick[k] for k, lv in enumerate(levels)
+                        )
+                        continue
+                    factor, partner = (a, b) if a in factors else (b, a)
+                    part = split(factor, factors[factor], partner)
+                    body += coef * sum(
+                        lv * part.copy[k] for k, lv in enumerate(factors[factor])
+                    )
+                lower = None if con.lower is None else pyo.value(con.lower)
+                upper = None if con.upper is None else pyo.value(con.upper)
+                if con.equality:
+                    block.discretized.rewritten.add(body == upper)
+                else:
+                    block.discretized.rewritten.add((lower, body, upper))
+                con.deactivate()
+        return [(sub.name, levels) for sub, levels in grids.values()]
+
+
+class PiecewiseLinearize(Transformation):
+    """Replace a one-variable nonlinear relation with a piecewise-linear curve.
+
+    Wraps Pyomo's ``contrib.piecewise.nonlinear_to_pwl`` (on ``pwl_points``
+    evenly spaced breakpoints over the variable's bounds) followed by
+    ``contrib.piecewise.incremental``, which turns each curve into binaries
+    and linear constraints. The variable needs finite bounds. Between
+    breakpoints the curve is an interpolation, so the original model is
+    polished afterwards.
+    """
+
+    name = "piecewise_linearize"
+    exactness = Exactness.APPROXIMATION
+    presets = frozenset({Preset.APPROXIMATE})
+
+    def propose(self, context: PlanningContext) -> list[Action]:
+        """Propose a curve for each eligible one-variable nonlinear constraint."""
+        grouped: dict[str, list] = defaultdict(list)
+        for info in context.analysis.nonlinear:
+            con = info.constraint
+            if not info.eligible or con in context.claimed:
+                continue
+            nonlinear = ComponentSet(v for p in info.repn.quadratic_vars for v in p)
+            nonlinear.update(info.repn.nonlinear_vars or ())
+            if len(nonlinear) != 1:
+                context.note(
+                    con,
+                    f"its nonlinear part has {len(nonlinear)} variables, so it is "
+                    "not made piecewise linear",
+                )
+                continue
+            (var,) = nonlinear
+            if not _finite_bounds(var) or var.is_binary() or var.is_integer():
+                context.note(
+                    con,
+                    f"{_local(var)} needs finite bounds for a piecewise-linear curve",
+                )
+                continue
+            grouped[con.parent_component().name].append((con, var))
+        actions = []
+        for name, items in grouped.items():
+            for con, _ in items:
+                context.claimed.add(con)
+            var_name = items[0][1].parent_component().local_name
+            actions.append(
+                Action(
+                    transformation=self.name,
+                    target=name,
+                    constraints=[ComponentUID(con) for con, _ in items],
+                    exactness=self.exactness,
+                    reason=(
+                        f"replaced by a {context.pwl_points}-point "
+                        f"piecewise-linear curve in {var_name}"
+                    ),
+                    details=[context.pwl_points] * len(items),
+                )
+            )
+        return actions
+
+    def apply(self, model, actions: list[Action], block):
+        """Build the curves with ``nonlinear_to_pwl`` and linearize them."""
+        import pyomo.contrib.piecewise  # noqa: F401  (registers the transformations)
+
+        by_points: dict[int, list] = defaultdict(list)
+        for action in actions:
+            for uid, points in zip(action.constraints, action.details, strict=True):
+                by_points[points].append(uid.find_component_on(model))
+        for points, targets in by_points.items():
+            TransformationFactory("contrib.piecewise.nonlinear_to_pwl").apply_to(
+                model,
+                targets=targets,
+                num_points=points,
+                approximate_quadratic_constraints=True,
+            )
+        TransformationFactory("contrib.piecewise.incremental").apply_to(model)
+        return None
+
+
 TRANSFORMATIONS: tuple[Transformation, ...] = (
     EliminateDefinitionalProducts(),
     RelaxEqualities(),
+    DiscretizeFactor(),
+    PiecewiseLinearize(),
 )
 """Every transformation, in the order the planner considers and applies them."""
