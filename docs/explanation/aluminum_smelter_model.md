@@ -32,7 +32,7 @@ boundary is the electrical connection of the potline plus two material flows:
 | aluminum | out | metal produced, all cells | `aluminum_output[t]` (kg/h), a `PRODUCT` boundary flow |
 
 A Hall-Héroult cell is an electrolyzer, and the unit shares its physics with
-{class}`~flexops.unit_models.electrolyzer.Electrolyzer` (see
+{class}`~flexops.unit_models.watertreatment.electrolyzer.Electrolyzer` (see
 [the electrolyzer page](electrolyzer_model.md)): Faraday's law sets the metal made
 from the charge, and the power is voltage times current. `current_efficiency`
 here plays the role of `ElectrochemicalProduct.faradaic_efficiency` there;
@@ -286,9 +286,13 @@ C \, \frac{T_E[t] - T_E[t-1]}{\Delta t} = \frac{P[t]}{n_c} - g_{gas}(T_E[t] - T_
  - (g_{side} + g_{bot})(T_E[t] - T_{amb}) - Q_{proc}[t]
 ```
 
-ETP is discretized by backward Euler: every rate is at the end of the step, so
-the equation is linear in {math}`T_E[t]` and stable at any {math}`\Delta t`. The
-unit writes it as {math}`T_E[t] - T_E[t-1] = (\Delta t / C) \cdot (\text{flows in kW})`
+ETP is discretized by backward Euler, with the time alignment of
+[Time points, periods, and measured data](time_alignment.md): the power
+{math}`P[t]` and the process heat are rates held over step {math}`t`, and the
+temperature {math}`T_E[t]` is the state at the end of that step. The heat losses
+are evaluated at that end-of-step temperature {math}`T_E[t]`, which keeps the
+equation linear in {math}`T_E[t]` and stable at any {math}`\Delta t`. The unit
+writes it as {math}`T_E[t] - T_E[t-1] = (\Delta t / C) \cdot (\text{flows in kW})`
 so that every coefficient is of order 0.01 to 1 (see "Scaling").
 
 The ETP model holds the ledge at {math}`L_0` and the bath mass at its nominal
@@ -486,4 +490,5 @@ on a real line (see "How accurate are the schedules").
   (it has no LiF term; no other source is cited for it), and
   [`matlab/f_simulate_TMC.m`](https://github.com/ruikelyu/thermal-mass-coupled-aluminum-smelting/blob/v1.1.0/matlab/f_simulate_TMC.m)
   for the minute-level reference simulator.
-- `docs/explanation/time_and_dynamics.md`, for the backward-Euler convention.
+- `docs/explanation/time_and_dynamics.md`, for the backward-Euler convention, and
+  `docs/explanation/time_alignment.md`, for what a value at a time point means.

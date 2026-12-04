@@ -1097,8 +1097,10 @@ class AluminumSmelterData(OpsBlockData):
         the process heat ``w * aluminum_output[t] / n``.
         Losses go through the top gas, the side ledge (in series with its
         ledge-to-ambient resistance at the fixed ledge thickness) and the bottom
-        (metal-to-lining in series with lining-to-ambient). Every term is at the
-        end of the step, and the equation is linear in ``T[t]``.
+        (metal-to-lining in series with lining-to-ambient). The power and the
+        process heat are rates held over step ``t``, and the losses are evaluated
+        at the end-of-step temperature ``T[t]``, so the equation is linear in
+        ``T[t]``.
         """
         n_cells = self.config.n_cells
         step_over_capacity = self._step_over_capacity(tb)
