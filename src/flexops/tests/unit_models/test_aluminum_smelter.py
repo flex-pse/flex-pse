@@ -6,13 +6,12 @@ from pyomo.environ import units as pyunits
 from pyomo.opt import assert_optimal_termination
 
 from flexcore import nomenclature as nm
-from flexcore.config.schema import SurrogateSpec, SurrogateType
 from flexcore.exceptions import FlexConfigError
 from flexcore.solvers import ProblemClass, classify, get_solver
 from flexops import BoundaryKind, FlexCosting, PlantBlock, TimeBlock
 from flexops.core.registration import iter_io_registry
 from flexops.costing import currency_units
-from flexops.surrogates import surrogate_from_spec
+from flexops.surrogates import MultilinearSurrogate, surrogate_from_spec
 from flexops.testing import UnitModelTestHarness, dummy_time_block
 from flexops.unit_models import AluminumSmelter
 from flexops.unit_models.metals import correlations as corr
@@ -525,13 +524,10 @@ def _swap_aluminum_to_155_kg_per_h_at_500_ka(unit):
     unit.swap_relation(
         "aluminum_output_relation",
         surrogate_from_spec(
-            SurrogateSpec(
-                surrogate_type=SurrogateType.MULTILINEAR,
-                data={
-                    "input_variables": {"current": "kA"},
-                    "output_variables": {"aluminum_output": "kg/hr"},
-                    "coefficients": {"current": 0.31, "intercept": 0.0},
-                },
+            MultilinearSurrogate.make_spec(
+                input_variables={"current": "kA"},
+                output_variables={"aluminum_output": "kg/hr"},
+                coefficients={"current": 0.31, "intercept": 0.0},
             )
         ),
     )
