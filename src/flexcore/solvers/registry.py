@@ -30,7 +30,9 @@ CAPABILITIES: dict[str, set[ProblemClass]] = {
 }
 
 # Solvers that accept a warm start; ``highs`` is routed via ``appsi_highs`` to do so.
-WARMSTART_SOLVERS: set[str] = {"gurobi", "highs", "cbc"}
+# ``scip`` reads the model's current values from its ``.nl`` file as a starting
+# solution on every solve, so it warm starts without being told to.
+WARMSTART_SOLVERS: set[str] = {"gurobi", "highs", "cbc", "scip"}
 
 
 @contextlib.contextmanager

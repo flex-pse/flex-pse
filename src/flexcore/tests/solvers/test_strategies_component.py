@@ -69,6 +69,7 @@ def _unit_commitment() -> pyo.ConcreteModel:
     [
         pytest.param("highs", marks=pytest.mark.needs_highs),
         pytest.param("gurobi", marks=pytest.mark.needs_gurobi),
+        pytest.param("scip", marks=pytest.mark.needs_scip),
     ],
 )
 def test_warm_resolve_after_param_retarget_matches_cold_optimum(solver_name):
@@ -89,7 +90,7 @@ def test_warm_resolve_after_param_retarget_matches_cold_optimum(solver_name):
 
 @pytest.mark.component
 @pytest.mark.needs_scip
-def test_warmstart_on_unsupported_solver_warns_and_solves_cold():
+def test_scip_warmstart_solves_without_warning():
     logger = logging.getLogger("flexcore.solvers.facade")
     for handler in logger.handlers:
         if isinstance(handler, DedupHandler):
@@ -102,7 +103,20 @@ def test_warmstart_on_unsupported_solver_warns_and_solves_cold():
     finally:
         logger.removeHandler(capture)
     assert pyo.check_optimal_termination(results)
-    assert any("warm" in record.getMessage() for record in capture.records)
+    assert not any("warm" in record.getMessage() for record in capture.records)
+
+
+@pytest.mark.component
+@pytest.mark.needs_scip
+def test_scip_starts_from_the_models_current_values(capfd):
+    """SCIP reads the values Pyomo writes into the .nl file as a start."""
+    m = _knapsack()
+    for i in m.I:
+        m.x[i].set_value(1 if i in (1, 4) else 0)  # weight 11, value 2 + 3 = 5
+    get_solver(model=m, prefer="scip").solve(m, warmstart=True, tee=True)
+    log = capfd.readouterr().out
+    assert "feasible solution given by solution candidate storage" in log
+    assert "new primal bound 5.000000e+00" in log
 
 
 @pytest.mark.component
