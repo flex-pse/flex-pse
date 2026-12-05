@@ -22,7 +22,7 @@ classifiers = [
 ]
 dependencies = [
     "idaes-pse==2.13.0",
-    "pyomo==6.10.1",
+    "pyomo==6.11.0",
     "eeco==0.4.2",
     "pandas>=3",
     "pydantic>=2",
