@@ -37,6 +37,7 @@ References:
 
 import enum
 import math
+import numbers
 
 import pyomo.environ as pyo
 from idaes.core import declare_process_block_class
@@ -120,7 +121,7 @@ def _bool_domain(field: str):
     def domain(value):
         try:
             return Bool(value)
-        except ValueError:
+        except (TypeError, ValueError):
             raise FlexConfigError(
                 f"{field} must be True or False, got {value!r}.",
                 field=field,
@@ -132,8 +133,12 @@ def _bool_domain(field: str):
 
 def _n_cells_domain(value):
     """ConfigValue domain: a positive integer number of cells."""
-    if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
-        return value
+    if (
+        isinstance(value, numbers.Integral)
+        and not isinstance(value, bool)
+        and value >= 1
+    ):
+        return int(value)
     raise FlexConfigError(
         f"n_cells must be a positive integer, got {value!r}.",
         field="n_cells",
@@ -146,7 +151,7 @@ def _fraction_domain(field: str):
 
     def domain(value):
         if (
-            isinstance(value, (int, float))
+            isinstance(value, numbers.Real)
             and not isinstance(value, bool)
             and math.isfinite(value)
             and value > 0
@@ -164,7 +169,7 @@ def _fraction_domain(field: str):
 def _efficiency_domain(value):
     """ConfigValue domain: current efficiency is a fraction in (0, 1]."""
     if (
-        isinstance(value, (int, float))
+        isinstance(value, numbers.Real)
         and not isinstance(value, bool)
         and 0 < value <= 1
     ):
@@ -260,6 +265,10 @@ _LINEAR_ONLY_OPTIONS = ("linear_response_time", "initial_current")
 # the configured values, not on the Vars: a start measured on a real cell may lie
 # outside the scheduling window and the controller must still re-solve from it.
 _PLAUSIBLE_BATH_RANGE_K = (900.0 + K, 1100.0 + K)
+
+# The regressable ledge intercept may not take the side resistance below this share
+# of its value without the intercept.
+_MIN_SIDE_SHARE = 0.01
 
 
 def _declare_resistances(config) -> None:
@@ -542,6 +551,12 @@ class AluminumSmelterData(OpsBlockData):
         "the ledge thickness L.",
     )
 
+    # Pyomo skips an option's domain for None, so the build rejects None itself for
+    # every option of this unit whose default is not None (initial_current is the
+    # one that means "rated" when None).
+    _OWN_OPTIONS = frozenset(set(CONFIG) - set(OpsBlockData.CONFIG()))
+    _NONE_ALLOWED = frozenset({"initial_current"})
+
     # ------------------------------------------------------------------ build
     def build(self) -> None:
         """Build the parameters, the power and flow relations and the bath balance."""
@@ -563,6 +578,13 @@ class AluminumSmelterData(OpsBlockData):
     def _check_config(self) -> None:
         """Reject option combinations the individual domains cannot see."""
         cfg = self.config
+        for name in sorted(self._OWN_OPTIONS - self._NONE_ALLOWED):
+            if cfg[name] is None:
+                raise FlexConfigError(
+                    f"{name} must not be None; leave it out to use its default.",
+                    field=name,
+                    value=None,
+                )
         self._check_options_for_fidelity()
         if cfg.min_current_fraction >= cfg.max_current_fraction:
             user_set = {v.name() for v in cfg.user_values()}
@@ -645,6 +667,15 @@ class AluminumSmelterData(OpsBlockData):
                 "fix_initial_state=False; the solve chooses the start.",
                 field="initial_bath_temperature",
                 value=cfg.initial_bath_temperature,
+            )
+        if cfg.cyclic and cfg.fix_initial_state and start > high:
+            raise FlexConfigError(
+                f"cyclic=True needs the final bath temperature to reach the fixed "
+                f"start ({start:g} K), but max_bath_temperature is {high:g} K, so no "
+                "schedule can satisfy it. Lower the start, raise the bound or drop "
+                "cyclic.",
+                field="cyclic",
+                value=cfg.cyclic,
             )
         if cfg.fidelity is SmelterFidelity.ETP:
             for field in ("gas_temperature", "ambient_temperature"):
@@ -789,20 +820,27 @@ class AluminumSmelterData(OpsBlockData):
             bounds=(0.0, None),
             regressable=etp,
         )
-        # The bounds are the physical range of a molten cryolite bath, not the
-        # scheduling window: a start measured on a real cell can lie outside the
-        # window and the controller must still be able to re-solve from it.
+        # Declared with the plausibility range of a molten bath, then narrowed to the
+        # scheduling window by _bound_initial_state once the value is fixed: a
+        # solver ignores the bounds of a fixed Var, so a start measured outside the
+        # window can still be re-solved from, and unfixing it puts the window back.
         self.declare_process_parameter(
             "initial_bath_temperature",
             cfg.initial_bath_temperature,
             pyunits.K,
             "Bath temperature before step 0. Fixed and registered as "
             "rolling-horizon initial state by default; free when "
-            "fix_initial_state=False.",
+            "fix_initial_state=False. Its bounds are the model's bath-temperature "
+            "bounds, which hold once it is unfixed; a fixed start may lie outside.",
             bounds=_PLAUSIBLE_BATH_RANGE_K,
             regressable=False,
         )
         self._register_initial_state(tb, self.initial_bath_temperature)
+        self._bound_initial_state(
+            self.initial_bath_temperature,
+            _quantity(cfg.min_bath_temperature, pyunits.K),
+            _quantity(cfg.max_bath_temperature, pyunits.K),
+        )
 
     def _register_initial_state(self, tb, var) -> None:
         """Register ``var`` as rolling-horizon initial state, or leave it free."""
@@ -812,42 +850,12 @@ class AluminumSmelterData(OpsBlockData):
             var.unfix()
 
     def _build_state_conditions(self, tb) -> None:
-        """Add the window rows of a free start, and the cyclic condition.
+        """Add the cyclic condition.
 
-        A free start (``fix_initial_state=False``) must lie in the same bounds as
-        the state itself, or the solve would start the cell wherever it likes. The
-        rows are only built then, so a start measured outside the window can still
-        be fixed and re-solved from.
+        The window of the start is on the initial-state Vars as bounds (set after
+        the Var is fixed, see ``_bound_initial_state``), not as rows.
         """
-        cfg = self.config
-        if not cfg.fix_initial_state:
-            low = _quantity(cfg.min_bath_temperature, pyunits.K)
-            high = _quantity(cfg.max_bath_temperature, pyunits.K)
-
-            @self.Constraint(doc="initial_bath_temperature >= min_bath_temperature.")
-            def initial_bath_temperature_lower_limit(b):
-                return b.initial_bath_temperature >= low * pyunits.K
-
-            @self.Constraint(doc="initial_bath_temperature <= max_bath_temperature.")
-            def initial_bath_temperature_upper_limit(b):
-                return b.initial_bath_temperature <= high * pyunits.K
-
-            if cfg.fidelity is SmelterFidelity.LINEAR:
-                rated = _quantity(cfg.rated_current, pyunits.kA)
-
-                @self.Constraint(doc="initial_current >= its lower bound.")
-                def initial_current_lower_limit(b):
-                    return b.initial_current >= cfg.min_current_fraction * rated * (
-                        pyunits.kA
-                    )
-
-                @self.Constraint(doc="initial_current <= its upper bound.")
-                def initial_current_upper_limit(b):
-                    return b.initial_current <= cfg.max_current_fraction * rated * (
-                        pyunits.kA
-                    )
-
-        if cfg.cyclic:
+        if self.config.cyclic:
             last = tb.n_points - 1
 
             @self.Constraint(
@@ -856,13 +864,30 @@ class AluminumSmelterData(OpsBlockData):
             def cyclic_bath_temperature(b):
                 return b.bath_temperature[last] >= b.initial_bath_temperature
 
+    def _bound_initial_state(self, var, low: float, high: float) -> None:
+        """Bound an initial-state Var to its window, which holds once it is free.
+
+        A solver treats a fixed Var as a constant and ignores its bounds, so a start
+        measured outside the window can still be fixed and re-solved from. Unfixing
+        the Var later (a free start, a scenario solving for it) puts the window back
+        in force. The bounds are set after the value, so building with a start
+        outside the window raises no warning; setting a measured value outside them
+        later makes Pyomo log one.
+        """
+        var.setlb(low)
+        var.setub(high)
+
     def _build_etp_parameters(self) -> None:
         """Declare the heat-loss network of the ETP model.
 
         Only the gas path conductance and the combined side and bottom conductance
         enter the balance, and each ledge, lining and side resistance only through
-        that sum. So the bath-to-gas resistance and the bath-to-ledge resistance are
-        regressable, one per identifiable group, and the other resistances are not.
+        that sum. So there is one regressable parameter per group: the bath-to-gas
+        resistance (the top path) and the ledge intercept (the side path), and the
+        other resistances are not regressable. The intercept carries the side group
+        because it can move the combined side and bottom conductance over a wide
+        range: the bath-to-ledge resistance is only about 1 % of the side
+        resistance, so fitting it could change that conductance by under 1 %.
         """
         cfg = self.config
         for name, units, doc in (
@@ -895,9 +920,9 @@ class AluminumSmelterData(OpsBlockData):
             ),
             (
                 "bath_ledge_resistance",
-                "Thermal resistance, bath to the ledge surface. Regressable: it "
-                "stands for the combined side and bottom paths.",
-                True,
+                "Thermal resistance, bath to the ledge surface. About 1 % of the "
+                "side resistance, so not regressable.",
+                False,
             ),
             (
                 "metal_lining_resistance",
@@ -918,14 +943,24 @@ class AluminumSmelterData(OpsBlockData):
                 bounds=(0.0, None),
                 regressable=regressable,
             )
-        # b may be negative; only k * L + b has to be positive (see _check_config).
+        # b may be negative; only the side resistance R_ledge + k * L + b has to be
+        # positive. The lower bound keeps it at 1 % of its value without b at least,
+        # so a fit cannot make the side path a short circuit or a negative
+        # conductance.
+        ledge_to_ambient = _quantity(
+            cfg.ledge_resistance_slope, pyunits.K / pyunits.W / pyunits.m
+        ) * _quantity(cfg.initial_ledge_thickness, pyunits.m) + _quantity(
+            cfg.bath_ledge_resistance, pyunits.K / pyunits.W
+        )
+        intercept = _quantity(cfg.ledge_resistance_intercept, pyunits.K / pyunits.W)
         self.declare_process_parameter(
             "ledge_resistance_intercept",
             cfg.ledge_resistance_intercept,
             pyunits.K / pyunits.W,
             "Intercept b of the ledge-to-ambient resistance k * L + b; may be "
-            "negative.",
-            regressable=False,
+            "negative. Regressable: it carries the side path, and so moves the "
+            "combined side and bottom conductance over a wide range.",
+            bounds=(min(intercept, -(1 - _MIN_SIDE_SHARE) * ledge_to_ambient), None),
         )
         self.declare_process_parameter(
             "ledge_resistance_slope",
@@ -1033,6 +1068,11 @@ class AluminumSmelterData(OpsBlockData):
                 corr.MOLAR_MASS_ALUMINA / (2 * corr.MOLAR_MASS_ALUMINUM)
             )
 
+        # Products are registered as outputs, as Electrolyzer does for its gas
+        # outlets, so FlexParameterize can pair the current with the aluminum made
+        # (current_efficiency and aluminum_output_relation are fitted against it).
+        self.register_io_variable(self.aluminum_output, role="output")
+        self.register_io_variable(self.alumina_feed, role="output")
         self.register_relation(self.aluminum_output_relation, self.aluminum_output)
         self.register_boundary_flow(
             self.alumina_feed, resource="alumina", kind=BoundaryKind.FEED
@@ -1124,6 +1164,12 @@ class AluminumSmelterData(OpsBlockData):
             regressable=False,
         )
         self._register_initial_state(tb, self.initial_current)
+        rated = _quantity(cfg.rated_current, pyunits.kA)
+        self._bound_initial_state(
+            self.initial_current,
+            cfg.min_current_fraction * rated,
+            cfg.max_current_fraction * rated,
+        )
         gain = pyunits.convert(
             self.linear_response_time / self._heat_capacity(), pyunits.K / pyunits.kW
         )
