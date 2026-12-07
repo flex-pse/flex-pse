@@ -2,32 +2,31 @@
 
 import dataclasses
 
-from pyomo.common.collections import ComponentMap
-
 from flexcore.exceptions import FlexConfigError
-from flexops.core.registration import RelaxDirection
-from flexops.reformulate._base import Action, PlanningContext, Preset
+from flexops.reformulate._base import Action, PlanningContext, Preset, Transformation
 from flexops.reformulate.analysis import Analysis, analyze
-from flexops.reformulate.transformations import TRANSFORMATIONS
+from flexops.reformulate.transformations import steps as make_steps
 
 
 @dataclasses.dataclass
 class Plan:
-    """The actions a preset would take on a model, editable before they run.
+    """The actions a list of steps would take on a model, editable before they run.
 
     Attributes:
-        preset: The preset the plan was built for.
+        preset: The preset the steps came from; ``None`` for a list of steps.
         analysis: The analysis the plan was built from.
         actions: The planned actions, in the order they are applied.
         notes: Candidates the planner left alone, and why.
         eligible: Extra constraints the caller opted in.
+        steps: The steps, in the order they are applied.
     """
 
-    preset: Preset
+    preset: Preset | None
     analysis: Analysis
     actions: list[Action]
     notes: list[str]
     eligible: tuple = ()
+    steps: list[Transformation] = dataclasses.field(default_factory=list)
 
     @property
     def enabled_actions(self) -> list[Action]:
@@ -69,7 +68,7 @@ class Plan:
 
     def __str__(self) -> str:
         """Describe the plan in plain English, one line per action."""
-        lines = [f"Preset {self.preset.value!r}:"]
+        lines = [f"Preset {self.preset.value!r}:" if self.preset else "Steps:"]
         if not self.actions:
             lines.append("  nothing to change.")
         for action in self.actions:
@@ -85,7 +84,7 @@ class Plan:
 
 def plan(
     model,
-    preset: Preset | str = Preset.SAFE,
+    steps: Preset | str | list[Transformation] = Preset.SAFE,
     *,
     eligible=(),
     relax=None,
@@ -93,110 +92,78 @@ def plan(
     n_levels: int = 8,
     pwl_points: int = 8,
 ) -> Plan:
-    """Plan the transformations ``preset`` would apply to ``model``.
+    """Plan the actions ``steps`` would take on ``model``, in order.
 
-    The model is not changed.
+    Each step proposes on the original model; a constraint an earlier step
+    claimed is left to it. The model is not changed.
 
     Args:
         model: A constructed Pyomo model.
-        preset: The :class:`~flexops.reformulate._base.Preset`, or its value.
-        eligible: Constraints, beyond the registered relations, the
-            transformations may change. Only pass constraints that are not
-            conservation laws.
-        relax: A mapping (or ``(constraint, direction)`` pairs) from an
-            eligible constraint (component or data) to the
-            :class:`~flexops.core.registration.RelaxDirection` (or
-            ``"ge"``/``"le"``) it may be relaxed in, overriding the direction
-            its unit declared.
-        discretize: For the ``approximate`` preset, ``(variable, levels)``
-            pairs (or a ``ComponentMap``) giving the levels a variable
-            (component or data) may take, overriding the automatic choice of
-            factor and grid. Pyomo variables cannot be dict keys, so pass a
-            list of pairs: ``[(m.unit.capacity, [250, 500, 1000])]``.
-        n_levels: Number of evenly spaced levels for a factor chosen
-            automatically.
-        pwl_points: Breakpoints per piecewise-linear curve.
+        steps: A :class:`~flexops.reformulate._base.Preset` (or its value), or
+            a list of steps such as ``[RelaxEqualities(), PiecewiseLinearize()]``.
+        eligible: Constraints, beyond the registered relations, the steps may
+            change. Only pass constraints that are not conservation laws.
+        relax: For a preset, passed to
+            :func:`~flexops.reformulate.transformations.steps`.
+        discretize: For a preset, passed to
+            :func:`~flexops.reformulate.transformations.steps`. Pyomo variables
+            cannot be dict keys, so pass a list of pairs:
+            ``[(m.unit.capacity, [250, 500, 1000])]``.
+        n_levels: For a preset, passed to
+            :func:`~flexops.reformulate.transformations.steps`.
+        pwl_points: For a preset, passed to
+            :func:`~flexops.reformulate.transformations.steps`.
 
     Returns:
         The :class:`Plan`.
 
     Raises:
-        FlexConfigError: If ``preset`` or a ``relax`` direction is not known.
+        FlexConfigError: If a preset or ``relax`` direction is not known, or a
+            preset option is given with a list of steps.
     """
-    try:
+    preset = None
+    if isinstance(steps, str):
+        preset = steps
+        steps = make_steps(
+            preset,
+            relax=relax,
+            discretize=discretize,
+            n_levels=n_levels,
+            pwl_points=pwl_points,
+        )
         preset = Preset(preset)
-    except ValueError as exc:
-        allowed = ", ".join(repr(p.value) for p in Preset)
+    elif relax or discretize or n_levels != 8 or pwl_points != 8:
         raise FlexConfigError(
-            f"preset must be one of {allowed}, got {preset!r}.", value=preset
-        ) from exc
+            "relax, discretize, n_levels and pwl_points only apply to a preset; "
+            "with a list of steps, set it on the step instead."
+        )
     eligible = tuple(eligible)
-    context = PlanningContext(
-        analysis=analyze(model, eligible),
-        directions=_directions(relax),
-        levels=_levels(discretize),
-        n_levels=n_levels,
-        pwl_points=pwl_points,
-    )
+    context = PlanningContext(analysis=analyze(model, eligible))
     actions = []
-    for transformation in TRANSFORMATIONS:
-        if preset in transformation.presets:
-            actions.extend(transformation.propose(context))
+    for step in steps:
+        for action in step.propose(context):
+            action.step = step
+            actions.append(action)
     return Plan(
         preset=preset,
         analysis=context.analysis,
         actions=actions,
         notes=context.summarized_notes(),
         eligible=eligible,
+        steps=list(steps),
     )
 
 
-def _directions(relax) -> ComponentMap:
-    """Expand a ``{constraint: direction}`` mapping to constraint data."""
-    directions = ComponentMap()
-    pairs = relax.items() if hasattr(relax, "items") else relax
-    for component, direction in pairs or ():
-        try:
-            direction = RelaxDirection(direction)
-        except ValueError as exc:
-            allowed = ", ".join(repr(d.value) for d in RelaxDirection)
-            raise FlexConfigError(
-                f"relax direction must be one of {allowed}, got {direction!r}.",
-                value=direction,
-            ) from exc
-        datas = component.values() if component.is_indexed() else (component,)
-        for data in datas:
-            directions[data] = direction
-    return directions
-
-
-def _levels(discretize) -> ComponentMap:
-    """Expand ``(variable, levels)`` pairs to variable data."""
-    levels = ComponentMap()
-    pairs = discretize.items() if hasattr(discretize, "items") else discretize
-    for component, values in pairs or ():
-        values = tuple(sorted(float(v) for v in values))
-        if not values:
-            raise FlexConfigError(
-                f"discretize needs at least one level for {component.name}.",
-                value=component.name,
-            )
-        datas = component.values() if component.is_indexed() else (component,)
-        for data in datas:
-            levels[data] = values
-    return levels
-
-
-def explain(model, preset: Preset | str = Preset.SAFE, *, eligible=()) -> str:
-    """Describe a model's nonlinear constraints and what ``preset`` would do.
+def explain(model, steps: Preset | str | list = Preset.SAFE, *, eligible=()) -> str:
+    """Describe a model's nonlinear constraints and what ``steps`` would do.
 
     Args:
         model: A constructed Pyomo model.
-        preset: The preset to plan for.
+        steps: A preset or a list of steps, as for :func:`plan`.
         eligible: Extra eligible constraints, as for :func:`plan`.
 
     Returns:
         The analysis summary followed by the plan, in plain English.
     """
-    built = plan(model, preset, eligible=eligible)
+    built = plan(model, steps, eligible=eligible)
     return f"{built.analysis}\n{built}"

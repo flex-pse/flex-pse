@@ -4,7 +4,7 @@ import dataclasses
 import enum
 from typing import Any, ClassVar
 
-from pyomo.common.collections import ComponentMap, ComponentSet
+from pyomo.common.collections import ComponentSet
 
 
 class Preset(enum.StrEnum):
@@ -54,6 +54,7 @@ class Action:
         details: Per-constraint data the transformation needs at apply time,
             index-aligned with ``constraints``.
         enabled: Whether ``Plan.skip`` has turned it off.
+        step: The step that proposed it, and that applies it.
     """
 
     transformation: str
@@ -63,6 +64,7 @@ class Action:
     reason: str
     details: list[Any] = dataclasses.field(default_factory=list)
     enabled: bool = True
+    step: Any = dataclasses.field(default=None, repr=False, compare=False)
 
 
 @dataclasses.dataclass
@@ -75,21 +77,10 @@ class PlanningContext:
             later one leaves them alone.
         notes: ``(constraint, reason)`` for each candidate left as it is; see
             :meth:`note`.
-        directions: Relaxation directions the caller set, by constraint data;
-            they override a relation's declared direction.
-        levels: Grid levels the caller set for a factor to discretize, by
-            ``VarData``.
-        n_levels: Number of evenly spaced levels for a factor chosen
-            automatically.
-        pwl_points: Breakpoints per piecewise-linear approximation.
     """
 
     analysis: Any
     claimed: ComponentSet = dataclasses.field(default_factory=ComponentSet)
-    directions: ComponentMap = dataclasses.field(default_factory=ComponentMap)
-    levels: ComponentMap = dataclasses.field(default_factory=ComponentMap)
-    n_levels: int = 8
-    pwl_points: int = 8
     notes: list[tuple[Any, str]] = dataclasses.field(default_factory=list)
 
     def note(self, constraint, reason: str) -> None:
@@ -114,16 +105,39 @@ class PlanningContext:
 
 
 class Transformation:
-    """Base class of a reformulator transformation.
+    """Base class of a reformulation step.
 
     A subclass proposes actions on the original model, applies them to the
     clone the solve runs on, and may recover values on the clone (for example
     a variable it eliminated) before the solution is copied back.
+
+    Args:
+        targets: Constraint components (or data) the step may act on; ``None``
+            means every eligible constraint.
     """
 
     name: ClassVar[str]
     exactness: ClassVar[Exactness]
     presets: ClassVar[frozenset[Preset]]
+
+    def __init__(self, targets=None):
+        """Store the constraint data the step is limited to."""
+        self.targets = None
+        if targets is not None:
+            self.targets = ComponentSet()
+            for component in targets:
+                datas = component.values() if component.is_indexed() else (component,)
+                self.targets.update(datas)
+
+    def candidates(self, context: PlanningContext) -> list[Any]:
+        """Return the eligible, unclaimed analysis entries inside ``targets``."""
+        return [
+            info
+            for info in context.analysis.nonlinear
+            if info.eligible
+            and info.constraint not in context.claimed
+            and (self.targets is None or info.constraint in self.targets)
+        ]
 
     def propose(self, context: PlanningContext) -> list[Action]:
         """Return the actions this transformation would take on the model."""

@@ -65,6 +65,30 @@ action with `plan.skip("unit.level_definition")` or a whole transformation
 with `plan.skip("eliminate_definitional_products")`, then pass it on:
 `fr.solve(m, plan=plan)`.
 
+## Building your own list of steps
+
+A preset is shorthand for a list of steps. `fr.steps("approximate")` returns
+that list. Pass any list of steps where a preset goes:
+
+```python
+steps = [
+    fr.EliminateDefinitionalProducts(),
+    fr.RelaxEqualities(relax=[(m.unit.power_relation, "ge")]),
+    fr.DiscretizeFactor(levels=[(m.unit.capacity, [250, 500, 1000])]),
+    fr.PiecewiseLinearize(points=12, targets=[m.boiler.efficiency_curve]),
+]
+plan = fr.plan(m, steps)
+result = fr.solve(m, plan=plan)
+```
+
+Each step takes its own settings, plus `targets=` to limit it to some
+constraint components. Steps run in list order. Every step plans against the
+original model, and a constraint an earlier step takes is left to that step,
+so order sets priority. The same kind of step can appear more than once, for
+example two `PiecewiseLinearize` steps with different `points` and different
+`targets`. With a list of steps, `relax=`, `discretize=`, `n_levels=` and
+`pwl_points=` are rejected by `fr.plan`: set them on the step instead.
+
 ## Eliminating a defined variable
 
 `eliminate_definitional_products` handles an equality with one product of

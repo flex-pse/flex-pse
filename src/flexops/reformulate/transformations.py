@@ -17,6 +17,7 @@ from pyomo.core.expr import identify_variables
 from pyomo.core.expr.calculus.derivatives import Modes, differentiate
 from pyomo.repn import generate_standard_repn
 
+from flexcore.exceptions import FlexConfigError
 from flexops.core.registration import RelaxDirection
 from flexops.reformulate._base import (
     Action,
@@ -69,10 +70,8 @@ class EliminateDefinitionalProducts(Transformation):
         analysis = context.analysis
         grouped: dict[str, list] = defaultdict(list)
         reasons: dict[str, str] = {}
-        for info in analysis.nonlinear:
+        for info in self.candidates(context):
             con = info.constraint
-            if not info.eligible or con in context.claimed:
-                continue
             if info.kinds != {TermKind.CONTINUOUS_CONTINUOUS}:
                 continue
             repn = info.repn
@@ -277,15 +276,44 @@ class RelaxEqualities(Transformation):
     exactness = Exactness.RELAXATION
     presets = frozenset({Preset.SAFE})
 
+    def __init__(self, relax=None, targets=None):
+        """Set the relaxation directions that override the declared ones.
+
+        Args:
+            relax: A mapping (or ``(constraint, direction)`` pairs) from a
+                constraint (component or data) to the
+                :class:`~flexops.core.registration.RelaxDirection` (or
+                ``"ge"``/``"le"``) it may be relaxed in.
+            targets: Constraints the step may act on; ``None`` means all.
+
+        Raises:
+            FlexConfigError: If a direction is not known.
+        """
+        super().__init__(targets)
+        self.directions = ComponentMap()
+        pairs = relax.items() if hasattr(relax, "items") else relax
+        for component, direction in pairs or ():
+            try:
+                direction = RelaxDirection(direction)
+            except ValueError as exc:
+                allowed = ", ".join(repr(d.value) for d in RelaxDirection)
+                raise FlexConfigError(
+                    f"relax direction must be one of {allowed}, got {direction!r}.",
+                    value=direction,
+                ) from exc
+            datas = component.values() if component.is_indexed() else (component,)
+            for data in datas:
+                self.directions[data] = direction
+
     def propose(self, context: PlanningContext) -> list[Action]:
         """Propose relaxing each relation with a declared, provable direction."""
         grouped: dict[str, list] = defaultdict(list)
         directions: dict[str, RelaxDirection] = {}
-        for info in context.analysis.nonlinear:
+        for info in self.candidates(context):
             con = info.constraint
-            if not info.eligible or con in context.claimed or not info.is_equality:
+            if not info.is_equality:
                 continue
-            direction = context.directions.get(con)
+            direction = self.directions.get(con)
             if direction is None and info.relation is not None:
                 direction = info.relation.relax
             if direction is None:
@@ -406,10 +434,9 @@ class DiscretizeFactor(Transformation):
     ``sum(y_k**2 * z_k)``. The clone is then exact on the grid, and the
     original model is polished afterwards with ``y`` free.
 
-    The factor is the one passed as ``discretize=`` to
-    :func:`~flexops.reformulate.plan.plan`, or else the factor that appears in the
-    most eligible products (a size shared by every time step, typically), on
-    ``n_levels`` evenly spaced levels between its bounds. The other factor
+    The factor is the one given ``levels``, or else the factor that appears in
+    the most eligible products (a size shared by every time step, typically),
+    on ``n_levels`` evenly spaced levels between its bounds. The other factor
     needs finite bounds.
     """
 
@@ -419,14 +446,40 @@ class DiscretizeFactor(Transformation):
 
     _ALLOWED = frozenset({TermKind.CONTINUOUS_CONTINUOUS, TermKind.SQUARE})
 
+    def __init__(self, levels=None, n_levels: int = 8, targets=None):
+        """Set the grid levels for chosen factors and the automatic grid size.
+
+        Args:
+            levels: ``(variable, levels)`` pairs (or a ``ComponentMap``) giving
+                the levels a variable (component or data) may take.
+            n_levels: Number of evenly spaced levels for a factor chosen
+                automatically.
+            targets: Constraints the step may act on; ``None`` means all.
+
+        Raises:
+            FlexConfigError: If a variable is given no levels.
+        """
+        super().__init__(targets)
+        self.n_levels = n_levels
+        self.levels = ComponentMap()
+        pairs = levels.items() if hasattr(levels, "items") else levels
+        for component, values in pairs or ():
+            values = tuple(sorted(float(v) for v in values))
+            if not values:
+                raise FlexConfigError(
+                    f"discretize needs at least one level for {component.name}.",
+                    value=component.name,
+                )
+            datas = component.values() if component.is_indexed() else (component,)
+            for data in datas:
+                self.levels[data] = values
+
     def propose(self, context: PlanningContext) -> list[Action]:
         """Propose a grid for one factor of each eligible continuous product."""
         candidates = [
             info
-            for info in context.analysis.nonlinear
-            if info.eligible
-            and info.constraint not in context.claimed
-            and TermKind.CONTINUOUS_CONTINUOUS in info.kinds
+            for info in self.candidates(context)
+            if TermKind.CONTINUOUS_CONTINUOUS in info.kinds
             and info.kinds <= self._ALLOWED
         ]
         counts = ComponentMap()
@@ -438,7 +491,7 @@ class DiscretizeFactor(Transformation):
         grouped: dict[str, list] = defaultdict(list)
         for info in candidates:
             con = info.constraint
-            factors = self._factors(context, info.repn, counts)
+            factors = self._factors(info.repn, counts)
             if factors is None:
                 context.note(
                     con,
@@ -470,23 +523,22 @@ class DiscretizeFactor(Transformation):
             )
         return actions
 
-    @staticmethod
-    def _factors(context, repn, counts):
+    def _factors(self, repn, counts):
         """Choose a factor for every product, or ``None`` if one cannot be chosen."""
         chosen = ComponentMap()
 
         def levels_for(var):
-            if var in context.levels:
-                return context.levels[var]
+            if var in self.levels:
+                return self.levels[var]
             if not _finite_bounds(var):
                 return None
-            return tuple(np.linspace(var.lb, var.ub, context.n_levels))
+            return tuple(np.linspace(var.lb, var.ub, self.n_levels))
 
         for a, b in repn.quadratic_vars:
             if a is b:
                 continue
-            if a in context.levels or b in context.levels:
-                order = (a, b) if a in context.levels else (b, a)
+            if a in self.levels or b in self.levels:
+                order = (a, b) if a in self.levels else (b, a)
             else:
                 order = (a, b) if counts.get(a, 0) >= counts.get(b, 0) else (b, a)
             for factor, partner in (order, order[::-1]):
@@ -592,25 +644,32 @@ class DiscretizeFactor(Transformation):
 class PiecewiseLinearize(Transformation):
     """Replace a one-variable nonlinear relation with a piecewise-linear curve.
 
-    Wraps Pyomo's ``contrib.piecewise.nonlinear_to_pwl`` (on ``pwl_points``
+    Wraps Pyomo's ``contrib.piecewise.nonlinear_to_pwl`` (on ``points``
     evenly spaced breakpoints over the variable's bounds) followed by
     ``contrib.piecewise.incremental``, which turns each curve into binaries
     and linear constraints. The variable needs finite bounds. Between
     breakpoints the curve is an interpolation, so the original model is
     polished afterwards.
+
+    Args:
+        points: Breakpoints per curve.
+        targets: Constraints the step may act on; ``None`` means all.
     """
 
     name = "piecewise_linearize"
     exactness = Exactness.APPROXIMATION
     presets = frozenset({Preset.APPROXIMATE})
 
+    def __init__(self, points: int = 8, targets=None):
+        """Set the number of breakpoints per curve."""
+        super().__init__(targets)
+        self.points = points
+
     def propose(self, context: PlanningContext) -> list[Action]:
         """Propose a curve for each eligible one-variable nonlinear constraint."""
         grouped: dict[str, list] = defaultdict(list)
-        for info in context.analysis.nonlinear:
+        for info in self.candidates(context):
             con = info.constraint
-            if not info.eligible or con in context.claimed:
-                continue
             nonlinear = ComponentSet(v for p in info.repn.quadratic_vars for v in p)
             nonlinear.update(info.repn.nonlinear_vars or ())
             if len(nonlinear) != 1:
@@ -640,10 +699,10 @@ class PiecewiseLinearize(Transformation):
                     constraints=[ComponentUID(con) for con, _ in items],
                     exactness=self.exactness,
                     reason=(
-                        f"replaced by a {context.pwl_points}-point "
+                        f"replaced by a {self.points}-point "
                         f"piecewise-linear curve in {var_name}"
                     ),
-                    details=[context.pwl_points] * len(items),
+                    details=[self.points] * len(items),
                 )
             )
         return actions
@@ -667,10 +726,40 @@ class PiecewiseLinearize(Transformation):
         return None
 
 
-TRANSFORMATIONS: tuple[Transformation, ...] = (
-    EliminateDefinitionalProducts(),
-    RelaxEqualities(),
-    DiscretizeFactor(),
-    PiecewiseLinearize(),
-)
-"""Every transformation, in the order the planner considers and applies them."""
+def steps(
+    preset: Preset | str,
+    *,
+    relax=None,
+    discretize=None,
+    n_levels: int = 8,
+    pwl_points: int = 8,
+) -> list[Transformation]:
+    """Build the default steps of ``preset``, in the order they are applied.
+
+    Args:
+        preset: The :class:`~flexops.reformulate._base.Preset`, or its value.
+        relax: Passed to :class:`RelaxEqualities`.
+        discretize: Passed to :class:`DiscretizeFactor` as ``levels``.
+        n_levels: Passed to :class:`DiscretizeFactor`.
+        pwl_points: Passed to :class:`PiecewiseLinearize` as ``points``.
+
+    Returns:
+        A new list of steps; edit it freely before passing it to ``plan``.
+
+    Raises:
+        FlexConfigError: If ``preset`` or a ``relax`` direction is not known.
+    """
+    try:
+        preset = Preset(preset)
+    except ValueError as exc:
+        allowed = ", ".join(repr(p.value) for p in Preset)
+        raise FlexConfigError(
+            f"preset must be one of {allowed}, got {preset!r}.", value=preset
+        ) from exc
+    every = [
+        EliminateDefinitionalProducts(),
+        RelaxEqualities(relax=relax),
+        DiscretizeFactor(levels=discretize, n_levels=n_levels),
+        PiecewiseLinearize(points=pwl_points),
+    ]
+    return [step for step in every if preset in step.presets]

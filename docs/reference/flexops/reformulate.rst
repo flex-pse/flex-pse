@@ -63,8 +63,8 @@ Solving
 .. autoclass:: Verification
    :members:
 
-Transformations
----------------
+Steps
+-----
 
 .. currentmodule:: flexops.reformulate.transformations
 
@@ -77,3 +77,9 @@ Transformations
 .. autoclass:: DiscretizeFactor
 
 .. autoclass:: PiecewiseLinearize
+
+.. autofunction:: steps
+
+.. currentmodule:: flexops.reformulate._base
+
+.. autoclass:: Transformation

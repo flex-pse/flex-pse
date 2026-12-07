@@ -16,7 +16,6 @@ from flexcore.solvers import SolveReport, get_solver
 from flexops.reformulate._base import Exactness, Preset
 from flexops.reformulate.plan import Plan
 from flexops.reformulate.plan import plan as build_plan
-from flexops.reformulate.transformations import TRANSFORMATIONS
 
 _log = get_logger(__name__)
 
@@ -62,15 +61,10 @@ class Reformulation:
         block = pyo.Block()
         self.model.add_component(BLOCK_NAME, block)
         self._states: list[tuple[Any, Any]] = []
-        for transformation in TRANSFORMATIONS:
-            actions = [
-                action
-                for action in plan.enabled_actions
-                if action.transformation == transformation.name
-            ]
+        for step in plan.steps:
+            actions = [a for a in plan.enabled_actions if a.step is step]
             if actions:
-                state = transformation.apply(self.model, actions, block)
-                self._states.append((transformation, state))
+                self._states.append((step, step.apply(self.model, actions, block)))
 
     def repair(self, tol: float) -> list[str]:
         """Repair every relaxation the current solution shows was not tight.
@@ -96,19 +90,19 @@ class Reformulation:
                 original.set_value(clone.value, skip_validation=True)
 
 
-def reformulate(model, preset: Preset | str = Preset.SAFE, *, plan=None):
+def reformulate(model, steps: Preset | str | list = Preset.SAFE, *, plan=None):
     """Clone ``model`` and apply a plan to the clone.
 
     Args:
         model: The model to reformulate; it is not changed.
-        preset: The preset to plan with, when ``plan`` is not given.
+        steps: A preset or a list of steps, used when ``plan`` is not given.
         plan: A plan from :func:`~flexops.reformulate.plan.plan`, possibly edited.
 
     Returns:
         The :class:`Reformulation`.
     """
     if plan is None:
-        plan = build_plan(model, preset)
+        plan = build_plan(model, steps)
     return Reformulation(model, plan)
 
 
@@ -197,7 +191,7 @@ class ReformulationResult:
 
 def solve(
     model,
-    preset: Preset | str = Preset.SAFE,
+    steps: Preset | str | list = Preset.SAFE,
     *,
     plan: Plan | None = None,
     prefer: str | None = None,
@@ -230,7 +224,7 @@ def solve(
     Args:
         model: The model to solve. Its variables receive the solution; its
             constraints and objective are not changed.
-        preset: The preset to plan with, when ``plan`` is not given.
+        steps: A preset or a list of steps, used when ``plan`` is not given.
         plan: A plan from :func:`~flexops.reformulate.plan.plan`, possibly edited.
         prefer: A solver name to try first.
         tol: Tolerance for :func:`verify` and for deciding a relaxation was tight.
@@ -242,7 +236,7 @@ def solve(
     Returns:
         The :class:`ReformulationResult`.
     """
-    reformulation = reformulate(model, preset, plan=plan)
+    reformulation = reformulate(model, steps, plan=plan)
     _log.info("%s", reformulation.plan)
     facade = get_solver(model=reformulation.model, prefer=prefer)
     results = facade.solve(reformulation.model, **solve_kwargs)
