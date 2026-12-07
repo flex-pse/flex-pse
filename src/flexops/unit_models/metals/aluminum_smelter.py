@@ -39,7 +39,7 @@ import math
 
 import pyomo.environ as pyo
 from idaes.core import declare_process_block_class
-from pyomo.common.config import ConfigValue
+from pyomo.common.config import Bool, ConfigValue
 from pyomo.environ import units as pyunits
 
 from flexcore import nomenclature as nm
@@ -106,6 +106,27 @@ def _fidelity_domain(value):
             field="fidelity",
             value=value,
         ) from exc
+
+
+def _bool_domain(field: str):
+    """Return a domain for a boolean option that rejects anything else by name.
+
+    Pyomo's ``Bool`` reads the strings "true" and "false" as booleans, where
+    ``bool("false")`` would be True; a value it cannot read raises
+    :class:`FlexConfigError` naming the field.
+    """
+
+    def domain(value):
+        try:
+            return Bool(value)
+        except ValueError:
+            raise FlexConfigError(
+                f"{field} must be True or False, got {value!r}.",
+                field=field,
+                value=value,
+            ) from None
+
+    return domain
 
 
 def _n_cells_domain(value):
@@ -346,7 +367,7 @@ class AluminumSmelterData(OpsBlockData):
         "fix_initial_state",
         ConfigValue(
             default=True,
-            domain=bool,
+            domain=_bool_domain("fix_initial_state"),
             description="Fix the initial_bath_temperature Var (and, for 'linear', "
             "initial_current) and register it as rolling-horizon initial state; "
             "False leaves it free, so the solve chooses the start inside the "
@@ -357,7 +378,7 @@ class AluminumSmelterData(OpsBlockData):
         "cyclic",
         ConfigValue(
             default=False,
-            domain=bool,
+            domain=_bool_domain("cyclic"),
             description="Require the final bath temperature to be at least the "
             "starting bath temperature, initial_bath_temperature.",
         ),
@@ -611,10 +632,14 @@ class AluminumSmelterData(OpsBlockData):
                 field="min_bath_temperature",
                 value=cfg.min_bath_temperature,
             )
-        if not low <= start <= high:
+        # A start that is fixed may be measured outside the scheduling window; the
+        # controller must still be able to re-solve from it. A free start is chosen
+        # by the solve and has to lie inside the window.
+        if not cfg.fix_initial_state and not low <= start <= high:
             raise FlexConfigError(
                 f"initial_bath_temperature ({start:g} K) must lie inside the "
-                f"bath-temperature window [{low:g}, {high:g}] K.",
+                f"bath-temperature window [{low:g}, {high:g}] K when "
+                "fix_initial_state=False; the solve chooses the start.",
                 field="initial_bath_temperature",
                 value=cfg.initial_bath_temperature,
             )
@@ -654,10 +679,13 @@ class AluminumSmelterData(OpsBlockData):
         """Reject a current range in which the Taylor power law is not positive.
 
         The expansion ``E I + 2 r I_N I - r I_N^2`` has a negative intercept, so it
-        goes negative at small current and would let the solver "generate" power.
-        It is positive from ``r I_N^2 / (E + 2 r I_N)`` upward (about 156 kA for
-        the reference cell). Being positive does not make it accurate: the error
-        grows with the distance from the rated current (see the model page).
+        goes negative at small current. It is positive from
+        ``r I_N^2 / (E + 2 r I_N)`` upward (about 156 kA for the reference cell).
+        This check uses the configured values; the lower bound on
+        ``power_electrical`` is what keeps a later parameter update or swapped
+        relation from drawing negative power. Being positive does not make the law
+        accurate: the error grows with the distance from the rated current (see the
+        model page). LINEAR's ``initial_current`` must also give a positive power.
         """
         cfg = self.config
         rated = _quantity(cfg.rated_current, pyunits.kA)
@@ -676,6 +704,18 @@ class AluminumSmelterData(OpsBlockData):
                 field="min_current_fraction",
                 value=cfg.min_current_fraction,
             )
+        if cfg.fidelity is SmelterFidelity.LINEAR and cfg.initial_current is not None:
+            initial = _quantity(cfg.initial_current, pyunits.kA)
+            initial_kw = emf * initial + 2 * slope * rated * initial - slope * rated**2
+            if initial_kw <= 0:
+                raise FlexConfigError(
+                    f"initial_current ({initial:g} kA) gives a Taylor power of "
+                    f"{initial_kw:g} kW per cell, which is not positive; the power "
+                    "before step 0 must be a draw. It may lie outside the current "
+                    "range, but not below the positivity threshold.",
+                    field="initial_current",
+                    value=cfg.initial_current,
+                )
 
     # ------------------------------------------------------------ parameters
     def _build_electrical_parameters(self) -> None:
@@ -920,6 +960,11 @@ class AluminumSmelterData(OpsBlockData):
         )
         self.register_io_variable(self.current, role="input")
         power = self.declare_power(nm.PowerKind.ELECTRICAL)
+        # A smelter draws power, never generates it. The bound is on the Var, not in
+        # the relation, so that a parameter update (a lower emf) or a swapped power
+        # relation that would need a negative draw makes the model infeasible
+        # instead of silently selling power back.
+        power.setlb(0.0)
         self.register_io_variable(power, role="output")
 
         @self.Constraint(
@@ -932,7 +977,10 @@ class AluminumSmelterData(OpsBlockData):
                 b._taylor_power(b.current[t]), pyunits.kW
             )
 
-        self.register_relation(self.power_electrical_relation, power)
+        # LINEAR takes the power before step 0 from this same law at initial_current,
+        # which no swapped closure can supply, so only ETP may swap it.
+        if cfg.fidelity is SmelterFidelity.ETP:
+            self.register_relation(self.power_electrical_relation, power)
 
         faraday = corr.FARADAY * pyunits.C / pyunits.mol
         electrons = corr.ELECTRONS_PER_ALUMINUM
@@ -992,15 +1040,19 @@ class AluminumSmelterData(OpsBlockData):
 
     # ------------------------------------------------------------- bath states
     def _declare_bath_temperature(self, tb) -> None:
-        """The bath temperature at the end of each step, inside its bounds."""
+        """The bath temperature at the end of each step, inside its bounds.
+
+        A fixed start measured outside the bounds is allowed, so the Vars start from
+        the nearest bound, not from the start.
+        """
         cfg = self.config
+        low = _quantity(cfg.min_bath_temperature, pyunits.K)
+        high = _quantity(cfg.max_bath_temperature, pyunits.K)
+        start = _quantity(cfg.initial_bath_temperature, pyunits.K)
         self.bath_temperature = pyo.Var(
             tb.time_index,
-            initialize=_quantity(cfg.initial_bath_temperature, pyunits.K),
-            bounds=(
-                _quantity(cfg.min_bath_temperature, pyunits.K),
-                _quantity(cfg.max_bath_temperature, pyunits.K),
-            ),
+            initialize=min(max(start, low), high),
+            bounds=(low, high),
             units=pyunits.K,
             doc="Bath temperature at the end of the step.",
         )
@@ -1035,10 +1087,11 @@ class AluminumSmelterData(OpsBlockData):
 
         The power before step 0 is the Taylor power law at ``initial_current``,
         written with the live ``cell_emf`` and ``cell_voltage_slope``, so that a
-        regression or ``update_parameters`` that changes them moves it too. If the
-        power relation is swapped, steps after the first use the swapped relation
-        and step 0 still uses the Taylor law: set ``initial_current`` so that the
-        two agree at the cell's real starting point.
+        regression or ``update_parameters`` that changes them moves it too. The
+        power relation is not registered for LINEAR, so it cannot be swapped: the
+        map needs the power before the horizon from the same closure, and there
+        is no way to evaluate a fitted curve at that point. A fitted power curve
+        belongs with ETP, which has no pre-horizon power term.
         """
         cfg = self.config
         n_cells = cfg.n_cells

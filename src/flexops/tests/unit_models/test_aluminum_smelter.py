@@ -146,10 +146,12 @@ def test_power_alumina_and_aluminum_are_registered(fidelity):
         ("alumina_feed", "alumina", BoundaryKind.FEED),
         ("aluminum_output", "aluminum", BoundaryKind.PRODUCT),
     }
-    assert {r.name for r in registry.relations} == {
-        "power_electrical_relation",
-        "aluminum_output_relation",
-    }
+    # LINEAR takes its pre-horizon power from the power law itself, so only ETP
+    # may swap it.
+    swappable = {"aluminum_output_relation"}
+    if fidelity == "etp":
+        swappable.add("power_electrical_relation")
+    assert {r.name for r in registry.relations} == swappable
     # The alumina balance is stoichiometry, not a closure: it is never swappable.
     assert not hasattr(unit, "alumina_feed_relation")
     assert hasattr(unit, "alumina_feed_balance")
@@ -321,6 +323,30 @@ def test_reference_heat_loss_splits_55_30_15():
 
 
 @pytest.mark.unit
+def test_built_unit_splits_the_rated_heat_loss_55_30_15():
+    """At the rated steady state the unit's own paths carry 55, 30 and 15 % of the
+    loss, and together they carry all of it."""
+    _, unit = _smelter("etp", n=2)
+    bath = 966 + _C
+    value = pyo.value
+    top = (bath - value(unit.gas_temperature)) / value(unit.bath_gas_resistance)
+    side_resistance = (
+        value(unit.bath_ledge_resistance)
+        + value(unit.ledge_resistance_slope) * value(unit.initial_ledge_thickness)
+        + value(unit.ledge_resistance_intercept)
+    )
+    side = (bath - value(unit.ambient_temperature)) / side_resistance
+    bottom = (bath - value(unit.ambient_temperature)) / (
+        value(unit.metal_lining_resistance) + value(unit.lining_ambient_resistance)
+    )
+    total = top + side + bottom
+    assert total / 1e3 == pytest.approx(1975.0 - 6.6 * 156.03295849095716, rel=1e-9)
+    assert (top / total, side / total, bottom / total) == pytest.approx(
+        (0.55, 0.30, 0.15), abs=1e-9
+    )
+
+
+@pytest.mark.unit
 def test_liquidus_of_the_reference_bath():
     """The reference bath freezes near 953.67 degC (the paper's Table II value)."""
     assert corr.reference_liquidus_temperature() - _C == pytest.approx(953.67, abs=0.01)
@@ -449,11 +475,13 @@ def test_inverted_bath_window_raises():
 
 
 @pytest.mark.unit
-def test_initial_bath_temperature_outside_the_window_raises():
-    """A cell that starts outside its temperature bounds cannot be scheduled."""
+def test_free_start_outside_the_window_raises():
+    """A free start is chosen by the solve, so it has to lie inside the bounds."""
     m = dummy_time_block(3)
     with pytest.raises(FlexConfigError, match="initial_bath_temperature"):
-        m.unit = AluminumSmelter(initial_bath_temperature=(980 + _C) * pyunits.K)
+        m.unit = AluminumSmelter(
+            initial_bath_temperature=(980 + _C) * pyunits.K, fix_initial_state=False
+        )
 
 
 # -- solves ------------------------------------------------------------------
@@ -607,9 +635,9 @@ def _run_window(fidelity, profile_ka, step_minutes, initial=None):
 def test_two_windows_with_handed_over_states_equal_one_solve(fidelity):
     """Rolling horizon: window 2 started from window 1's final registered states.
 
-    The final bath temperature (and, for Linear, the final power, which the next
-    window's first difference needs) are carried into the initial-state Vars. The
-    result matches one solve over the combined 8 h horizon.
+    The final bath temperature (and, for Linear, the final current, from which the
+    next window's first power difference is taken) are carried into the
+    initial-state Vars. The result matches one solve over the combined 8 h horizon.
     """
     step = 15
     profile = [_HOURLY_PROFILE_KA[t * step // 60] for t in range(8 * 60 // step)]
@@ -1003,3 +1031,134 @@ def test_cells_scale_the_potline_and_leave_the_states_per_cell(fidelity):
     assert runs[7]["power"] == pytest.approx([7 * p for p in runs[1]["power"]])
     assert runs[7]["aluminum"] == pytest.approx([7 * a for a in runs[1]["aluminum"]])
     assert runs[7]["temperature"] == pytest.approx(runs[1]["temperature"], abs=1e-9)
+
+
+# -- the sign of the power draw, measured starts and swaps ------------------------
+
+
+@pytest.mark.component
+@pytest.mark.parametrize("fidelity", ["linear", "etp"])
+def test_a_parameter_update_cannot_turn_the_smelter_into_a_generator(fidelity):
+    """Lowering cell_emf after the build would need negative power at 160 kA, which
+    the lower bound on power_electrical makes infeasible instead of -162 kW.
+
+    With emf 1 V the Taylor law is 1 * 160 + 2 * 3.58e-3 * 500 * 160 - 895 =
+    -162.8 kW per cell.
+    """
+    m = _time_model(2, 60)
+    m.unit = AluminumSmelter(fidelity=fidelity, min_current_fraction=0.32)
+    assert m.unit.power_electrical[0].lb == 0.0
+    m.unit.cell_emf.fix(1.0)
+    for t in range(2):
+        m.unit.current[t].fix(160.0)
+    if fidelity == "linear":
+        m.unit.initial_current.fix(160.0)
+    results = get_solver(m).solve(m)
+    assert results.solver.termination_condition == pyo.TerminationCondition.infeasible
+
+
+@pytest.mark.component
+def test_a_swapped_power_relation_cannot_draw_negative_power():
+    """An ETP power curve that goes below zero at the chosen current is infeasible."""
+    m = _time_model(2, 60)
+    m.unit = AluminumSmelter()
+    m.unit.swap_relation(
+        "power_electrical_relation",
+        surrogate_from_spec(
+            MultilinearSurrogate.make_spec(
+                input_variables={"current": "kA"},
+                output_variables={"power_electrical": "kW"},
+                coefficients={"current": 5.74, "intercept": -3000.0},
+            )
+        ),
+    )
+    _fix_current(m.unit, 500.0)  # the fitted curve gives 5.74 * 500 - 3000 = -130 kW
+    results = get_solver(m).solve(m)
+    assert results.solver.termination_condition == pyo.TerminationCondition.infeasible
+
+
+@pytest.mark.component
+def test_an_etp_power_swap_still_works():
+    """A fitted power curve above zero replaces the Taylor law in ETP."""
+    m = _time_model(2, 60)
+    m.unit = AluminumSmelter()
+    m.unit.swap_relation(
+        "power_electrical_relation",
+        surrogate_from_spec(
+            MultilinearSurrogate.make_spec(
+                input_variables={"current": "kA"},
+                output_variables={"power_electrical": "kW"},
+                coefficients={"current": 5.74, "intercept": -890.0},
+            )
+        ),
+    )
+    _fix_current(m.unit, 500.0)
+    assert_optimal_termination(get_solver(m).solve(m))
+    assert pyo.value(m.unit.power_electrical[0]) == pytest.approx(5.74 * 500 - 890)
+
+
+@pytest.mark.unit
+def test_a_linear_power_swap_is_refused():
+    """LINEAR needs the pre-horizon power from the same closure, so the relation is
+    not registered and swap_relation raises."""
+    _, unit = _smelter("linear")
+    with pytest.raises(FlexConfigError, match="power_electrical_relation"):
+        unit.swap_relation(
+            "power_electrical_relation",
+            surrogate_from_spec(
+                MultilinearSurrogate.make_spec(
+                    input_variables={"current": "kA"},
+                    output_variables={"power_electrical": "kW"},
+                    coefficients={"current": 5.74, "intercept": -845.0},
+                )
+            ),
+        )
+
+
+@pytest.mark.unit
+def test_linear_initial_current_must_give_a_positive_power():
+    """100 kA would give -321 kW per cell; the initial current may leave the range
+    but not the positive part of the law."""
+    m = dummy_time_block(3)
+    with pytest.raises(FlexConfigError, match="initial_current") as error:
+        m.unit = AluminumSmelter(fidelity="linear", initial_current=100 * pyunits.kA)
+    assert error.value.field == "initial_current"
+    # Outside the 350 to 550 kA range, yet positive: accepted.
+    m.unit = AluminumSmelter(fidelity="linear", initial_current=300 * pyunits.kA)
+    assert pyo.value(m.unit.initial_current) == pytest.approx(300.0)
+
+
+@pytest.mark.component
+def test_a_fixed_start_outside_a_tightened_window_builds_and_solves():
+    """956 to 964 degC bounds with the default 966 degC measured start: the unit
+    builds, starts its states inside the bounds, and the solve brings the bath in."""
+    m = _time_model(4, 60)
+    m.unit = AluminumSmelter(
+        min_bath_temperature=(956 + _C) * pyunits.K,
+        max_bath_temperature=(964 + _C) * pyunits.K,
+    )
+    assert pyo.value(m.unit.initial_bath_temperature) == pytest.approx(966 + _C)
+    assert all(
+        956 + _C <= pyo.value(m.unit.bath_temperature[t]) <= 964 + _C for t in range(4)
+    )
+    m.objective = pyo.Objective(expr=sum(m.unit.power_electrical[t] for t in range(4)))
+    assert_optimal_termination(get_solver(m).solve(m))
+    assert pyo.value(m.unit.bath_temperature[0]) <= 964 + _C + 1e-6
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("option", ["cyclic", "fix_initial_state"])
+def test_boolean_options_read_strings_and_reject_nonsense(option):
+    """ "false" is False, not True; a value that is no boolean raises by name."""
+    m = dummy_time_block(3)
+    m.off = AluminumSmelter(**{option: "false"})
+    m.on = AluminumSmelter(**{option: "true"})
+    assert m.off.config[option] is False
+    assert m.on.config[option] is True
+    with pytest.raises(ValueError, match=option) as error:
+        m.bad = AluminumSmelter(**{option: "maybe"})
+    cause = error.value.__cause__ or error.value.__context__
+    while cause is not None and not isinstance(cause, FlexConfigError):
+        cause = cause.__cause__ or cause.__context__
+    assert isinstance(cause, FlexConfigError)
+    assert cause.field == option
