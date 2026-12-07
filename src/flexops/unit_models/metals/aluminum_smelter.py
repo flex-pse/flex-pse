@@ -13,8 +13,8 @@ Fidelity (``fidelity=``):
   Linear in the variables (LP).
 * ``linear``: a screening baseline. The bath temperature moves with the change in
   power, with no heat loss. Linear in the variables (LP). It is not credible for
-  scheduling: replayed in the paper's reference simulator, its schedules freeze
-  the cell out (see the model page).
+  scheduling: replayed in the paper's reference model, its schedules fall 6 to 27 K
+  below the lower temperature limit (see the model page).
 
 Both are linear programs with the process parameters fixed and the registered
 relations unswapped. The unit enforces bounds on the bath temperature and on the
@@ -252,9 +252,10 @@ _ETP_ONLY_OPTIONS = (
 )
 _LINEAR_ONLY_OPTIONS = ("linear_response_time", "initial_current")
 
-# A cryolite bath is molten and operated between about 900 and 1100 degC. A
-# temperature option outside this range is almost certainly a units slip (a
-# delta_degC value read as kelvin, say), so the build rejects it. The bound is on
+# A configuration plausibility guard, not a physical claim: a molten cryolite bath
+# is operated between about 900 and 1100 degC, so a temperature option outside this
+# range is almost certainly a units slip (a delta_degC value read as kelvin, say),
+# and the build rejects it. The bound is on
 # the configured values, not on the Vars: a start measured on a real cell may lie
 # outside the scheduling window and the controller must still re-solve from it.
 _PLAUSIBLE_BATH_RANGE_K = (900.0 + K, 1100.0 + K)
@@ -601,8 +602,8 @@ class AluminumSmelterData(OpsBlockData):
     def _check_temperatures(self) -> None:
         """Check the bath window, the start and the surroundings against each other.
 
-        A cryolite bath is molten between about 900 and 1100 degC, so a bath
-        temperature outside that range is almost certainly a units slip, such as
+        As a configuration plausibility guard (not a physical claim), a bath
+        temperature outside 900 to 1100 degC is taken to be a units slip, such as
         ``delta_degC`` values read as kelvin. The gas and ambient temperatures must
         lie below the lowest bath temperature, or the ETP losses become gains.
         """
@@ -619,9 +620,10 @@ class AluminumSmelterData(OpsBlockData):
             if not plausible_low <= kelvin <= plausible_high:
                 raise FlexConfigError(
                     f"{field} is {kelvin:g} K ({kelvin - K:g} degC), outside the "
-                    f"{plausible_low - K:g} to {plausible_high - K:g} degC range in "
-                    "which a cryolite bath is molten. Give absolute temperatures in "
-                    "K (a delta_degC value converts without the 273.15 K offset).",
+                    f"{plausible_low - K:g} to {plausible_high - K:g} degC range that "
+                    "this check treats as plausible for a molten cryolite bath. Give "
+                    "absolute temperatures in K (a delta_degC value converts without "
+                    "the 273.15 K offset).",
                     field=field,
                     value=cfg[field],
                 )
@@ -1070,7 +1072,8 @@ class AluminumSmelterData(OpsBlockData):
         """``dt / C`` in K/kW for the bath plus the metal pad.
 
         Each balance is written as a temperature change equal to this factor times
-        flows in kW, so every coefficient is of order 0.01 to 1. Multiplying
+        flows in kW, so the coefficients stay between about 0.005 and 1.07 for one cell
+        at steps of 5 min to 1 h. Multiplying
         through by the capacity would put 5.6e7 next to 3e-3 in one row; the
         scaled form is better conditioned for the solver.
         """

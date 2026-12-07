@@ -14,9 +14,9 @@ part of the unit yet.
 ```{warning}
 The unit's bath-temperature bounds are the model's bounds, not a safety
 certificate, and a schedule that rides them can leave them in a real cell. Replayed
-in the paper's reference simulator, an `etp` day-ahead schedule with the default
+in the Python port of the paper's reference cell model, an `etp` day-ahead schedule with the default
 bounds ends 4 to 6 K above the upper bound for some hours, and a `linear` schedule
-freezes the cell out. See "How accurate are the schedules" for the numbers and for
+falls 6 to 27 K below the lower bound. See "How accurate are the schedules" for the numbers and for
 what to do about them.
 ```
 
@@ -72,7 +72,7 @@ intercept require a status, so that the intercept switches off with the unit.
 That rule does not apply here, for two reasons:
 
 - A potline is not switched off in scheduling. Letting a cell freeze is not a
-  dispatch decision; it takes weeks to restart.
+  dispatch decision.
 - `current` is bounded below by `min_current_fraction` times `rated_current`
   (350 kA by default), and the build raises `FlexConfigError` unless the law is
   strictly positive at that lowest current. So the law is only ever evaluated
@@ -95,9 +95,10 @@ resistance makes the ETP balance bilinear, for example).
 
 These are the "ETP" and "Linear" baselines of the paper's model comparison. The
 default is `etp` because `linear` is not credible for scheduling: it has no heat
-loss, and in the replay below its schedules freeze the cell out even when they are
-re-solved every hour from the measured temperature. The paper reports the same
-for its Linear model. `linear` remains for screening and for comparison with the
+loss, and in the replay below its schedules breach the lower temperature limit by
+21 K or more, even when they are re-solved every hour from the measured
+temperature. The paper reports violations of the temperature limits for its Linear
+model too. `linear` remains for screening and for comparison with the
 paper.
 
 ## Nomenclature
@@ -152,19 +153,25 @@ regressable, because the balances cannot tell some of them apart:
 - The rated current, the reaction heat, the ambient and gas temperatures, the
   ledge thickness and the initial states are not regressable.
 
-The liquidus correlation, the bath composition, the loss split, the ledge
-thickness and slope and the lining temperature only set the *default* values of
-the resistances (see "The reference cell"). Once the resistances are given they do
-not change the ETP dynamics at all.
+The ledge thickness, slope and intercept are not only defaults: in `etp` the side
+resistance is {math}`R_{E\text{-}ledge} + k_L L_0 + b_L`, so they enter the dynamics
+directly (a thicker ledge with the same resistances loses less heat through the
+side). The liquidus correlation, the bath composition, the loss split and the
+lining temperature only set the *default* values of the resistances (see "The
+reference cell"); once the resistances are given they do not change the ETP
+dynamics.
 
 The initial bath temperature (and, for `linear`, the initial current) are
 registered as rolling-horizon initial state. As for `Tank` and `BatteryModel`,
 `fix_initial_state=False` leaves them free (inside the model's bounds), which is
 what a `flexdesign` study needs, and `cyclic=True` requires the final bath
 temperature to be at least the starting one. The bounds on the initial-state Var
-are the physical range of a molten bath, 900 to 1100 °C, not the scheduling
+are the plausibility range of a molten bath, 900 to 1100 °C (a guard against units
+slips, not a physical limit), not the scheduling
 window, so a start measured on a real cell outside the window can still be fixed
-and re-solved from.
+and re-solved from: a fixed start only has to lie in that physical range, and the
+bath-temperature Vars begin at the nearest bound. A free start is chosen by the
+solve, so it has to lie inside the window.
 
 ## The reference cell
 
@@ -230,9 +237,14 @@ the rated current (paper eqs. (39), (40)), summed over the potline:
 P[t] = n_c \left( E \, I[t] + 2 r I_N \, I[t] - r I_N^2 \right)
 ```
 
-This is registered as the relation `power_electrical_relation`, so a fitted
-polarization curve can replace it
-(see {meth}`~flexops.core.ops_block.OpsBlockData.swap_relation`).
+In `etp` this is registered as the relation `power_electrical_relation`, so a
+fitted polarization curve can replace it
+(see {meth}`~flexops.core.ops_block.OpsBlockData.swap_relation`). In `linear` it is
+not registered and cannot be swapped (see "Linear fidelity"). In both, the sign is
+kept outside the relation: `power_electrical` has a lower bound of 0 on the Var
+itself, so a parameter update (a lower `cell_emf`) or a swapped curve that would
+need a negative draw makes the model infeasible instead of letting the unit
+generate power.
 
 The law has a negative intercept and is only a local approximation. It is
 {math}`P_{exact} - P_{Taylor} = n_c \, r (I - I_N)^2` away from the exact power,
@@ -293,7 +305,7 @@ temperature {math}`T_E[t]` is the state at the end of that step. The heat losses
 are evaluated at that end-of-step temperature {math}`T_E[t]`, which keeps the
 equation linear in {math}`T_E[t]` and stable at any {math}`\Delta t`. The unit
 writes it as {math}`T_E[t] - T_E[t-1] = (\Delta t / C) \cdot (\text{flows in kW})`
-so that every coefficient is of order 0.01 to 1 (see "Scaling").
+so that the coefficients are of order one or a few hundredths (see "Scaling").
 
 The ETP model holds the ledge at {math}`L_0` and the bath mass at its nominal
 value. The paper's thermal-mass coupled model releases both.
@@ -317,15 +329,39 @@ modeling choice that sets how many kelvin a kilowatt moves the bath.
 
 The power before step 0 is the Taylor law at the initial current `initial_current`
 (rated by default), written with the live `cell_emf` and `cell_voltage_slope`, so
-changing them after the build moves it too. If the power relation is swapped,
-steps after the first use the swapped relation and step 0 still uses the Taylor
-law, so choose `initial_current` such that the two agree at the cell's starting
-point.
+changing them after the build moves it too. The initial current may lie outside the
+current range, but it must give a positive power. The power law is not registered
+for `linear`, so it cannot be swapped: the map needs the power before the horizon
+from the same closure, and there is no way to evaluate a fitted curve at that
+point. A fitted power curve belongs with `etp`, which has no pre-horizon power
+term.
 
 Because `linear` is a static band on the power, with the default bounds the
 temperature bounds allow a power between 247.6 kW below and 61.9 kW above the rated
 power per cell, that is currents from 456.9 to 510.8 kA. The 0.7 to 1.1 current
 bounds never bind.
+
+### Differences from the paper's MATLAB baselines
+
+The baselines in the reproduction repository (tag `v1.1.0`) differ from the unit in
+how they step in time, and the unit follows flex-pse's convention:
+
+- **`etp`.** [`Optimize_DAPBDR_ETP.m`](https://github.com/ruikelyu/thermal-mass-coupled-aluminum-smelting/blob/v1.1.0/matlab/Optimize_DAPBDR_ETP.m)
+  (lines 53 to 60) is forward Euler: the heat losses use the temperature at the
+  start of the hour, `T_E(1:T)`, and the gain is `3600 * delta_t / C`. The unit uses
+  backward Euler, with the losses at the end-of-step temperature. Both hold the
+  ledge at its initial thickness and take the process heat at the rated current
+  efficiency.
+- **`linear`.** [`Optimize_DAPBDR_Linear.m`](https://github.com/ruikelyu/thermal-mass-coupled-aluminum-smelting/blob/v1.1.0/matlab/Optimize_DAPBDR_Linear.m)
+  (lines 42 to 44) pairs each temperature change with the power change of the
+  *next* hour, `P(2:T) - P(1:T-1)`, has no explicit first step, and scales the gain
+  with the step (`3600 * delta_t / C`). [`Optimize_RTIBDR_Linear.m`](https://github.com/ruikelyu/thermal-mass-coupled-aluminum-smelting/blob/v1.1.0/matlab/Optimize_RTIBDR_Linear.m)
+  (lines 82 to 89) has an explicit first step from the rated power,
+  `T_E(2) - T_E(1) = coeff * (P(1) - P_N)`, and then uses the same-hour power
+  change. The unit's `linear` has that explicit first step, taken from
+  `initial_current`, and a gain {math}`\tau / C` with a fixed {math}`\tau` (one hour
+  by default), so it agrees with the real-time script at a one-hour step and does
+  not scale the gain with the step.
 
 ## Problem class
 
@@ -363,44 +399,60 @@ The ETP error against the 5 min result is 0.20 K at one hour and 0.04 K at 15 mi
 
 The model is a scheduling model, and the question that matters is how a schedule
 it chooses behaves in a real cell. The reference for this is the minute-level
-nonlinear cell model of the paper's case study, public as
-[`matlab/f_simulate_TMC.m`](https://github.com/ruikelyu/thermal-mass-coupled-aluminum-smelting/blob/v1.1.0/matlab/f_simulate_TMC.m)
-at tag `v1.1.0` of the reproduction repository. The schedules of this unit were
-replayed in it for one cell, a 24 h day-ahead schedule at 1 h and 15 min steps and
-no ramp or regulation limits, under two price profiles: the paper's time-of-use
-prices with its alumina cost and aluminum value and a daily output between 0.8
-and 1.2 times rated, and a generic three-level tariff with a daily output of at
-least rated. The rows with a margin or with re-solving use the paper's prices
-only. The results are from **one day** and are not a guarantee for another:
+nonlinear cell model of the paper's case study. The replays here ran in its Python
+port, [`src/eal_flex/reference/tmc.py`](https://github.com/ruikelyu/thermal-mass-coupled-aluminum-smelting/blob/v1.1.0/src/eal_flex/reference/tmc.py)
+at tag `v1.1.0` of the reproduction repository, which also takes sub-hourly
+schedules. It is a port of
+[`matlab/f_simulate_TMC.m`](https://github.com/ruikelyu/thermal-mass-coupled-aluminum-smelting/blob/v1.1.0/matlab/f_simulate_TMC.m),
+which takes hourly inputs. The schedules of this unit were replayed for one cell, a
+24 h day-ahead schedule at 1 h and 15 min steps and no ramp or regulation limits,
+under two price profiles: the paper's time-of-use prices with its alumina cost and
+aluminum value and a daily output between 0.8 and 1.2 times rated, and a generic
+three-level tariff with a daily output of at least rated. The rows with a margin or
+with re-solving use the paper's prices only. The results are from **one day** and
+are not a guarantee for another:
 
 - **`etp`, open loop, default bounds (950 to 970 °C).** The replayed bath never
   goes below 950 °C, but it rises up to 4.1 to 6.1 K above 970 °C and stays above
-  for 1 to 5 h of the day. The prediction error over the day is 10 to 12 K. The superheat peaks at 15.6 to
-  16.5 °C, above the 15 °C that the paper treats as its limit, and the ledge thins
-  to 77 mm, below its 80 mm limit (paper prices).
-- **`etp`, bounds tightened by 6 K (956 to 964 °C).** The replay stays inside 950 to
-  970 °C at a 1 h step. At a 15 min step it is 0.3 K above for 12 min. It keeps
-  about half of the savings of the unmargined schedule.
-- **`etp`, re-solved every hour from the measured bath temperature.** The replay
-  stays inside 950 to 970 °C with no margin at a 1 h step, and with a 3 K margin at
-  15 min. The hourly power deviates from the day-ahead plan by up to 7 to 9 % of the
-  rated power.
-- **`linear`.** Open loop, the replayed bath falls 6 to 27 K below 950 °C, a
-  freeze-out. Re-solved every hour it still falls 21 K below.
+  for 1 to 5 h of the day. The prediction error over the day is 10 to 12 K. The
+  superheat peaks at 15.6 to 16.5 °C, above the 15 °C that the paper treats as its
+  limit, and the ledge thins to 77 mm, below its 80 mm limit (paper prices).
+- **`etp`, bounds tightened by 6 K (956 to 964 °C).** At a 1 h step the replayed bath
+  peaks at 969.6 °C, inside 950 to 970 °C, and the superheat is at most 14.4 °C. At
+  a 15 min step it peaks at 970.3 °C and is above 970 °C for 12 min, and the
+  superheat peaks at 15.2 °C, so 6 K was not quite enough there. The tightened
+  schedule keeps about half of the savings of the unmargined one.
+- **`etp`, re-solved every hour from the measured bath temperature.** With no margin
+  the replay stays inside at a 1 h step (peak 969.7 °C). At 15 min it does not: with
+  no margin it peaks at 971.8 °C and stays above 970 °C for about half an hour, and
+  with a 3 K margin it stays inside (peak 969.4 °C). The hourly power deviates from
+  the day-ahead plan by up to 7 to 9 % of the rated power.
+- **`linear`.** Open loop, the replayed bath falls 6 to 27 K below the 950 °C lower
+  limit. Re-solved every hour it still falls 21.2 K below. The superheat stays
+  positive in these replays (its minimum is 5.9 °C re-solved hourly, and 7.3 °C open
+  loop at 15 min), so the bath does not freeze; it breaches the temperature limit
+  by a wide margin.
 
-So: for an open-loop day-ahead schedule, tighten the bounds by about 6 K
-(`min_bath_temperature` and `max_bath_temperature`), or re-solve from measured bath
-temperatures as the day goes on. Do not schedule with `linear`. `etp`
-does not track the superheat or the ledge, and the thermal-mass coupled fidelity,
-which does, is planned to address this.
+On this day, then, tightening the bounds by 6 K (`min_bath_temperature` and
+`max_bath_temperature`) was enough at a 1 h step and not quite at 15 min, and
+re-solving every hour from measured bath temperatures stayed inside with no margin
+at 1 h and with a 3 K margin at 15 min, but not at 15 min with no margin. So for
+an open-loop day-ahead schedule use a margin of about 6 K or more, or re-solve from
+measured temperatures, and treat both as results for the tested day, not a
+guarantee. Do not schedule with `linear`. `etp` does not track the superheat or the
+ledge, and the thermal-mass coupled fidelity, which does, is planned to address
+this.
 
 ## Scaling
 
 Written as {math}`C \, \Delta T = \Delta t \cdot (\text{flows in W})` the ETP
 balance has a coefficient of 5.6e7 next to ones of 3e-3. The unit writes the
 balance as the state change equal to {math}`\Delta t / C` times flows in kW, which
-puts every coefficient between about 0.01 and 1 and is better conditioned for the
-solver. Any further heat balance added to the unit should do the same.
+is better conditioned for the solver. For one cell and the default parameters the
+coefficients of the variables in the row range from 0.0054 (the power, at a 5 min
+step) to 1.0055, from 0.016 to 1.017 at 15 min, and from 0.065 to 1.066 at 1 h. The
+smallest is the power coefficient {math}`\Delta t / (C \, n_c)`, so it shrinks with
+more cells. Any further heat balance added to the unit should do the same.
 
 ## Assumptions and limits
 
@@ -415,9 +467,10 @@ solver. Any further heat balance added to the unit should do the same.
   where its error is 6.74 % at 350 kA, the largest, and 0.39 % at 550 kA (paper
   Table VII reports 6.743 % for the same range). The build rejects a range where
   the law is not positive, which is a lower limit on the power, not a statement of
-  accuracy. It also rejects bath temperatures outside 900 to 1100 °C and gas or
-  ambient temperatures at or above the lower bath bound: the usual cause is a
-  `delta_degC` value, which converts to kelvin without the 273.15 K offset.
+  accuracy. As a configuration plausibility guard, not a physical claim, it also
+  rejects bath temperatures outside 900 to 1100 °C and gas or ambient temperatures
+  at or above the lower bath bound: the usual cause is a `delta_degC` value, which
+  converts to kelvin without the 273.15 K offset.
 - **No ledge buffering (`etp`).** The ledge is fixed, so its latent heat does not
   buffer the bath temperature. The paper finds that, under a load reduction, the
   bath reaches the lower limit later with the ledge than without it, so ETP
@@ -452,9 +505,10 @@ the initial state of 966 °C. The model values are from the solved unit (HiGHS).
 | bath temperature | {math}`T_E[0] = \dfrac{966 + 0.06461\,(1831.5 - 978.3 + \sum g_i T_i)}{1 + 0.06461 \cdot 1.0219}` | `bath_temperature[0]` = **960.423 °C** |
 
 where {math}`\sum g_i T_i` = 0.5675 · 50 + (0.3029 + 0.1515) · 30 = 42.0 kW, the
-loss terms written in °C. The 5 % cut in power cools the bath by 5.6 K in the first
-hour. At the rated current the heat balance of the initial state is 1975 kW
-input, 1030 kW process heat and 945 kW of losses.
+loss terms written in °C. The 5 % cut in current is a 7.3 % cut in modeled power
+(1975 to 1831.5 kW per cell) and cools the bath by 5.6 K in the first hour. At the
+rated current the heat balance of the initial state is 1975 kW input, 1030 kW
+process heat and 945 kW of losses.
 
 ## Reading a solved schedule
 
@@ -481,14 +535,17 @@ on a real line (see "How accurate are the schedules").
   eqs. (23) to (25); power Taylor expansion, eqs. (39), (40); the Linear and ETP
   baselines of the model comparison; case-study parameters, Table II; the
   approximation audit, Table VII.
-- Defaults, the liquidus correlation and the reference simulator are from the
-  public reproduction repository `ruikelyu/thermal-mass-coupled-aluminum-smelting`,
+- Defaults, the liquidus correlation, the MATLAB baselines and the reference model
+  are from the public reproduction repository `ruikelyu/thermal-mass-coupled-aluminum-smelting`,
   tag `v1.1.0`:
   [`matlab/Setup_base.m`](https://github.com/ruikelyu/thermal-mass-coupled-aluminum-smelting/blob/v1.1.0/matlab/Setup_base.m)
   for the parameters, and for the liquidus expression in
   [lines 223 to 227](https://github.com/ruikelyu/thermal-mass-coupled-aluminum-smelting/blob/v1.1.0/matlab/Setup_base.m#L223-L227)
   (it has no LiF term; no other source is cited for it), and
-  [`matlab/f_simulate_TMC.m`](https://github.com/ruikelyu/thermal-mass-coupled-aluminum-smelting/blob/v1.1.0/matlab/f_simulate_TMC.m)
-  for the minute-level reference simulator.
+  [`src/eal_flex/reference/tmc.py`](https://github.com/ruikelyu/thermal-mass-coupled-aluminum-smelting/blob/v1.1.0/src/eal_flex/reference/tmc.py),
+  the Python port in which the schedules were replayed, of
+  [`matlab/f_simulate_TMC.m`](https://github.com/ruikelyu/thermal-mass-coupled-aluminum-smelting/blob/v1.1.0/matlab/f_simulate_TMC.m),
+  the minute-level reference model, and the `Optimize_*_ETP.m` and
+  `Optimize_*_Linear.m` scripts of "Differences from the paper's MATLAB baselines".
 - `docs/explanation/time_and_dynamics.md`, for the backward-Euler convention, and
   `docs/explanation/time_alignment.md`, for what a value at a time point means.
