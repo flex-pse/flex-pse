@@ -357,8 +357,14 @@ class AluminumSmelterData(OpsBlockData):
     Defaults describe one reference cell of the paper's case study (500 kA, about
     2 MW; ``n_cells=1``, where the paper's potline has 280). Parameter estimation
     can regress the cell voltage law, the current efficiency and, in ETP, the top
-    and side-plus-bottom resistances and the heat capacity: one parameter for
-    each combination that the balance can identify.
+    resistance, the ledge intercept (the side path) and the heat capacity: one
+    parameter for each combination that the balance can identify.
+
+    A fixed start (``initial_bath_temperature``) may lie outside the bath-temperature
+    bounds, which are on the initial-state Var and ignored while it is fixed, but
+    the model is feasible only if the window is reachable in the first step: with
+    the defaults, about 3.2 K below the lower bound at a 15 min step and 12.9 K at
+    1 h. Widen the bounds for the first steps otherwise.
     """
 
     allows_status_element = False

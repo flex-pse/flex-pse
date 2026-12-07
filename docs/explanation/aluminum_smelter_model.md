@@ -96,10 +96,11 @@ resistance makes the ETP balance bilinear, for example).
 
 These are the "ETP" and "Linear" baselines of the paper's model comparison. The
 default is `etp` because `linear` is not credible for scheduling: it has no heat
-loss, and in the replay below its schedules fall 21 K or more below the 950 °C
-lower limit, far past the 5 °C·h that the paper's audit counts as a freeze-out
-event, even when they are re-solved every hour from the measured temperature. The
-paper reports violations of the temperature limits for its Linear model too. `linear` remains for screening and for comparison with the
+loss, and in the replay below its schedules fall up to 27 K below the 950 °C lower
+limit with the paper's prices (21 K when re-solved every hour from the measured
+temperature) and about 6 K under the generic tariff, past the 5 °C·h that the
+paper's audit counts as a freeze-out event in every case. The paper reports
+violations of the temperature limits for its Linear model too. `linear` remains for screening and for comparison with the
 paper.
 
 ## Nomenclature
@@ -110,7 +111,7 @@ better.
 
 | Symbol | Meaning | Units | Type | Model name |
 |---|---|---|---|---|
-| {math}`\Delta t` | time step | h | time grid | `time_block.dt` |
+| {math}`\Delta t` | time step | the unit of `dt` (the user's, e.g. min) | time grid | `time_block.dt` |
 | {math}`n_c` | cells in the potline | – | config | `n_cells` |
 | {math}`I[t]` | cell current in step {math}`t` | kA | decision variable | `current[t]` |
 | {math}`I_N` | rated cell current | kA | parameter | `rated_current` |
@@ -144,11 +145,30 @@ regressable, because the balances cannot tell some of them apart:
 - **`etp`** depends on the resistances only through the top conductance
   {math}`g_{gas}` and the sum {math}`g_{side} + g_{bot}`, and on the masses only
   through {math}`C`. The regressable parameters are `bath_gas_resistance` (the top
-  path), `bath_ledge_resistance` (it stands for the side and bottom paths together)
-  and `metal_heat_capacity` (it stands for {math}`C`), plus `cell_emf`,
-  `cell_voltage_slope` and `current_efficiency`. Fitting the other resistances, the
-  mass and the specific heat separately is not identifiable from bath-temperature
-  data, so they are not regressable.
+  path), `ledge_resistance_intercept` (it carries the side path, and so the side and
+  bottom paths together) and `metal_heat_capacity` (it stands for {math}`C`), plus
+  `cell_emf`, `cell_voltage_slope` and `current_efficiency`. Fitting the other
+  resistances, the mass and the specific heat separately is not identifiable from
+  bath-temperature data, so they are not regressable.
+
+  The side-path parameter is the intercept and not `bath_ledge_resistance`, because
+  the latter is only 4.35e-5 K/W, 1.3 % of the 3.3e-3 K/W side resistance (the rest
+  is {math}`k_L L_0 + b_L`): even at its lower bound of 0 it would raise
+  {math}`g_{side} + g_{bot}` only from 454.4 to 458.5 W/K (+0.9 %). The intercept
+  can take the combined conductance from 151.5 W/K (the bottom path alone, as
+  {math}`b_L \to \infty`) to many times the nominal value, and a -50 % or +50 %
+  change of the combined conductance needs {math}`b_L` of 1.0e-2 or -1.1e-3 K/W,
+  both inside its bounds (its lower bound keeps the side resistance at or above
+  1 % of {math}`R_{E\text{-}ledge} + k_L L_0`).
+
+  Bath-temperature data identify the **total** loss conductance
+  {math}`G = g_{gas} + g_{side} + g_{bot}` (the coefficient of {math}`T_E`) and
+  {math}`C` well. They separate the top path from the side and bottom paths only
+  through the difference between the gas and the ambient temperature (50 and 30 °C,
+  which is about 11 kW of loss next to about 1 000 kW of process heat), so that
+  split is only weakly identified: a 1 kW bias in the balance moves
+  {math}`g_{gas}` by about 9 %. Regressing both parameters is legitimate, but fit
+  the total first and treat the split with care.
 - **`linear`** depends on {math}`\tau / C` only, so `linear_response_time` is
   regressable and the thermal masses are not.
 - The rated current, the reaction heat, the ambient and gas temperatures, the
@@ -164,15 +184,31 @@ dynamics.
 
 The initial bath temperature (and, for `linear`, the initial current) are
 registered as rolling-horizon initial state. As for `Tank` and `BatteryModel`,
-`fix_initial_state=False` leaves them free (inside the model's bounds), which is
-what a `flexdesign` study needs, and `cyclic=True` requires the final bath
-temperature to be at least the starting one. The bounds on the initial-state Var
-are the plausibility range of a molten bath, 900 to 1100 °C (a guard against units
-slips, not a physical limit), not the scheduling
-window, so a start measured on a real cell outside the window can still be fixed
-and re-solved from: a fixed start only has to lie in that physical range, and the
-bath-temperature Vars begin at the nearest bound. A free start is chosen by the
-solve, so it has to lie inside the window.
+`fix_initial_state=False` leaves them free, which is what a `flexdesign` study needs,
+and `cyclic=True` requires the final bath temperature to be at least the starting
+one (it is rejected for a fixed start above `max_bath_temperature`, which no
+schedule can meet).
+
+The window of the start is on the initial-state Vars as bounds. A solver treats a
+fixed Var as a constant and ignores its bounds, so a start measured on a real cell
+outside the window can be fixed (at build, or by a rolling-horizon driver) and
+re-solved from, and a Var that is unfixed later, at build or afterwards, is held to
+the window. Setting a measured value outside the bounds makes Pyomo log a warning.
+A free start is chosen by the solve, so the configured start has to lie inside the
+window. The build only checks a fixed start against the plausibility range of a
+molten bath, 900 to 1100 °C (a guard against units slips, not a physical limit).
+
+**A fixed start outside the window is only feasible if the window is reachable in the
+first step.** The bounds on `bath_temperature[t]` hold from the end of step 0, and
+the bath can only warm or cool so fast. With the defaults and a 4 h horizon, the
+lowest start from which a schedule exists is 948.9 °C at a 5 min step (1.1 K below
+the 950 °C bound), 946.8 °C at 15 min (3.2 K below) and 937.1 °C at 1 h (12.9 K
+below), the limit being the heat the cell can add at the top of the current range.
+On the hot side the highest start is 3.0 K above 970 °C at 5 min and 9.0 K above at
+15 min; at 1 h it is more than 30 K above. A start beyond that has no feasible
+schedule, and the model is infeasible, not relaxed. If the bath is farther out,
+widen the bounds for the first steps, or solve from a less extreme window (for
+example one that contains the measured start); the unit has no soft-bound mode.
 
 ## The reference cell
 
@@ -370,7 +406,7 @@ how they step in time, and the unit follows flex-pse's convention:
 parameters fixed and the registered relations unswapped: every equation is linear
 in the variables, and the unit has no binaries. Fitted or unfixed coefficients
 (parameter estimation unfixes the resistances) and a nonlinear fitted relation
-can change the class. Solve it with HiGHS, SCIP or any other LP solver that
+can change the class. Solve it with HiGHS or any other LP solver that
 `get_solver` finds.
 
 ## Time step
@@ -395,6 +431,8 @@ final states that agree within the discretization error
 
 The profile is 500, 500, 485, 480, 480, 495, 505, 500 kA, held within each hour.
 The ETP error against the 5 min result is 0.20 K at one hour and 0.04 K at 15 min.
+Against the exact solution of the piecewise-constant ODE (956.278 °C) the discretization
+errors are 0.22 K at one hour, 0.06 K at 15 min and 0.02 K at 5 min.
 
 ## How accurate are the schedules
 
@@ -428,11 +466,15 @@ are not a guarantee for another:
   no margin it peaks at 971.8 °C and stays above 970 °C for about half an hour, and
   with a 3 K margin it stays inside (peak 969.4 °C). The hourly power deviates from
   the day-ahead plan by up to 7 to 9 % of the rated power.
-- **`linear`.** Open loop, the replayed bath falls up to 27 K below 950 °C (277 °C·h);
-  re-solved every hour it still falls 21 K below (91 °C·h). The paper's audit rule,
+- **`linear`.** With the paper's prices and open loop, the replayed bath falls up to
+  27 K below 950 °C (277 °C·h); re-solved every hour it still falls 21 K below
+  (91 °C·h; one of those hourly starts was out of reach and was clipped into the
+  window). Under the generic tariff it falls only 5.7 to 6.4 K (6.3 to 7.9 °C·h)
+  and overshoots 970 °C by 2.8 K. The paper's audit rule,
   [`compute_violation_penalty.m`](https://github.com/ruikelyu/thermal-mass-coupled-aluminum-smelting/blob/v1.1.0/matlab/compute_violation_penalty.m)
   (lines 6 to 18), counts 5 °C·h or more below the lower limit as a freeze-out event
-  (a 3 M CNY penalty), so both are far past it. The simulated superheat stays
+  (a 3 M CNY penalty), so the paper-price cases are far past it and the generic-tariff
+  cases just past it. The simulated superheat stays
   positive, though (its minimum is 5.9 °C re-solved hourly, and 7.3 °C open loop at
   15 min), so the bath does not physically freeze in the simulation; the audit's
   threshold is what is exceeded.
@@ -443,8 +485,11 @@ re-solving every hour from measured bath temperatures stayed inside with no marg
 at 1 h and with a 3 K margin at 15 min, but not at 15 min with no margin. So for
 an open-loop day-ahead schedule use a margin of about 6 K or more, or re-solve from
 measured temperatures, and treat both as results for the tested day, not a
-guarantee. Do not schedule with `linear`. `etp` does not track the superheat or the
-ledge, and the thermal-mass coupled fidelity, which does, is planned to address
+guarantee. Re-solving from a measured start only works while the start is within
+reach of the window in the first step (see the initial-state paragraph under
+"Nomenclature"); a start farther out is infeasible. Do not schedule with `linear`.
+`etp` does not track the superheat or the ledge, and the thermal-mass coupled
+fidelity, which does, is planned to address
 this.
 
 ## Scaling
