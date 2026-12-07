@@ -11,7 +11,7 @@ from pyomo.network import Arc, Port
 
 from flexcore import nomenclature as nm
 from flexcore.config.io import resolve_source_path, resolve_sources
-from flexcore.config.schema import DRConfig, SurrogateSpec, SurrogateType, UnitConfig
+from flexcore.config.schema import DRConfig, SurrogateSpec, UnitConfig
 from flexcore.config.spec import (
     AUTO,
     KINDS,

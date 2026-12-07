@@ -99,9 +99,9 @@ def _costing_element(spec: FlowsheetSpec):
 
 
 @pytest.mark.unit
-def test_0_2_1_spec_without_dr_migrates_to_the_current_version():
-    """A 0.2.1 spec with no demand-response placeholder loads as is."""
-    spec = load_spec({**FLAT, "schema_version": "0.2.1"})
+def test_0_2_0_spec_without_dr_migrates_to_the_current_version():
+    """A 0.2.0 spec with no demand-response placeholder loads as is."""
+    spec = load_spec({**FLAT, "schema_version": "0.2.0"})
 
     assert spec.schema_version == SCHEMA_VERSION
     assert _costing_element(spec).dr is None
@@ -109,19 +109,19 @@ def test_0_2_1_spec_without_dr_migrates_to_the_current_version():
 
 @pytest.mark.unit
 @pytest.mark.parametrize("placeholder", [{}, {"events_source": None}])
-def test_0_2_1_migration_drops_an_empty_dr_placeholder(placeholder):
+def test_0_2_0_migration_drops_an_empty_dr_placeholder(placeholder):
     """An empty ``dr`` meant no program, so it is dropped."""
-    spec = load_spec(_flat_at_0_2_1_with_dr(placeholder))
+    spec = load_spec(_flat_at_0_2_0_with_dr(placeholder))
 
     assert spec.schema_version == SCHEMA_VERSION
     assert _costing_element(spec).dr is None
 
 
 @pytest.mark.unit
-def test_0_2_1_migration_refuses_an_events_source_and_says_how_to_migrate():
+def test_0_2_0_migration_refuses_an_events_source_and_says_how_to_migrate():
     """A ``dr.events_source`` cannot be translated; the error names it and the fix."""
     with pytest.raises(FlexConfigError, match="events_source") as exc:
-        load_spec(_flat_at_0_2_1_with_dr({"events_source": "dr_events.json"}))
+        load_spec(_flat_at_0_2_0_with_dr({"events_source": "dr_events.json"}))
 
     assert exc.value.field == "costing.dr.events_source"
     assert exc.value.value == "dr_events.json"
@@ -131,9 +131,9 @@ def test_0_2_1_migration_refuses_an_events_source_and_says_how_to_migrate():
 
 
 @pytest.mark.unit
-def test_0_2_1_migration_leaves_the_callers_dict_alone():
+def test_0_2_0_migration_leaves_the_callers_dict_alone():
     """Migrating does not mutate the mapping passed in."""
-    data = _flat_at_0_2_1_with_dr({})
+    data = _flat_at_0_2_0_with_dr({})
     before = json.loads(json.dumps(data))
 
     load_spec(data)
@@ -142,12 +142,12 @@ def test_0_2_1_migration_leaves_the_callers_dict_alone():
 
 
 @pytest.mark.unit
-def test_a_0_2_0_spec_with_an_events_source_is_refused_after_its_own_migration():
-    """The 0.2.0 and 0.2.1 migrations chain, so an old events_source still fails
+def test_a_0_1_0_spec_with_an_events_source_is_refused_after_its_own_migration():
+    """The 0.1.0, 0.1.1, and 0.2.0 migrations chain, so an old events_source still fails
     with the migration message."""
     data = {
-        **_flat_at_0_2_1_with_dr({"events_source": "e.json"}),
-        "schema_version": "0.2.0",
+        **_flat_at_0_2_0_with_dr({"events_source": "e.json"}),
+        "schema_version": "0.1.0",
     }
 
     with (

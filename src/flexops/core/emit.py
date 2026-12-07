@@ -1074,7 +1074,9 @@ def _offload(
                             price.value = SourceRef(source=source)
             history = None if element.dr is None else element.dr.historical_power
             if history is not None and isinstance(history.values_kW, list):
-                source = write(element.name, "dr.historical_power", history.values_kW)
+                source = write(
+                    element.name, "dr.historical_power", history.values_kW, "costing"
+                )
                 if source is not None:
                     history.values_kW = SourceRef(source=source)
         elif element.kind == "fix" and isinstance(element.value, list):
