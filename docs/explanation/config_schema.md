@@ -39,7 +39,7 @@ inside it:
 
 ```json
 {
-  "schema_version": "0.1.2",
+  "schema_version": "0.2.1",
   "name": "waterfacility",
   "elements": [
     {"kind": "unit", "name": "waterfacility.plant",
@@ -429,7 +429,7 @@ so schema changes show up in review and other tools can validate against it.
 Changing the default fix policy is a breaking change and needs a new version.
 Version 0.1.1 renames the `BatteryModel` `capacity` option and Var to
 `energy_capacity`; a 0.1.0 spec is rewritten on load, except for extension
-functions, which are user code. Version 0.1.2 replaces the `costing.dr`
+functions, which are user code. Version 0.2.1 replaces the `costing.dr`
 placeholder `{"events_source": ...}` with a full demand-response program (see
 {doc}`demand_response`). An empty placeholder is dropped on load, but one that
 names an events file cannot be translated, so loading it raises a

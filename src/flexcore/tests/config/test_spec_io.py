@@ -85,12 +85,12 @@ def test_load_spec_runs_spec_migrations(monkeypatch):
     assert load_spec({**FLAT, "schema_version": "0.2.1"}).schema_version == "0.2.2"
 
 
-def _flat_at_0_2_1_with_dr(dr) -> dict:
-    """Return FLAT at version 0.1.1 with ``dr`` set on its costing element."""
+def _flat_at_0_2_0_with_dr(dr) -> dict:
+    """Return FLAT at version 0.2.0 with ``dr`` set on its costing element."""
     elements = [
         {**el, "dr": dr} if el["kind"] == "costing" else el for el in FLAT["elements"]
     ]
-    return {**FLAT, "schema_version": "0.1.1", "elements": elements}
+    return {**FLAT, "schema_version": "0.2.0", "elements": elements}
 
 
 def _costing_element(spec: FlowsheetSpec):
