@@ -13,8 +13,9 @@ Fidelity (``fidelity=``):
   Linear in the variables (LP).
 * ``linear``: a screening baseline. The bath temperature moves with the change in
   power, with no heat loss. Linear in the variables (LP). It is not credible for
-  scheduling: replayed in the paper's reference model, its schedules fall 6 to 27 K
-  below the lower temperature limit (see the model page).
+  scheduling: replayed in the paper's reference model, its schedules fall up to
+  27 K below 950 degC, which the paper's audit counts as a freeze-out (see the
+  model page).
 
 Both are linear programs with the process parameters fixed and the registered
 relations unswapped. The unit enforces bounds on the bath temperature and on the

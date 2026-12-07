@@ -16,7 +16,8 @@ The unit's bath-temperature bounds are the model's bounds, not a safety
 certificate, and a schedule that rides them can leave them in a real cell. Replayed
 in the Python port of the paper's reference cell model, an `etp` day-ahead schedule with the default
 bounds ends 4 to 6 K above the upper bound for some hours, and a `linear` schedule
-falls 6 to 27 K below the lower bound. See "How accurate are the schedules" for the numbers and for
+falls up to 27 K below the lower bound, far past what the paper's audit counts as a
+freeze-out. See "How accurate are the schedules" for the numbers and for
 what to do about them.
 ```
 
@@ -95,10 +96,10 @@ resistance makes the ETP balance bilinear, for example).
 
 These are the "ETP" and "Linear" baselines of the paper's model comparison. The
 default is `etp` because `linear` is not credible for scheduling: it has no heat
-loss, and in the replay below its schedules breach the lower temperature limit by
-21 K or more, even when they are re-solved every hour from the measured
-temperature. The paper reports violations of the temperature limits for its Linear
-model too. `linear` remains for screening and for comparison with the
+loss, and in the replay below its schedules fall 21 K or more below the 950 °C
+lower limit, far past the 5 °C·h that the paper's audit counts as a freeze-out
+event, even when they are re-solved every hour from the measured temperature. The
+paper reports violations of the temperature limits for its Linear model too. `linear` remains for screening and for comparison with the
 paper.
 
 ## Nomenclature
@@ -427,11 +428,14 @@ are not a guarantee for another:
   no margin it peaks at 971.8 °C and stays above 970 °C for about half an hour, and
   with a 3 K margin it stays inside (peak 969.4 °C). The hourly power deviates from
   the day-ahead plan by up to 7 to 9 % of the rated power.
-- **`linear`.** Open loop, the replayed bath falls 6 to 27 K below the 950 °C lower
-  limit. Re-solved every hour it still falls 21.2 K below. The superheat stays
-  positive in these replays (its minimum is 5.9 °C re-solved hourly, and 7.3 °C open
-  loop at 15 min), so the bath does not freeze; it breaches the temperature limit
-  by a wide margin.
+- **`linear`.** Open loop, the replayed bath falls up to 27 K below 950 °C (277 °C·h);
+  re-solved every hour it still falls 21 K below (91 °C·h). The paper's audit rule,
+  [`compute_violation_penalty.m`](https://github.com/ruikelyu/thermal-mass-coupled-aluminum-smelting/blob/v1.1.0/matlab/compute_violation_penalty.m)
+  (lines 6 to 18), counts 5 °C·h or more below the lower limit as a freeze-out event
+  (a 3 M CNY penalty), so both are far past it. The simulated superheat stays
+  positive, though (its minimum is 5.9 °C re-solved hourly, and 7.3 °C open loop at
+  15 min), so the bath does not physically freeze in the simulation; the audit's
+  threshold is what is exceeded.
 
 On this day, then, tightening the bounds by 6 K (`min_bath_temperature` and
 `max_bath_temperature`) was enough at a 1 h step and not quite at 15 min, and
