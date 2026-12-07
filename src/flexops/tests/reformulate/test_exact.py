@@ -5,6 +5,7 @@ import pytest
 
 import flexops.reformulate as fr
 from flexcore.exceptions import FlexConfigError
+from flexcore.solvers import ProblemClass, classify
 from flexops.reformulate.analysis import protected_constraints
 from flexops.reformulate.solve import BLOCK_NAME
 from flexops.tests.reformulate.helpers import design_tank, product_model
@@ -137,9 +138,9 @@ def test_design_tank_solves_as_an_lp_with_the_nlp_optimum():
     expected = pyo.value(nlp.unit.capacity)
 
     m = design_tank(4)
+    assert classify(fr.reformulate(m, "exact").model) is ProblemClass.LP
     result = fr.solve(m)
     assert result.solved
-    assert result.reports[0].steps[0].solver == "highs"
     assert pyo.value(m.unit.capacity) == pytest.approx(expected, rel=1e-6)
     assert result.verification.ok
     for t in m.time_block.time_index:

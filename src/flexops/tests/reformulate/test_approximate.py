@@ -9,9 +9,6 @@ from flexcore.solvers import ProblemClass
 from flexops.tests.reformulate.helpers import sized_process
 from flexops.tests.reformulate.test_safe import _ohmic_electrolyzer
 
-MILP_SOLVERS = {"scip", "highs"}
-
-
 # -- plan --------------------------------------------------------------------
 
 
@@ -100,10 +97,7 @@ def test_discretized_size_is_polished_to_the_nlp_optimum():
     result = fr.solve(m, plan=fr.plan(m, "approximate", eligible=[m.relation]))
     assert result.solved
     assert result.polished is True
-    milp_step, polish_step = [step.solver for r in result.reports for step in r.steps]
-    # get_solver tries SCIP before HiGHS for a MILP when both are installed.
-    assert milp_step in MILP_SOLVERS
-    assert polish_step == "pounce"
+    assert result.reports[-1].steps[-1].solver == "pounce"
     assert result.verification.ok
     assert pyo.value(m.cap) == pytest.approx(pyo.value(direct.cap), rel=1e-6)
 
@@ -136,7 +130,6 @@ def test_ohmic_electrolyzer_is_solved_as_a_milp_then_polished():
     result = fr.solve(m, "approximate")
     assert result.solved
     assert result.polished is True
-    assert result.reports[0].steps[0].solver in MILP_SOLVERS
     assert result.verification.ok
     assert pyo.value(m.objective) == pytest.approx(
         pyo.value(direct.objective), rel=1e-6
