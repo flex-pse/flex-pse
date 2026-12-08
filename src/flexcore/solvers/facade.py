@@ -186,7 +186,8 @@ class SolverFacade:
             native = solver_options(
                 name, self.settings, mip_gap, remaining, step_options
             )
-            extra = {"warmstart": True} if step_warmstart else {}
+            # scip rejects the keyword; it always starts from the values in its .nl.
+            extra = {"warmstart": True} if step_warmstart and name != "scip" else {}
             active = next(
                 model.component_data_objects(
                     pyo.Objective, active=True, descend_into=True
