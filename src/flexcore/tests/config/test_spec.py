@@ -339,3 +339,98 @@ def test_spec_roundtrips_through_json():
     )
 
     assert reloaded == spec
+
+
+@pytest.mark.unit
+def test_costing_dr_history_may_come_from_a_source_file():
+    """A costing element's DR meter history may be a $source file reference."""
+    from flexcore.config.spec import SourceRef
+
+    dr = {
+        "events": [
+            {
+                "event_date": "2025-01-01",
+                "start_hour": 16,
+                "duration_hours": 2,
+                "baseline_days": ["2024-12-31"],
+                "bid_capacity_kW": 10.0,
+                "capacity_price": 5.0,
+            }
+        ],
+        "historical_power": {
+            "start": "2024-12-31T00:00",
+            "time_step_minutes": 60,
+            "values_kW": {"$source": "history.json.gz"},
+        },
+        "baseline": {"method": "fixed_level", "firm_level_kW": 20.0},
+        "payment": {"kind": "capacity", "payout": 1.0},
+    }
+    spec = FlowsheetSpec.model_validate(spec_dict(base=(TIME, COSTING | {"dr": dr})))
+    values = spec.of_kind("costing")[0].dr.historical_power.values_kW
+    assert isinstance(values, SourceRef)
+    assert values.source == "history.json.gz"
+
+
+_ROW = {"utility": "electric", "type": "energy", "name": "flat"}
+
+
+def _costing_with_tariff(tariff_source) -> dict:
+    return {"kind": "costing", "name": "costing", "tariff_source": tariff_source}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "tariff_source",
+    [
+        {"tariff_data": [_ROW]},
+        ["tariff.json", {"tariff_data": [_ROW]}],
+        {"electric": {"tariff_data": [_ROW]}, "gas": "gas.csv"},
+    ],
+)
+def test_costing_tariff_may_be_written_inline(tariff_source):
+    """A tariff's data may sit in the spec, alone or beside tariff files."""
+    from flexcore.config.schema import TariffData
+
+    spec = FlowsheetSpec.model_validate(
+        spec_dict(base=(TIME, _costing_with_tariff(tariff_source)))
+    )
+    source = spec.of_kind("costing")[0].tariff_source
+    inline = source.get("electric", source) if isinstance(source, dict) else source
+    if isinstance(inline, list):
+        inline = inline[1]
+    assert isinstance(inline, TariffData)
+    assert inline.tariff_data == [_ROW]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "tariff_source", [{"tariff_data": []}, {"tariff_data": [_ROW], "extra": 1}]
+)
+def test_costing_rejects_an_empty_or_unknown_inline_tariff(tariff_source):
+    rejects(spec_dict(base=(TIME, _costing_with_tariff(tariff_source))), "tariff")
+
+
+@pytest.mark.unit
+def test_costing_dr_may_name_a_file_and_complete_it_inline():
+    """costing.dr may be a $source to a DR file, with fields beside it."""
+    from flexcore.config.spec import DRFileRef
+
+    dr = {
+        "$source": "price/dr_events.json",
+        "baseline": {"method": "fixed_level", "firm_level_kW": 20.0},
+    }
+    spec = FlowsheetSpec.model_validate(spec_dict(base=(TIME, COSTING | {"dr": dr})))
+
+    ref = spec.of_kind("costing")[0].dr
+    assert isinstance(ref, DRFileRef)
+    assert ref.source == "price/dr_events.json"
+    assert ref.baseline.firm_level_kW == 20.0
+    assert ref.events is None
+    dumped = json.loads(spec.model_dump_json(by_alias=True, exclude_unset=True))
+    assert dumped["elements"][1]["dr"] == dr
+
+
+@pytest.mark.unit
+def test_costing_dr_file_ref_rejects_unknown_fields():
+    dr = {"$source": "dr.json", "program": "x"}
+    rejects(spec_dict(base=(TIME, COSTING | {"dr": dr})), "program")
