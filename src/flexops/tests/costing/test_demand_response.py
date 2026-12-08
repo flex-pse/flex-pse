@@ -371,7 +371,9 @@ def test_evaluate_dr_revenue_matches_a_direct_eeco_settlement():
     assert len(per_event) == 1
 
 
-def _pump_tank(demand_response=None, days: int = 1, dr_file=None) -> pyo.ConcreteModel:
+def _pump_tank(
+    demand_response=None, days: int = 1, dr_file=None, **costing_options
+) -> pyo.ConcreteModel:
     """Pump -> Tank at a flat 0.10 USD/kWh, objective = operating cost.
 
     The horizon is ``days`` days of hourly steps starting 2025-07-08.
@@ -388,6 +390,7 @@ def _pump_tank(demand_response=None, days: int = 1, dr_file=None) -> pyo.Concret
         energy_prices={"electrical": 0.10 * currency_units("USD") / pyunits.kWh},
         demand_response=demand_response,
         dr_file=dr_file,
+        **costing_options,
     )
     m.pump = Pump(
         property_package=m.properties,
@@ -440,6 +443,67 @@ def test_demand_response_accepts_a_plain_dict():
     m = _pump_tank(_dr_config(_FIXED_LEVEL).model_dump(mode="json"))
     assert isinstance(m.costing.dr_program, DRConfig)
     assert m.costing.opex.find_component("dr") is not None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("threshold, warns", [(5, True), (6, False), (7, False)])
+def test_dr_binary_warning_threshold(caplog, threshold, warns):
+    # Two regions over three hourly intervals add six unfixed binaries.
+    m = _pump_tank(_dr_config(_FIXED_LEVEL), dr_binary_warning_threshold=threshold)
+    assert ("dr_binary_warning_threshold" in caplog.text) is warns
+    if warns:
+        assert "6 unfixed binary variables" in caplog.text
+    assert sum(
+        var.is_binary() and not var.fixed
+        for var in m.costing.opex.dr.component_data_objects(pyo.Var)
+    ) == 6
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("n_regions, warns", [(333, False), (334, True)])
+def test_dr_binary_warning_default_is_1000(caplog, n_regions, warns):
+    program = _dr_config(_FIXED_LEVEL).model_dump(mode="json")
+    program["payment"]["regions"] = [
+        {
+            "x1": i / n_regions,
+            "x2": (i + 1) / n_regions if i + 1 < n_regions else None,
+            "y1": i / n_regions,
+            "y2": (i + 1) / n_regions,
+        }
+        for i in range(n_regions)
+    ]
+    m = _pump_tank(program)
+    assert m.costing.config.dr_binary_warning_threshold == 1000
+    assert ("dr_binary_warning_threshold" in caplog.text) is warns
+    if warns:
+        assert "1002 unfixed binary variables" in caplog.text
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "change",
+    ["fixed region", "no regions", "average settlement", "coarser settlement"],
+)
+def test_dr_binary_warning_counts_only_free_settlement_binaries(caplog, change):
+    program = _dr_config(_FIXED_LEVEL).model_dump(mode="json")
+    if change == "fixed region":
+        program["events"][0]["region_x1"] = 1.0
+    elif change == "no regions":
+        program["payment"]["regions"] = None
+    elif change == "average settlement":
+        program["payment"]["settlement"] = "average"
+    else:
+        program["baseline"]["resolution"] = "3h"
+    _pump_tank(program, dr_binary_warning_threshold=2)
+    assert "dr_binary_warning_threshold" not in caplog.text
+
+
+@pytest.mark.unit
+def test_dr_binary_warning_counts_events_from_source_file(tmp_path, caplog):
+    program = _dr_config(_FIXED_LEVEL).model_dump(mode="json")
+    path = _write_json(tmp_path / "events.json", {"events": program.pop("events")})
+    _pump_tank(program, dr_file=path, dr_binary_warning_threshold=5)
+    assert "6 unfixed binary variables" in caplog.text
 
 
 def _write_json(path, data) -> str:

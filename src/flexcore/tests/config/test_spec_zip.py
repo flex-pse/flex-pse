@@ -33,7 +33,9 @@ def _zip(tmp_path, entries):
     path = tmp_path / "config.zip"
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for name, data in entries:
-            archive.writestr(name, data)
+            info = zipfile.ZipInfo("placeholder")
+            info.filename = name  # set after __init__, so Windows keeps backslashes
+            archive.writestr(info, data)
     return path
 
 

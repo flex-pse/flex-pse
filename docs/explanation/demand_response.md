@@ -76,6 +76,12 @@ fixes the region's binaries and the model stays an LP. The trade-off is that a
 fixed region is a constraint: the plan must deliver within that region, and it
 becomes infeasible if it can't.
 
+`FlexCosting` warns when DR payment regions add more than 1,000 unfixed binary
+variables. Override this threshold with
+`FlexCosting(..., dr_binary_warning_threshold=2000)`. The count uses the resolved
+events and settlement intervals and excludes binaries fixed by `region_x1`.
+The warning does not change the formulation.
+
 ## A minimal program
 
 ```json

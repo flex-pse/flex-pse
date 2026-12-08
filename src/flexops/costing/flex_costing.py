@@ -55,7 +55,7 @@ import numpy as np
 import pandas as pd
 import pyomo.environ as pyo
 from idaes.core import FlowsheetCostingBlockData, declare_process_block_class
-from pyomo.common.config import ConfigValue
+from pyomo.common.config import ConfigValue, NonNegativeInt
 from pyomo.core.base.units_container import UnitsError
 from pyomo.environ import units as pyunits
 from pyomo.util.check_units import assert_units_consistent, assert_units_equivalent
@@ -543,6 +543,16 @@ class FlexCostingData(FlowsheetCostingBlockData):
             "fields dr_file leaves out. Its revenue is built with EECO and "
             "subtracted from the operating cost. A payment schedule with regions "
             "adds binaries unless every event fixes region_x1.",
+        ),
+    )
+    CONFIG.declare(
+        "dr_binary_warning_threshold",
+        ConfigValue(
+            default=1000,
+            domain=NonNegativeInt,
+            description="Warn when demand-response payment regions add more "
+            "than this many unfixed binary variables. Events with region_x1 "
+            "set do not count. This only warns; the formulation is unchanged.",
         ),
     )
     CONFIG.declare(
@@ -1231,6 +1241,22 @@ class FlexCostingData(FlowsheetCostingBlockData):
             / pyunits.kW,
         )
         revenue = add_dr_revenue(opex.dr, opex.dr.power_kW, tb.datetime_index, program)
+        n_binaries = sum(
+            1
+            for var in opex.dr.component_data_objects(pyo.Var)
+            if var.is_binary() and not var.fixed
+        )
+        threshold = self.config.dr_binary_warning_threshold
+        if n_binaries > threshold:
+            _log.warning(
+                "Demand-response payment regions on %s add %s unfixed binary "
+                "variables, exceeding dr_binary_warning_threshold=%s. "
+                "This MILP may be expensive to solve. Fix region_x1 for events "
+                "whose payment region is known to reduce the binary count.",
+                self.name,
+                n_binaries,
+                threshold,
+            )
         opex.eq_dr_revenue = pyo.Constraint(expr=opex.dr_revenue == revenue * cur)
 
     def _native_cost(self, series, carrier, per_quantity_units, tb, dt_hours):
