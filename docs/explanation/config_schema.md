@@ -152,10 +152,13 @@ timestamp,kW
 ```
 
 `load_spec` checks that tariff files exist, including those in lists and utility
-mappings. It reads price `$source` files at load time to check their shape and,
-for dated series, their timestamps against the spec's `time` element. Errors
-name the spec field and the source file. Tariff contents are still checked at
-build time by EECO; inline tariffs get only a structural check when loaded.
+mappings. It reads price and DR `$source` files to check file existence, CSV
+shape and the combined program's `DRConfig` validity. A field given in both a
+DR file and the spec is an error. Errors name the spec field and the source
+file. Time alignment, including dated meter history against
+`historical_power.start` and `time_step_minutes`, stays a build-time check.
+Tariff contents are also checked at build time by EECO; inline tariffs get only
+a structural check when loaded.
 
 ### Everything in one file, or split across files
 

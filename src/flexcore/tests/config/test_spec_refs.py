@@ -8,7 +8,12 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from flexcore.config.io import load_spec, read_source, resolve_sources
+from flexcore.config.io import (
+    load_spec,
+    read_source,
+    resolve_dr_program,
+    resolve_sources,
+)
 from flexcore.config.spec import SCHEMA_VERSION, FlowsheetSpec, SourceRef
 from flexcore.exceptions import FlexConfigError
 
@@ -299,7 +304,9 @@ def test_load_spec_rejects_bad_price_file_contents(tmp_path, text, suffix):
 @pytest.mark.parametrize("dated", [True, False])
 @pytest.mark.parametrize("header", [True, False])
 @pytest.mark.parametrize("offset", [0, 1])
-def test_load_spec_checks_price_csv_timestamps(tmp_path, dated, header, offset):
+def test_load_spec_checks_price_csv_shape_without_time_alignment(
+    tmp_path, dated, header, offset
+):
     start = datetime.datetime(2025, 1, 1) + datetime.timedelta(hours=offset)
     rows = ["timestamp,value" if dated else "value"] if header else []
     rows.extend(
@@ -309,10 +316,131 @@ def test_load_spec_checks_price_csv_timestamps(tmp_path, dated, header, offset):
     path = tmp_path / "prices.csv"
     path.write_text("\n".join(rows))
     data = spec_dict(costing({"$source": str(path)}))
-    if dated and offset:
-        with pytest.raises(FlexConfigError, match="prices.csv.*spec time"):
-            load_spec(data)
+    loaded = load_spec(data)
+    price = loaded.of_kind("costing")[0].energy_prices["electrical"]
+    assert price.value.source == str(path)
+
+
+def _dr_program_data():
+    return {
+        "events": [
+            {
+                "event_date": "2025-01-01",
+                "start_hour": 12,
+                "duration_hours": 1,
+                "baseline_days": ["2024-12-31"],
+                "bid_capacity_kW": 10,
+                "capacity_price": 1,
+            }
+        ],
+        "historical_power": {
+            "start": "2024-12-31",
+            "time_step_minutes": 60,
+            "values_kW": [10.0] * 24,
+        },
+        "baseline": {"method": "fixed_level", "firm_level_kW": 10},
+        "payment": {"kind": "capacity", "payout": 1},
+    }
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("events_only", [True, False])
+def test_load_spec_combines_dr_files_without_changing_references(tmp_path, events_only):
+    program = _dr_program_data()
+    folder = tmp_path / "price"
+    folder.mkdir()
+    file_part = (
+        program.pop("events")
+        if events_only
+        else {"historical_power": program.pop("historical_power")}
+    )
+    if not events_only:
+        file_part["historical_power"]["values_kW"] = {"$source": "history.csv"}
+        (folder / "history.csv").write_text("value\n" + "10\n" * 24)
     else:
-        loaded = load_spec(data)
-        price = loaded.of_kind("costing")[0].energy_prices["electrical"]
-        assert price.value.source == str(path)
+        program["historical_power"]["values_kW"] = {"$source": "meter.csv"}
+        (tmp_path / "meter.csv").write_text("10\n" * 24)
+    (folder / "dr.json").write_text(json.dumps(file_part))
+    element = costing(0.1)
+    element["dr"] = {"$source": "price/dr.json", **program}
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(spec_dict(element)))
+    before = path.read_text()
+    loaded = load_spec(path)
+    assert loaded.of_kind("costing")[0].dr.source == "price/dr.json"
+    assert path.read_text() == before
+    expected = FlowsheetSpec.model_validate(spec_dict(element))
+    assert loaded.of_kind("costing")[0].dr == expected.of_kind("costing")[0].dr
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("case", "filename"),
+    [
+        ("missing", "dr.json"),
+        ("bad_json", "dr.json"),
+        ("invalid", "dr.json"),
+        ("duplicate", "dr.json"),
+        ("missing_history", "history.csv"),
+        ("bad_history", "history.csv"),
+    ],
+)
+def test_load_spec_rejects_bad_dr_files(tmp_path, case, filename):
+    program = _dr_program_data()
+    file_part = copy.deepcopy(program)
+    inline = {}
+    if case == "duplicate":
+        inline["baseline"] = program["baseline"]
+    elif case == "invalid":
+        file_part["events"] = []
+    elif case in ("missing_history", "bad_history"):
+        file_part["historical_power"]["values_kW"] = {"$source": "history.csv"}
+        if case == "bad_history":
+            (tmp_path / "history.csv").write_text("a,b,c\n1,2,3\n")
+    if case != "missing":
+        (tmp_path / "dr.json").write_text(
+            "not json" if case == "bad_json" else json.dumps(file_part)
+        )
+    element = costing(0.1)
+    element["dr"] = {"$source": "dr.json", **inline}
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(spec_dict(element)))
+    with pytest.raises(FlexConfigError, match=filename) as exc:
+        load_spec(path)
+    assert exc.value.field.startswith("costing.dr")
+    assert exc.value.field in str(exc.value)
+    if case == "duplicate":
+        assert exc.value.field == "costing.dr.baseline"
+
+
+@pytest.mark.unit
+def test_core_dr_resolver_uses_optional_history_time_callback(tmp_path, monkeypatch):
+    import builtins
+
+    original_import = builtins.__import__
+
+    def reject_model_imports(name, *args, **kwargs):
+        if name.split(".")[0] in {"eeco", "pyomo", "flexops"}:
+            pytest.fail(f"core DR resolver must not import {name}")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", reject_model_imports)
+    program = _dr_program_data()
+    history = tmp_path / "history.csv"
+    history.write_text("2025-01-01T00:00,10\n2025-01-01T01:00,10\n")
+    program["historical_power"]["values_kW"] = {"$source": str(history)}
+    # CSV shape and DRConfig are valid; alignment with history.start is not.
+    element = costing(0.1)
+    element["dr"] = program
+    assert load_spec(spec_dict(element)).of_kind("costing")[0].dr is not None
+    resolved = resolve_dr_program(program)
+    seen = []
+    checked = resolve_dr_program(
+        program,
+        check_time=lambda power, time, source: seen.append((power, time, source)),
+    )
+    assert checked == resolved
+    assert len(seen) == 1
+    assert seen[0][0] == resolved.historical_power
+    assert seen[0][1].start_date == "2025-01-01T00:00:00"
+    assert seen[0][2] == str(history)

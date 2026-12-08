@@ -15,7 +15,6 @@ import datetime
 import gzip
 import io
 import json
-import math
 import re
 import warnings
 from collections.abc import Callable, Mapping
@@ -24,7 +23,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from flexcore.config.layout import ConfigLayout, spec_file
-from flexcore.config.schema import PriceSpec, TimeConfig
+from flexcore.config.schema import DRConfig, HistoricalPower, PriceSpec, TimeConfig
 from flexcore.config.spec import (
     KINDS,
     SCHEMA_VERSION,
@@ -483,39 +482,103 @@ def resolve_sources(value, base_dir, check_time: TimeCheck | None = None):
     return value
 
 
-def _check_price_time(time: TimeConfig, source: str, expected: TimeConfig) -> None:
-    """Check a dated price source against the time points defined in the spec."""
-    from pint import PintError, Quantity
+def _program_part(data, where: str) -> dict:
+    """Return one part of a DR program as a dict of its top-level fields.
 
-    try:
-        matches = (
-            datetime.datetime.fromisoformat(time.start_date)
-            == datetime.datetime.fromisoformat(expected.start_date)
-            and datetime.datetime.fromisoformat(time.end_date)
-            == datetime.datetime.fromisoformat(expected.end_date)
-            and math.isclose(
-                Quantity(time.time_step).to("seconds").magnitude,
-                Quantity(expected.time_step).to("seconds").magnitude,
-            )
-        )
-    except (PintError, ValueError, TypeError) as exc:
-        raise FlexConfigError(
-            f"Cannot check the time points of {source!r}: {exc}", field="$source"
-        ) from exc
-    if matches:
-        return
+    Args:
+        data: A ``DRConfig``, a mapping of some of its fields, or a list, which
+            is taken as the program's events.
+        where: Where the part came from, for error messages.
+
+    Raises:
+        FlexConfigError: If ``data`` is none of these.
+    """
+    if isinstance(data, DRConfig):
+        return data.model_dump()
+    if isinstance(data, list):
+        return {"events": data}
+    if isinstance(data, Mapping):
+        return dict(data)
     raise FlexConfigError(
-        f"The series in {source!r} runs from {time.start_date} to {time.end_date} "
-        f"in steps of {time.time_step}, but the spec time runs from "
-        f"{expected.start_date} to {expected.end_date} in steps of "
-        f"{expected.time_step}. Regenerate the series for the spec's time element.",
-        field="$source",
-        value=source,
+        f"{where} must hold a demand-response program (an object with any of "
+        "events, historical_power, baseline and payment) or a list of events; got "
+        f"{type(data).__name__}.",
+        field="demand_response",
     )
 
 
+def resolve_dr_program(
+    demand_response=None,
+    dr_file=None,
+    check_time: Callable[[HistoricalPower, TimeConfig, str], None] | None = None,
+    *,
+    base_dir=None,
+) -> DRConfig | None:
+    """Assemble a demand-response program from a DR file and inline data.
+
+    A program can be written whole in either place or split between them: the
+    file holds some of the program's top-level fields (a JSON list in the file is
+    its events) and ``demand_response`` the rest. ``$source`` references are
+    read, those in the file against the file's directory. A meter history read
+    from a dated file is checked against ``historical_power`` only when a
+    ``check_time`` callback is supplied.
+
+    Args:
+        demand_response: A ``DRConfig``, a mapping of some or all of its fields,
+            or None.
+        dr_file: Path of a DR JSON file, or None.
+        check_time: Called with the validated history, each dated file's time,
+            and its path. None leaves time alignment to the model build.
+        base_dir: Directory for inline file references, or None.
+
+    Returns:
+        The validated program, or None if neither part is given.
+
+    Raises:
+        FlexConfigError: If the file cannot be read, a field is given in both
+            places, the assembled program is invalid, or a dated meter history
+            does not match ``historical_power``.
+    """
+    if demand_response is None and dr_file is None:
+        return None
+    parts = []
+    if dr_file is not None:
+        path = Path(dr_file)
+        data = read_source(str(path), None)
+        parts.append((_program_part(data, f"dr_file {str(path)!r}"), path.parent))
+    if demand_response is not None:
+        parts.append((_program_part(demand_response, "demand_response"), base_dir))
+
+    merged: dict = {}
+    dated: list[tuple[TimeConfig, str]] = []
+    for part, base_dir in parts:
+        for key in sorted(part.keys() & merged.keys()):
+            raise FlexConfigError(
+                f"demand-response field {key!r} is given both in dr_file "
+                f"{str(dr_file)!r} and inline; give it in one place.",
+                field=f"demand_response.{key}",
+            )
+        merged.update(
+            resolve_sources(
+                part, base_dir, lambda time, source: dated.append((time, source))
+            )
+        )
+    try:
+        program = DRConfig.model_validate(merged)
+    except ValueError as exc:
+        where = "" if dr_file is None else f" (with dr_file {str(dr_file)!r})"
+        raise FlexConfigError(
+            f"The demand-response program{where} is not valid: {exc}",
+            field="demand_response",
+        ) from exc
+    if check_time is not None:
+        for time, source in dated:
+            check_time(program.historical_power, time, source)
+    return program
+
+
 def _check_costing_files(spec: FlowsheetSpec) -> None:
-    """Check tariff paths and sourced prices without reading tariff contents."""
+    """Check costing references and structure without importing EECO."""
 
     def tariff_files(value, field):
         if isinstance(value, str):
@@ -533,7 +596,6 @@ def _check_costing_files(spec: FlowsheetSpec) -> None:
             for key, item in value.items():
                 tariff_files(item, f"{field}.{key}")
 
-    expected = spec.of_kind("time")[0]
     for element in spec.of_kind("costing"):
         tariff_files(
             element.model_dump()["tariff_source"], f"{element.name}.tariff_source"
@@ -545,11 +607,7 @@ def _check_costing_files(spec: FlowsheetSpec) -> None:
                 field = f"{element.name}.{kind}.{name}.value.$source"
                 path = resolve_source_path(price.value.source, spec._base_dir)
                 try:
-                    values = resolve_sources(
-                        price.value,
-                        spec._base_dir,
-                        lambda time, source: _check_price_time(time, source, expected),
-                    )
+                    values = resolve_sources(price.value, spec._base_dir)
                     PriceSpec.model_validate({**price.model_dump(), "value": values})
                 except (FlexConfigError, ValueError, TypeError) as exc:
                     raise FlexConfigError(
@@ -557,6 +615,30 @@ def _check_costing_files(spec: FlowsheetSpec) -> None:
                         field=field,
                         value=price.value.source,
                     ) from exc
+
+        if element.dr is not None:
+            inline = element.dr.model_dump(by_alias=True, exclude_unset=True)
+            source = inline.pop("$source", None)
+            dr_file = (
+                resolve_source_path(source, spec._base_dir)
+                if source is not None
+                else None
+            )
+            try:
+                resolve_dr_program(inline or None, dr_file, base_dir=spec._base_dir)
+            except FlexConfigError as exc:
+                suffix = (exc.field or "demand_response").removeprefix(
+                    "demand_response"
+                )
+                field = f"{element.name}.dr"
+                if suffix.startswith("."):
+                    field += suffix
+                elif suffix == "$source":
+                    field += ".$source"
+                where = f" in {dr_file}" if dr_file is not None else ""
+                raise FlexConfigError(
+                    f"{field}{where}: {exc}", field=field, value=exc.value
+                ) from exc
 
 
 def load_spec(source) -> FlowsheetSpec:
