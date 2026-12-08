@@ -305,6 +305,53 @@ def test_a_model_with_no_utility_resource_bills_unit_draws_as_before():
     assert "blower.power_electrical" in str(con.body)
 
 
+@pytest.mark.component
+@pytest.mark.needs_highs
+def test_an_island_with_no_meter_needs_no_electricity_price():
+    """No electricity resource has a meter, so nothing is bought or billed."""
+    m = pyo.ConcreteModel()
+    m.time_block = TimeBlock(
+        start_date="2025-07-08",
+        end_date=f"2025-07-08T{_HOURS:02d}:00",
+        time_step=1 * pyunits.hr,
+    )
+    m.power = SimpleUtility(resource="electricity")
+    # a gas price only: the plant buys gas, never grid power
+    m.costing = FlexCosting(
+        time_block=m.time_block,
+        energy_prices={"natural_gas": 0.25 * _USD / pyunits.m**3},
+    )
+    m.plant = PlantBlock(time_block=m.time_block)
+    _site(m, chp_kw=600.0, meter=None)
+
+    _finish(m)
+
+    assert pyo.value(m.costing.opex.electricity_cost) == pytest.approx(0.0)
+    assert _hourly(m.plant.chp.power_electrical) == pytest.approx([-500.0] * _HOURS)
+
+
+@pytest.mark.unit
+def test_a_metered_plant_with_no_price_still_raises():
+    m = pyo.ConcreteModel()
+    m.time_block = TimeBlock(
+        start_date="2025-07-08",
+        end_date=f"2025-07-08T{_HOURS:02d}:00",
+        time_step=1 * pyunits.hr,
+    )
+    m.power = SimpleUtility(resource="electricity")
+    # a gas price only: the plant buys gas, never grid power
+    m.costing = FlexCosting(
+        time_block=m.time_block,
+        energy_prices={"natural_gas": 0.25 * _USD / pyunits.m**3},
+    )
+    m.plant = PlantBlock(time_block=m.time_block)
+    _site(m, chp_kw=350.0)
+    pyo.TransformationFactory("network.expand_arcs").apply_to(m)
+
+    with pytest.raises(FlexConfigError, match="Nothing prices the 'electrical'"):
+        m.costing.cost_process()
+
+
 @pytest.mark.unit
 def test_a_meter_on_a_material_stream_is_refused():
     m = _model()

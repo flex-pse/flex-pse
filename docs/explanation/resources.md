@@ -207,7 +207,8 @@ Power made and used on site never reaches the tariff. An on-site plant is costed
 through its own inputs instead: a CHP on natural gas draws from a metered gas
 resource billed on the gas tariff, and a CHP on digester biogas, a material stream,
 has no tariff at all, only its O&M as a scalar cost. A fuel whose resources have no
-meter isn't billed and needs no price.
+meter isn't billed and needs no price, and neither does electricity when no
+electricity resource has a meter: an island buys nothing from the grid.
 
 | Hour | kW |
 | --- | --- |

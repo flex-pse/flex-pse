@@ -1062,11 +1062,23 @@ class FlexCostingData(FlowsheetCostingBlockData):
         opex = self.opex
 
         # --- electricity: a native price, or EECO against the tariff --------
-        self._require_priced("electrical", _ELECTRIC)
         opex.electricity_cost = pyo.Var(
             initialize=0.0, units=cur, doc="Electricity cost (base currency)."
         )
-        if "electrical" in self._prices:
+        # An island, electricity resources with no meter, never buys from the grid,
+        # so it needs no price and costs nothing.
+        nodes = getattr(self, "_utility_nodes", {}).get(nm.ELECTRICITY_RESOURCE, [])
+        island = bool(nodes) and not any(node.metered for node in nodes)
+        unpriced = (
+            "electrical" not in self._prices and _ELECTRIC not in self._tariff_utilities
+        )
+        if not (island and unpriced):
+            self._require_priced("electrical", _ELECTRIC)
+        if island and unpriced:
+            opex.eq_electricity_cost = pyo.Constraint(
+                expr=opex.electricity_cost == 0 * cur
+            )
+        elif "electrical" in self._prices:
             opex.eq_electricity_cost = pyo.Constraint(
                 expr=opex.electricity_cost
                 == self._native_cost(
