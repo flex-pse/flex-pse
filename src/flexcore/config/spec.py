@@ -859,6 +859,8 @@ class FlowsheetSpec(_StrictModel):
     )
 
     _base_dir: Path | None = PrivateAttr(default=None)
+    _source_root: Path | None = PrivateAttr(default=None)
+    _temporary_directory: Any = PrivateAttr(default=None)
 
     def of_kind(self, *kinds: str) -> list:
         """Return the elements of the given kinds, in file order."""

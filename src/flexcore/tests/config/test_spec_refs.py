@@ -261,9 +261,7 @@ def test_load_spec_does_not_read_tariff_contents_or_import_eeco(tmp_path, monkey
         path.write_text(json.dumps(data))
         assert load_spec(path).of_kind("costing")[0].tariff_source is not None
     prices = tmp_path / "prices.csv"
-    prices.write_text("\n".join(
-        f"2025-01-01T{hour:02d}:00,0.1" for hour in range(24)
-    ))
+    prices.write_text("\n".join(f"2025-01-01T{hour:02d}:00,0.1" for hour in range(24)))
     load_spec(spec_dict(costing({"$source": str(prices)})))
 
 

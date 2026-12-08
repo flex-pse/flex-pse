@@ -4,6 +4,7 @@ import gzip
 import json
 import math
 import re
+import shutil
 import warnings
 from collections.abc import Mapping
 from pathlib import Path
@@ -118,6 +119,26 @@ def emit_model(
             )
         layout = ConfigLayout(config_dir)
         relative_to = layout.root
+    original = getattr(model, "_flex_spec", None)
+    zip_source = (
+        original
+        if original is not None and original._temporary_directory is not None
+        else None
+    )
+    if zip_source is not None:
+        zip_root = Path(zip_source._temporary_directory.name)
+        zip_base = zip_root
+        if not (zip_base / "config.json").is_file():
+            zip_base = next(
+                path for path in zip_root.iterdir() if (path / "config.json").is_file()
+            )
+    if layout is not None and zip_source is not None:
+        for source in list(zip_base.rglob("*")):
+            if source.is_file() and source != zip_base / "config.json":
+                target = layout.root / source.relative_to(zip_base)
+                if target.resolve() != source.resolve():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source, target)
     packages, costings = {}, {}
     for block in model.component_objects(pyo.Block, descend_into=False):
         if isinstance(block, FlexCosting):
@@ -153,13 +174,47 @@ def emit_model(
     _reference_sources(model, unit_elements, sources or {}, base_dir)
     elements += _state_elements(model, elements, base_dir)
     _offload(elements, data_dir, inline_limit, base_dir, layout)
+    if layout is not None and zip_source is not None:
+        elements = _zip_references(
+            [element.model_dump(by_alias=True) for element in elements],
+            zip_base,
+        )
     spec = FlowsheetSpec(
         schema_version=SCHEMA_VERSION, name=model.name, elements=elements
     )
     spec._base_dir = None if base_dir is None else Path(base_dir)
+    if zip_source is not None and (
+        layout is None or layout.root.resolve().is_relative_to(zip_root)
+    ):
+        spec._temporary_directory = zip_source._temporary_directory
     if check:
         _check(model, spec)
     return spec
+
+
+def _zip_references(value, base: Path, tariff=False):
+    """Rebase retained ZIP references after copying them to a config folder."""
+
+    def path(source):
+        original = Path(source)
+        if original.is_absolute() and original.resolve().is_relative_to(base.resolve()):
+            return original.resolve().relative_to(base.resolve()).as_posix()
+        return source
+
+    if isinstance(value, dict):
+        if tariff and "tariff_data" in value:
+            return value
+        return {
+            key: (
+                path(item)
+                if key == "$source"
+                else _zip_references(item, base, tariff or key == "tariff_source")
+            )
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_zip_references(item, base, tariff) for item in value]
+    return path(value) if tariff and isinstance(value, str) else value
 
 
 def _reference_sources(model, unit_elements: dict, sources, base_dir) -> None:

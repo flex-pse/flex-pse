@@ -1,9 +1,11 @@
 """build_model: the config-driven path equals the imperative one."""
 
 import datetime
+import gc
 import gzip
 import json
 import warnings
+import zipfile
 from pathlib import Path
 
 import pyomo.environ as pyo
@@ -12,7 +14,7 @@ from pyomo.environ import units as pyunits
 from pyomo.network import Arc
 from pyomo.opt import assert_optimal_termination
 
-from flexcore.config.io import load_spec
+from flexcore.config.io import dump_spec, load_spec
 from flexcore.config.spec import SCHEMA_VERSION, DispatchElement, UnfixElement
 from flexcore.exceptions import FlexConfigError, FlexEmitWarning
 from flexcore.solvers import ProblemClass, classify, get_solver
@@ -208,6 +210,61 @@ def test_build_model_loads_a_dr_program_split_across_a_config_folder(tmp_path):
     assert dr.source == "price/dr_events.json"
     assert dr.events is None
     assert dr.historical_power.values_kW.source == "price/history.csv"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("prefix", ["", "folder/"])
+def test_zip_config_builds_and_emits_an_independent_folder(tmp_path, prefix):
+    source = tmp_path / "source"
+    source.mkdir()
+    _dr_config_folder(source)
+    archive_path = tmp_path / "config.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        for path in source.rglob("*"):
+            if path.is_file():
+                archive.write(path, prefix + path.relative_to(source).as_posix())
+    model = build_model(archive_path)
+    root = Path(model._flex_spec._temporary_directory.name)
+    expected = model.costing.dr_program
+    output = tmp_path / "output"
+    emitted = emit_model(model, config_dir=output, check=False)
+    dump_spec(emitted, output)
+    costing = emitted.of_kind("costing")[0]
+    assert costing.tariff_source == "price/tariff.json"
+    assert costing.dr.source == "price/dr_events.json"
+    assert costing.dr.historical_power.values_kW.source == "price/history.csv"
+    del model
+    gc.collect()
+    assert not root.exists()
+    assert build_model(output).costing.dr_program == expected
+
+
+@pytest.mark.unit
+def test_emitted_in_memory_spec_keeps_zip_files_alive(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    _dr_config_folder(source)
+    archive_path = tmp_path / "config.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        for path in source.rglob("*"):
+            if path.is_file():
+                archive.write(path, path.relative_to(source).as_posix())
+    model = build_model(archive_path)
+    root = Path(model._flex_spec._temporary_directory.name)
+    emitted = emit_model(model, check=False)
+    del model
+    gc.collect()
+    assert root.exists()
+    assert load_spec(emitted) is emitted
+    rebuilt = build_model(emitted)
+    output = tmp_path / "saved"
+    saved = emit_model(rebuilt, config_dir=output, check=False)
+    dump_spec(saved, output)
+    del rebuilt
+    del emitted
+    gc.collect()
+    assert not root.exists()
+    assert build_model(output).costing.dr_program is not None
 
 
 @pytest.mark.unit

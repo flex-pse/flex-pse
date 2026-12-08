@@ -16,9 +16,13 @@ import gzip
 import io
 import json
 import re
+import stat
+import tempfile
 import warnings
+import zipfile
+import zlib
 from collections.abc import Callable, Mapping
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from pydantic import ValidationError
 
@@ -255,18 +259,28 @@ def _read(path: Path) -> dict:
     return data
 
 
-def resolve_source_path(source: str, base_dir) -> Path:
+def resolve_source_path(source: str, base_dir, *, root=None, field="$source") -> Path:
     """Resolve a config-relative path against the config file's directory.
 
     Args:
         source: The path as written in the config.
         base_dir: The config file's directory, or None for the working directory.
+        root: Optional boundary for references loaded from an archive.
+        field: The spec field to name if a reference escapes that boundary.
 
     Returns:
         The path itself if absolute or ``base_dir`` is None, else ``base_dir / source``.
     """
     path = Path(source)
-    return path if base_dir is None or path.is_absolute() else Path(base_dir) / path
+    path = path if base_dir is None or path.is_absolute() else Path(base_dir) / path
+    if root is not None and not path.resolve().is_relative_to(Path(root).resolve()):
+        raise FlexConfigError(
+            f"{field}: reference {source!r} resolves outside the unpacked ZIP "
+            f"folder {root}.",
+            field=field,
+            value=source,
+        )
+    return path
 
 
 def _csv_number(cell: str, source: str, row: int) -> float:
@@ -373,7 +387,7 @@ def _read_csv_source(text: str, source: str):
     }
 
 
-def read_source(source: str, base_dir):
+def read_source(source: str, base_dir, *, root=None, field="$source"):
     """Read the data a ``$source`` reference names.
 
     Args:
@@ -381,6 +395,8 @@ def read_source(source: str, base_dir):
             one column of values, or ``timestamp,value`` rows (see
             :func:`resolve_sources`), each with an optional header row.
         base_dir: Directory a relative path resolves against, or None.
+        root: Optional archive boundary, checked before reading the file.
+        field: Spec field to name if the path escapes the archive.
 
     Returns:
         The parsed data: JSON data, a CSV's values, or a time series document for
@@ -390,13 +406,13 @@ def read_source(source: str, base_dir):
         FlexConfigError: If the file has another suffix, cannot be read, or is a
             CSV that does not parse.
     """
-    path = resolve_source_path(source, base_dir)
+    path = resolve_source_path(source, base_dir, root=root, field=field)
     name = path.name.lower()
     if not name.endswith((".json", ".json.gz", ".csv")):
         raise FlexConfigError(
             f"Unsupported $source format for {source!r}. Use a .json, .json.gz or "
             ".csv file.",
-            field="$source",
+            field=field,
             value=source,
         )
     try:
@@ -407,7 +423,7 @@ def read_source(source: str, base_dir):
     except (OSError, ValueError, EOFError) as exc:
         raise FlexConfigError(
             f"Could not read the $source file {path}: {exc}.",
-            field="$source",
+            field=field,
             value=source,
         ) from exc
 
@@ -444,7 +460,9 @@ def _series_values(data, source: str, check_time: TimeCheck | None):
     return data["values"]
 
 
-def resolve_sources(value, base_dir, check_time: TimeCheck | None = None):
+def resolve_sources(
+    value, base_dir, check_time: TimeCheck | None = None, *, root=None, field=None
+):
     """Replace every ``$source`` reference in ``value`` with the data it names.
 
     A file may hold a time series document, ``{"time": {...}, "values": [...]}``,
@@ -459,6 +477,8 @@ def resolve_sources(value, base_dir, check_time: TimeCheck | None = None):
         base_dir: Directory a relative path resolves against, or None.
         check_time: Called with each document's time and path, to refuse a series
             made for other time points. None skips the check.
+        root: Optional archive boundary for every resolved reference.
+        field: Spec field prefix for reference errors.
 
     Returns:
         ``value`` with each reference replaced; the input is not mutated.
@@ -472,13 +492,34 @@ def resolve_sources(value, base_dir, check_time: TimeCheck | None = None):
     if isinstance(value, dict):
         if set(value) == {"$source"}:
             source = value["$source"]
-            return _series_values(read_source(source, base_dir), source, check_time)
+            data = read_source(
+                source,
+                base_dir,
+                root=root,
+                field=f"{field}.$source" if field else "$source",
+            )
+            return _series_values(data, source, check_time)
         return {
-            key: resolve_sources(item, base_dir, check_time)
+            key: resolve_sources(
+                item,
+                base_dir,
+                check_time,
+                root=root,
+                field=f"{field}.{key}" if field else None,
+            )
             for key, item in value.items()
         }
     if isinstance(value, list):
-        return [resolve_sources(item, base_dir, check_time) for item in value]
+        return [
+            resolve_sources(
+                item,
+                base_dir,
+                check_time,
+                root=root,
+                field=f"{field}.{index}" if field else None,
+            )
+            for index, item in enumerate(value)
+        ]
     return value
 
 
@@ -513,6 +554,7 @@ def resolve_dr_program(
     check_time: Callable[[HistoricalPower, TimeConfig, str], None] | None = None,
     *,
     base_dir=None,
+    root=None,
 ) -> DRConfig | None:
     """Assemble a demand-response program from a DR file and inline data.
 
@@ -530,6 +572,7 @@ def resolve_dr_program(
         check_time: Called with the validated history, each dated file's time,
             and its path. None leaves time alignment to the model build.
         base_dir: Directory for inline file references, or None.
+        root: Optional archive boundary for the program and its references.
 
     Returns:
         The validated program, or None if neither part is given.
@@ -544,7 +587,7 @@ def resolve_dr_program(
     parts = []
     if dr_file is not None:
         path = Path(dr_file)
-        data = read_source(str(path), None)
+        data = read_source(str(path), None, root=root, field="demand_response.$source")
         parts.append((_program_part(data, f"dr_file {str(path)!r}"), path.parent))
     if demand_response is not None:
         parts.append((_program_part(demand_response, "demand_response"), base_dir))
@@ -560,7 +603,11 @@ def resolve_dr_program(
             )
         merged.update(
             resolve_sources(
-                part, base_dir, lambda time, source: dated.append((time, source))
+                part,
+                base_dir,
+                lambda time, source: dated.append((time, source)),
+                root=root,
+                field="demand_response",
             )
         )
     try:
@@ -582,7 +629,9 @@ def _check_costing_files(spec: FlowsheetSpec) -> None:
 
     def tariff_files(value, field):
         if isinstance(value, str):
-            path = resolve_source_path(value, spec._base_dir)
+            path = resolve_source_path(
+                value, spec._base_dir, root=spec._source_root, field=field
+            )
             if not path.is_file():
                 raise FlexConfigError(
                     f"{field}: referenced tariff file {path} does not exist.",
@@ -605,9 +654,19 @@ def _check_costing_files(spec: FlowsheetSpec) -> None:
                 if not isinstance(price.value, SourceRef):
                     continue
                 field = f"{element.name}.{kind}.{name}.value.$source"
-                path = resolve_source_path(price.value.source, spec._base_dir)
+                path = resolve_source_path(
+                    price.value.source,
+                    spec._base_dir,
+                    root=spec._source_root,
+                    field=field,
+                )
                 try:
-                    values = resolve_sources(price.value, spec._base_dir)
+                    values = resolve_sources(
+                        price.value,
+                        spec._base_dir,
+                        root=spec._source_root,
+                        field=f"{element.name}.{kind}.{name}.value",
+                    )
                     PriceSpec.model_validate({**price.model_dump(), "value": values})
                 except (FlexConfigError, ValueError, TypeError) as exc:
                     raise FlexConfigError(
@@ -620,12 +679,22 @@ def _check_costing_files(spec: FlowsheetSpec) -> None:
             inline = element.dr.model_dump(by_alias=True, exclude_unset=True)
             source = inline.pop("$source", None)
             dr_file = (
-                resolve_source_path(source, spec._base_dir)
+                resolve_source_path(
+                    source,
+                    spec._base_dir,
+                    root=spec._source_root,
+                    field=f"{element.name}.dr.$source",
+                )
                 if source is not None
                 else None
             )
             try:
-                resolve_dr_program(inline or None, dr_file, base_dir=spec._base_dir)
+                resolve_dr_program(
+                    inline or None,
+                    dr_file,
+                    base_dir=spec._base_dir,
+                    root=spec._source_root,
+                )
             except FlexConfigError as exc:
                 suffix = (exc.field or "demand_response").removeprefix(
                     "demand_response"
@@ -640,13 +709,140 @@ def _check_costing_files(spec: FlowsheetSpec) -> None:
                     f"{field}{where}: {exc}", field=field, value=exc.value
                 ) from exc
 
+    if spec._source_root is not None:
+        _check_archive_references(
+            spec.model_dump(by_alias=True),
+            spec._base_dir,
+            spec._source_root,
+            "spec",
+            set(),
+        )
 
-def load_spec(source) -> FlowsheetSpec:
+
+_MAX_ZIP_ENTRIES = 10_000
+_MAX_ZIP_BYTES = 256 * 1024 * 1024
+
+
+def _extract_zip(archive: zipfile.ZipFile, root: Path) -> None:
+    """Validate every entry before extracting, with a streamed byte limit."""
+    entries = archive.infolist()
+    if len(entries) > _MAX_ZIP_ENTRIES:
+        raise FlexConfigError("ZIP has too many entries.", field="zip")
+    names = set()
+    for entry in entries:
+        name = entry.orig_filename
+        path = PurePosixPath(name)
+        if (
+            not name
+            or "\x00" in name
+            or path.is_absolute()
+            or PureWindowsPath(name).drive
+            or "\\" in name
+            or ".." in path.parts
+            or any(re.match(r"^[A-Za-z]:", part) for part in path.parts)
+        ):
+            raise FlexConfigError(
+                f"Unsafe ZIP entry {name!r}.", field="zip", value=name
+            )
+        if stat.S_ISLNK(entry.external_attr >> 16):
+            raise FlexConfigError(f"ZIP symlink {name!r} is not allowed.", field="zip")
+        if path in names:
+            raise FlexConfigError(f"Duplicate ZIP entry {name!r}.", field="zip")
+        names.add(path)
+    if sum(entry.file_size for entry in entries) > _MAX_ZIP_BYTES:
+        raise FlexConfigError("ZIP unpacked size exceeds the byte limit.", field="zip")
+
+    total = 0
+    for entry in entries:
+        target = root / entry.filename
+        if entry.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with archive.open(entry.filename) as source, target.open("xb") as destination:
+            while chunk := source.read(min(64 * 1024, _MAX_ZIP_BYTES - total + 1)):
+                total += len(chunk)
+                if total > _MAX_ZIP_BYTES:
+                    raise FlexConfigError(
+                        "ZIP unpacked size exceeds the byte limit while extracting.",
+                        field="zip",
+                    )
+                destination.write(chunk)
+
+
+def _load_zip_spec(path: Path) -> FlowsheetSpec:
+    """Retain a safely unpacked config folder for as long as its spec lives."""
+    temporary = tempfile.TemporaryDirectory(prefix="flex-pse-")
+    root = Path(temporary.name)
+    try:
+        try:
+            with zipfile.ZipFile(path) as archive:
+                _extract_zip(archive, root)
+        except (
+            OSError,
+            zipfile.BadZipFile,
+            RuntimeError,
+            NotImplementedError,
+            zlib.error,
+        ) as exc:
+            raise FlexConfigError(
+                f"Could not unpack ZIP {path}: {exc}", field="zip", value=str(path)
+            ) from exc
+        folder = root
+        if not (folder / "config.json").is_file():
+            children = list(root.iterdir())
+            if len(children) == 1 and children[0].is_dir():
+                folder = children[0]
+            if not (folder / "config.json").is_file():
+                raise FlexConfigError(
+                    f"ZIP {path} needs config.json at its root or inside a single "
+                    "top-level folder.",
+                    field="zip",
+                    value=str(path),
+                )
+        spec = load_spec(folder, _source_root=root)
+        spec._temporary_directory = temporary
+        return spec
+    except BaseException:
+        temporary.cleanup()
+        raise
+
+
+def _check_archive_references(value, base_dir, root, field, active) -> None:
+    """Guard references in every element and in referenced JSON documents."""
+    if isinstance(value, dict):
+        if "$source" in value:
+            source_field = f"{field}.$source"
+            path = resolve_source_path(
+                value["$source"], base_dir, root=root, field=source_field
+            ).resolve()
+            if path in active:
+                raise FlexConfigError(
+                    f"{source_field}: circular file reference to {path}.",
+                    field=source_field,
+                )
+            active.add(path)
+            try:
+                data = read_source(str(path), None, root=root, field=source_field)
+                _check_archive_references(data, path.parent, root, source_field, active)
+            finally:
+                active.remove(path)
+        for key, item in value.items():
+            if key != "$source":
+                _check_archive_references(
+                    item, base_dir, root, f"{field}.{key}", active
+                )
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            _check_archive_references(item, base_dir, root, f"{field}.{index}", active)
+
+
+def load_spec(source, *, _source_root=None) -> FlowsheetSpec:
     """Load and validate a flat spec.
 
     Args:
-        source: A ``.json`` path, a config folder holding ``config.json``
-            (see :mod:`flexcore.config.layout`), a parsed mapping (not
+        source: A ``.json`` path, a ``.zip`` archive, a config folder holding
+            ``config.json`` (see :mod:`flexcore.config.layout`), a parsed mapping (not
             mutated), or a :class:`~flexcore.config.spec.FlowsheetSpec`
             (returned as is).
 
@@ -667,6 +863,8 @@ def load_spec(source) -> FlowsheetSpec:
         path = Path(source)
         if path.is_dir():
             path = spec_file(path)
+        elif path.suffix.lower() == ".zip":
+            return _load_zip_spec(path)
         data, name, base_dir = _read(path), str(path), path.parent
 
     version = data.get("schema_version")
@@ -703,6 +901,7 @@ def load_spec(source) -> FlowsheetSpec:
     except ValidationError as exc:
         raise FlexConfigError(_format_validation_error(exc)) from exc
     spec._base_dir = base_dir
+    spec._source_root = _source_root
     _check_costing_files(spec)
     return spec
 

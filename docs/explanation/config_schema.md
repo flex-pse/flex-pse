@@ -221,6 +221,27 @@ and surrogate data to `surrogate/`. Kinds with no subfolder keep their values in
 `build_model("config")` read it. Delete the README's first line to keep your own
 edits to it; otherwise it is rewritten each time the spec is saved.
 
+`load_spec("model.zip")` and `build_model("model.zip")` accept a ZIP containing
+`config.json` at its root or inside a single top-level folder. ZIP loading
+rejects unsafe entry paths, symlinks and duplicate names. Archives are limited
+to 10,000 entries and 256 MiB unpacked, with the byte limit also enforced while
+extracting. File references, including nested `$source` references, must resolve
+inside the unpacked archive.
+
+The temporary folder stays attached to the loaded spec, which a built model
+also retains, and is cleaned up when its last owner is released. References
+remain references, preserving the file/inline split. To save a ZIP-loaded model
+as a normal config folder:
+
+```python
+from flexcore.config.io import dump_spec
+from flexops import build_model, emit_model
+
+model = build_model("model.zip")
+spec = emit_model(model, config_dir="saved")
+dump_spec(spec, "saved")
+```
+
 `sweep/` and `opsdata/` hold the data surrogates are fitted to: sweep results
 and measured plant data. `surrogate/` holds the fit configs, each a
 `flexparameterize.config.ParameterizeConfig` saved as JSON that names the
