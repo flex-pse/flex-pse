@@ -4,6 +4,7 @@ import gzip
 import json
 import math
 import re
+import shutil
 import warnings
 from collections.abc import Mapping
 from pathlib import Path
@@ -118,6 +119,26 @@ def emit_model(
             )
         layout = ConfigLayout(config_dir)
         relative_to = layout.root
+    original = getattr(model, "_flex_spec", None)
+    zip_source = (
+        original
+        if original is not None and original._temporary_directory is not None
+        else None
+    )
+    if zip_source is not None:
+        zip_root = Path(zip_source._temporary_directory.name)
+        zip_base = zip_root
+        if not (zip_base / "config.json").is_file():
+            zip_base = next(
+                path for path in zip_root.iterdir() if (path / "config.json").is_file()
+            )
+    if layout is not None and zip_source is not None:
+        for source in list(zip_base.rglob("*")):
+            if source.is_file() and source != zip_base / "config.json":
+                target = layout.root / source.relative_to(zip_base)
+                if target.resolve() != source.resolve():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source, target)
     packages, costings = {}, {}
     for block in model.component_objects(pyo.Block, descend_into=False):
         if isinstance(block, FlexCosting):
@@ -153,13 +174,47 @@ def emit_model(
     _reference_sources(model, unit_elements, sources or {}, base_dir)
     elements += _state_elements(model, elements, base_dir)
     _offload(elements, data_dir, inline_limit, base_dir, layout)
+    if layout is not None and zip_source is not None:
+        elements = _zip_references(
+            [element.model_dump(by_alias=True) for element in elements],
+            zip_base,
+        )
     spec = FlowsheetSpec(
         schema_version=SCHEMA_VERSION, name=model.name, elements=elements
     )
     spec._base_dir = None if base_dir is None else Path(base_dir)
+    if zip_source is not None and (
+        layout is None or layout.root.resolve().is_relative_to(zip_root)
+    ):
+        spec._temporary_directory = zip_source._temporary_directory
     if check:
         _check(model, spec)
     return spec
+
+
+def _zip_references(value, base: Path, tariff=False):
+    """Rebase retained ZIP references after copying them to a config folder."""
+
+    def path(source):
+        original = Path(source)
+        if original.is_absolute() and original.resolve().is_relative_to(base.resolve()):
+            return original.resolve().relative_to(base.resolve()).as_posix()
+        return source
+
+    if isinstance(value, dict):
+        if tariff and "tariff_data" in value:
+            return value
+        return {
+            key: (
+                path(item)
+                if key == "$source"
+                else _zip_references(item, base, tariff or key == "tariff_source")
+            )
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_zip_references(item, base, tariff) for item in value]
+    return path(value) if tariff and isinstance(value, str) else value
 
 
 def _reference_sources(model, unit_elements: dict, sources, base_dir) -> None:
@@ -273,16 +328,10 @@ def _costing_element(block, relative_to) -> CostingElement:
         The :class:`~flexcore.config.spec.CostingElement`.
 
     Raises:
-        FlexConfigError: If a tariff was passed as an object, or a price has
-            no units.
+        FlexConfigError: If a tariff was passed as a loaded rate_data DataFrame,
+            or a price has no units.
     """
     config = block.config
-    if config.tariff is not None:
-        raise FlexConfigError(
-            "a tariff passed as an object can't be written to a spec; pass "
-            "tariff_file",
-            field="tariff",
-        )
     prices = {"energy_prices": {}, "export_prices": {}}
     for field, entries in prices.items():
         for name, price in (config[field] or {}).items():
@@ -298,23 +347,16 @@ def _costing_element(block, relative_to) -> CostingElement:
                     value=name,
                 )
             entries[name] = SourcedPrice(**data)
-    tariff = config.tariff_file
-    if isinstance(tariff, (list, tuple)):
-        tariff = [_relative_path(item, relative_to) for item in tariff]
-    elif isinstance(tariff, dict):
-        tariff = {k: _relative_path(v, relative_to) for k, v in tariff.items()}
-    else:
-        tariff = _relative_path(tariff, relative_to)
-    events = _relative_path(config.dr_event_file, relative_to)
+    tariff = config.tariff_file if config.tariff is None else config.tariff
     return CostingElement(
         kind="costing",
         name=block.local_name,
-        tariff_source=tariff,
+        tariff_source=_tariff_source(tariff, relative_to),
         energy_prices=prices["energy_prices"] or None,
         export_prices=prices["export_prices"] or None,
         decomposition_type=config.decomposition_type,
         currency=config.currency,
-        dr=None if events is None else {"events_source": events},
+        dr=_dr_source(config.demand_response, config.dr_file, relative_to),
         consumption_estimate=config.consumption_estimate,
         fixed_operating_cost=config.fixed_operating_cost,
         prorate_monthly_charges=config.prorate_monthly_charges,
@@ -322,6 +364,76 @@ def _costing_element(block, relative_to) -> CostingElement:
         discount_rate=config.discount_rate,
         interest_rate=config.interest_rate,
     )
+
+
+def _tariff_source(tariff, relative_to):
+    """Return a configured tariff as a spec's tariff_source.
+
+    Paths are written relative to ``relative_to``; tariff data passed in memory
+    (a ``{"tariff_data": [...]}`` mapping or a list of row records) is written
+    inline.
+
+    Args:
+        tariff: A ``tariff_file``/``tariff`` value of any shape, or None.
+        relative_to: Directory to write paths relative to, or None.
+
+    Raises:
+        FlexConfigError: If a tariff is a loaded rate_data DataFrame, which has
+            no spec form.
+    """
+    if tariff is None:
+        return None
+    if isinstance(tariff, Mapping):
+        if "tariff_data" in tariff:
+            return {"tariff_data": to_jsonable(tariff["tariff_data"], where="tariff")}
+        return {k: _tariff_source(v, relative_to) for k, v in tariff.items()}
+    if isinstance(tariff, (list, tuple)):
+        if tariff and all(isinstance(item, Mapping) for item in tariff):
+            if not any("tariff_data" in item for item in tariff):
+                return {"tariff_data": to_jsonable(list(tariff), where="tariff")}
+        return [_tariff_source(item, relative_to) for item in tariff]
+    if isinstance(tariff, (str, Path)):
+        return _relative_path(tariff, relative_to)
+    raise FlexConfigError(
+        f"a tariff passed as a {type(tariff).__name__} can't be written to a spec; "
+        "pass tariff_file, or the tariff's data as {'tariff_data': [...]}",
+        field="tariff",
+    )
+
+
+def _dr_source(demand_response, dr_file, relative_to):
+    """Return a costing block's demand-response program as a spec's costing.dr.
+
+    Args:
+        demand_response: The configured program or its inline part, or None.
+        dr_file: The configured DR file, or None.
+        relative_to: Directory to write paths relative to, or None.
+
+    Returns:
+        The program as data, a ``$source`` reference to ``dr_file`` beside any
+        inline fields, or None.
+    """
+    if isinstance(demand_response, Mapping):
+        demand_response = _relative_sources(dict(demand_response), relative_to)
+    elif demand_response is not None:
+        demand_response = demand_response.model_dump(mode="json")
+    if dr_file is None:
+        return demand_response
+    return {
+        "$source": _relative_path(dr_file, relative_to),
+        **(demand_response or {}),
+    }
+
+
+def _relative_sources(value, relative_to):
+    """Return ``value`` with every ``$source`` path made relative to ``relative_to``."""
+    if isinstance(value, Mapping):
+        if set(value) == {"$source"}:
+            return {"$source": _relative_path(value["$source"], relative_to)}
+        return {k: _relative_sources(v, relative_to) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_relative_sources(item, relative_to) for item in value]
+    return value
 
 
 def _relative_path(path, relative_to):
@@ -1069,6 +1181,13 @@ def _offload(
                         )
                         if source is not None:
                             price.value = SourceRef(source=source)
+            history = None if element.dr is None else element.dr.historical_power
+            if history is not None and isinstance(history.values_kW, list):
+                source = write(
+                    element.name, "dr.historical_power", history.values_kW, "costing"
+                )
+                if source is not None:
+                    history.values_kW = SourceRef(source=source)
         elif element.kind == "fix" and isinstance(element.value, list):
             source = write(element.variable, "value", element.value, "fix")
             if source is not None:

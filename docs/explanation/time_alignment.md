@@ -129,9 +129,9 @@ prices.index = prices.index - dt
 energy_prices = {"electrical": prices.reindex(time_block.datetime_index).to_numpy()}
 ```
 
-Demand response is not covered by either route yet. `dr_event_file` loads a
-program into a container, but flex-pse builds no demand-response constraints
-or credits from it, and EECO 0.4.2 has no demand-response API.
+Demand response uses EECO 0.5.0's demand-response API. Its meter history and
+model time steps must fit the baseline's settlement interval. See
+{doc}`demand_response` for the alignment rules and baseline-day checks.
 
 ## Lining measured data up with time points
 

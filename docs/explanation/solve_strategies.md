@@ -95,6 +95,11 @@ previous solution to start from. A solver that can't warm start logs a warning
 and solves cold. A warm start only speeds up the search; the problem being
 solved is the same, so falling back never changes the answer.
 
+SCIP is the exception to the flag: Pyomo passes the model's current values to
+SCIP in the `.nl` file it writes, and SCIP tries them as a starting solution on
+every solve. With SCIP, a re-solve starts from the last solution whether or not
+`warmstart=True` is passed.
+
 `RelaxAndFix` does not warm start. Its final stage starts from relaxed,
 fractional values, which make a poor starting incumbent.
 

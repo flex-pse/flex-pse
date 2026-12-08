@@ -138,7 +138,11 @@ and solves cold instead of raising (``flexcore.solvers.registry.WARMSTART_SOLVER
      - solved through the ``appsi_highs`` interface, which accepts it
    * - ``cbc``
      - passed through
-   * - ``scip``, ``ipopt``
+   * - ``scip``
+     - nothing to pass: the ``scip`` interface writes the model's current
+       values into its ``.nl`` file and SCIP starts from them on every solve,
+       with or without ``warmstart=True``
+   * - ``ipopt``, ``pounce``
      - warning, solved cold
 
 An infeasible model returns its results with an ``infeasible`` termination
@@ -185,6 +189,9 @@ elements, in any order. Pydantic is the schema authority, and
    Quantity
    SourceRef
    SourcedPrice
+   SourcedDRConfig
+   SourcedHistoricalPower
+   DRFileRef
 
 .. autodata:: SCHEMA_VERSION
 
@@ -218,7 +225,17 @@ Shared building blocks
    TimeConfig
    CostingConfig
    PriceSpec
+   TariffData
    DRConfig
+   DREvent
+   DRBaseline
+   DRBaselineMethod
+   DRPayment
+   DRPaymentKind
+   DRPaymentRegion
+   DRPaymentBasis
+   DRSettlement
+   HistoricalPower
 
 Config I/O
 ~~~~~~~~~~
