@@ -14,10 +14,10 @@ import numpy as np
 import pandas as pd
 import pyomo.environ as pyo
 
-# One of two EECO imports in the whole codebase (the other being in ``demand_response.py``).
+# One of two EECO imports in the codebase (the other being ``demand_response.py``).
 # The import is soft: EECO is only needed to price a *tariff*. A model with every cost
-# being a flat price (FlexCosting's ``energy_prices``) builds, solves, and reports without
-# it, so ``import flexops`` must not hard-require it.
+# being a flat price (FlexCosting's ``energy_prices``) builds, solves, and reports
+# without it, so ``import flexops`` must not hard-require it.
 # Every function that reaches into eeco calls _require_eeco() first.
 try:
     from eeco import costs as _eeco_costs

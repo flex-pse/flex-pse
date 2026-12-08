@@ -187,6 +187,7 @@ elements, in any order. Pydantic is the schema authority, and
    SourcedPrice
    SourcedDRConfig
    SourcedHistoricalPower
+   DRFileRef
 
 .. autodata:: SCHEMA_VERSION
 
@@ -220,6 +221,7 @@ Shared building blocks
    TimeConfig
    CostingConfig
    PriceSpec
+   TariffData
    DRConfig
    DREvent
    DRBaseline

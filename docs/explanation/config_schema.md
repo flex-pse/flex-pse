@@ -170,7 +170,10 @@ data inline, in the form a tariff JSON file has:
 
 ```json
 {"kind": "costing", "name": "costing",
- "tariff_source": {"tariff_data": [{"utility": "electric", "type": "energy", ...}]}}
+ "tariff_source": {"tariff_data": [{"utility": "electric", "type": "energy",
+   "name": "flat", "month_start": 1, "month_end": 12,
+   "weekday_start": 0, "weekday_end": 6, "hour_start": 0, "hour_end": 24,
+   "charge (metric)": 0.12, "units": "$/kWh"}]}}
 ```
 
 A list of tariffs to merge, or a mapping of utility to tariff, can mix files and

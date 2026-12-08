@@ -399,7 +399,7 @@ def read_source(source: str, base_dir, *, root=None, field="$source"):
         field: Spec field to name if the path escapes the archive.
 
     Returns:
-        The parsed data: JSON data, a CSV's values, or a time series document for
+        JSON data, a CSV's values, or a time series document for
         a CSV with timestamps.
 
     Raises:

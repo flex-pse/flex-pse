@@ -41,7 +41,7 @@ def _zip(tmp_path, entries):
             info = zipfile.ZipInfo("placeholder")
             # Set after __init__, which turns backslashes into "/" on Windows.
             info.filename = name
-            # A ZipInfo doesn't inherit the archive's compression; it defaults to stored.
+            # ZipInfo doesn't inherit the archive's compression
             info.compress_type = archive.compression
             archive.writestr(info, data)
     return path
