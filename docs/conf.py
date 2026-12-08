@@ -91,7 +91,7 @@ nitpick_ignore_regex = [
     # class (newer pydantic; older ones use a private class Sphinx skips),
     # which pydantic's docs don't publish as an intersphinx target.
     ("py:class", r"(pydantic\.(types|fields)\.)?AllowInfNan"),
-]   
+]
 
 html_theme = "furo"
 html_static_path = ["_static"]

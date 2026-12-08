@@ -25,12 +25,16 @@ from pydantic import (
 from flexcore.config.schema import (
     CostingConfig,
     DegradationSpec,
+    DRBaseline,
     DRConfig,
+    DREvent,
+    DRPayment,
     HistoricalPower,
     IOVariableSpec,
     PriceSpec,
     PropertyPackageSpec,
     SurrogateSpec,
+    TariffSource,
     TimeConfig,
     UnitCommitmentConfig,
     _StrictModel,
@@ -92,7 +96,8 @@ class SourceRef(_StrictModel):
 
     source: str = Field(
         alias="$source",
-        description="Path of a .json or .json.gz file, relative to the spec file.",
+        description="Path of a .json, .json.gz or .csv file, relative to the spec "
+        "file. A CSV holds one column of values, or timestamp,value rows.",
     )
 
 
@@ -121,6 +126,39 @@ class SourcedDRConfig(DRConfig):
     )
 
 
+class DRFileRef(_StrictModel):
+    """A demand-response program kept, in whole or in part, in a file.
+
+    The file is a JSON object holding any of the program's fields (events,
+    historical_power, baseline, payment), or a JSON list, which is the program's
+    events. Fields written here beside $source complete the program; a field
+    given in both places is an error. $source paths inside the file resolve
+    against the file's own directory.
+    """
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    source: str = Field(
+        alias="$source",
+        description="Path of the demand-response JSON file, relative to the spec "
+        "file.",
+    )
+    events: list[DREvent] | None = Field(
+        default=None, description="The program's events, if not in the file."
+    )
+    historical_power: SourcedHistoricalPower | None = Field(
+        default=None,
+        description="Meter history the baseline is computed from, if not in the "
+        "file.",
+    )
+    baseline: DRBaseline | None = Field(
+        default=None, description="How the baseline is computed, if not in the file."
+    )
+    payment: DRPayment | None = Field(
+        default=None, description="How the reduction is paid, if not in the file."
+    )
+
+
 class TimeElement(TimeConfig):
     """The discrete-time horizon; builds the model's time_block."""
 
@@ -139,9 +177,9 @@ class CostingElement(_StrictModel):
 
     kind: Literal["costing"]
     name: str = Field(description="Name of the costing block on the model.")
-    tariff_source: str | list[str] | dict[str, str] | None = _like(
-        CostingConfig, "tariff_source"
-    )
+    tariff_source: (
+        TariffSource | list[TariffSource] | dict[str, TariffSource] | None
+    ) = _like(CostingConfig, "tariff_source")
     energy_prices: dict[str, SourcedPrice] | None = _like(
         CostingConfig, "energy_prices"
     )
@@ -150,7 +188,12 @@ class CostingElement(_StrictModel):
     )
     decomposition_type: str | None = _like(CostingConfig, "decomposition_type")
     currency: str = _like(CostingConfig, "currency")
-    dr: SourcedDRConfig | None = _like(CostingConfig, "dr")
+    dr: SourcedDRConfig | DRFileRef | None = Field(
+        default=None,
+        description="Optional demand-response program, whose revenue is "
+        "subtracted from the operating cost: written here, or kept in a JSON file "
+        "named by $source, with any fields the file leaves out written beside it.",
+    )
     consumption_estimate: dict[Literal["electric", "gas"], float] | None = _like(
         CostingConfig, "consumption_estimate"
     )

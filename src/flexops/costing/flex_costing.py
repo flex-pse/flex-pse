@@ -70,6 +70,7 @@ from flexops.costing.demand_response import (
     check_dr_history,
     check_dr_resolution,
     evaluate_dr_revenue,
+    resolve_dr_program,
 )
 from flexops.costing.opex import (
     _ELECTRIC,
@@ -113,7 +114,8 @@ def _is_multi_tariff_source(source) -> bool:
     records ``list[dict]`` and a ``{"tariff_data": [...]}`` payload:
 
     * a mapping is multi-tariff unless it carries the ``"tariff_data"`` key;
-    * a sequence is multi-tariff unless its entries are row records (dicts).
+    * a sequence is multi-tariff unless its entries are row records (dicts
+      without a ``"tariff_data"`` key).
 
     Args:
         source: The configured ``tariff_file``/``tariff`` value.
@@ -126,7 +128,10 @@ def _is_multi_tariff_source(source) -> bool:
         return "tariff_data" not in source
     if isinstance(source, (str, bytes)) or not isinstance(source, Sequence):
         return False
-    return len(source) > 0 and not all(isinstance(item, Mapping) for item in source)
+    # A list of {"tariff_data": ...} payloads is several tariffs, not row records.
+    return len(source) > 0 and not all(
+        isinstance(item, Mapping) and "tariff_data" not in item for item in source
+    )
 
 
 def _price_mapping_domain(field: str):
@@ -247,27 +252,31 @@ def _price_in_units(price, per_quantity_units):
     return price * per_quantity_units
 
 
-def _dr_config_domain(value) -> DRConfig | None:
-    """Validate a demand-response program given as a DRConfig or plain data.
+def _dr_config_domain(value):
+    """Accept a demand-response program, or part of one, as a DRConfig or data.
+
+    The program is validated when the block builds, once any ``dr_file`` part
+    is merged in (see :func:`~flexops.costing.demand_response.resolve_dr_program`).
 
     Args:
-        value: A :class:`~flexcore.config.schema.DRConfig`, a mapping, or ``None``.
+        value: A :class:`~flexcore.config.schema.DRConfig`, a mapping of some or
+            all of its fields, or ``None``.
 
     Returns:
-        The validated ``DRConfig``, or ``None``.
+        ``value``; a mapping is copied.
 
     Raises:
-        FlexConfigError: If ``value`` does not validate as a ``DRConfig``.
+        FlexConfigError: If ``value`` is none of these.
     """
     if value is None or isinstance(value, DRConfig):
         return value
-    try:
-        return DRConfig.model_validate(value)
-    except ValueError as exc:
-        raise FlexConfigError(
-            f"demand_response is not a valid DRConfig: {exc}",
-            field="demand_response",
-        ) from exc
+    if isinstance(value, Mapping):
+        return dict(value)
+    raise FlexConfigError(
+        "demand_response must be a DRConfig or a mapping of its fields; got "
+        f"{type(value).__name__}.",
+        field="demand_response",
+    )
 
 
 def _optional_rate_domain(value):
@@ -530,10 +539,19 @@ class FlexCostingData(FlowsheetCostingBlockData):
             default=None,
             domain=_dr_config_domain,
             description="Optional demand-response program, as a "
-            "flexcore.config.schema.DRConfig or the equivalent plain data. Its "
-            "revenue is built with EECO and subtracted from the operating cost. A "
-            "payment schedule with regions adds binaries unless every event fixes "
-            "region_x1.",
+            "flexcore.config.schema.DRConfig or the equivalent plain data, or the "
+            "fields dr_file leaves out. Its revenue is built with EECO and "
+            "subtracted from the operating cost. A payment schedule with regions "
+            "adds binaries unless every event fixes region_x1.",
+        ),
+    )
+    CONFIG.declare(
+        "dr_file",
+        ConfigValue(
+            default=None,
+            description="Optional path to a demand-response JSON file: the whole "
+            "program, some of its fields (with the rest in demand_response), or a "
+            "list of its events. A field given in both is an error.",
         ),
     )
     CONFIG.declare(
@@ -667,8 +685,9 @@ class FlexCostingData(FlowsheetCostingBlockData):
         Raises:
             FlexConfigError: If not exactly one of ``tariff_file``/``tariff`` is
                 given, ``time_block`` is missing, an ``export_prices`` key has no
-                ``energy_prices`` entry, or a per-period price does not have one
-                value per time point.
+                ``energy_prices`` entry, a per-period price does not have one
+                value per time point, or the demand-response program (from
+                ``dr_file`` and ``demand_response``) cannot be read or is invalid.
         """
         # super().build() runs build_global_params, which resolves the tariff
         # (exclusivity check) and sets self._tariff, self._currency, base_currency.
@@ -680,6 +699,12 @@ class FlexCostingData(FlowsheetCostingBlockData):
                 field="time_block",
                 value=None,
             )
+
+        # dr_program: the demand-response program as built (a DRConfig, or None),
+        # assembled from dr_file and demand_response and validated as a whole.
+        self.dr_program = resolve_dr_program(
+            self.config.demand_response, self.config.dr_file
+        )
 
         # Normalize every configured price to a scalar or one value per time point.
         # This is the earliest point the horizon length is known, so it is where a
@@ -1185,7 +1210,7 @@ class FlexCostingData(FlowsheetCostingBlockData):
         opex.dr_revenue = pyo.Var(
             initialize=0.0, units=cur, doc="Demand-response revenue (base currency)."
         )
-        program = self.config.demand_response
+        program = self.dr_program
         if program is None:
             opex.eq_dr_revenue = pyo.Constraint(expr=opex.dr_revenue == 0 * cur)
             return
@@ -1771,9 +1796,9 @@ class FlexCostingData(FlowsheetCostingBlockData):
             )
 
         dr_revenue = 0.0
-        if self.config.demand_response is not None:
+        if self.dr_program is not None:
             realized = pd.Series(realized_power, index=tb.datetime_index)
-            _, dr_revenue = evaluate_dr_revenue(realized, self.config.demand_response)
+            _, dr_revenue = evaluate_dr_revenue(realized, self.dr_program)
         operating = OperatingCostBreakdown(
             electricity=electricity,
             fuel=fuel,

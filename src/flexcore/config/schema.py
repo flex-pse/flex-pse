@@ -677,15 +677,33 @@ class PriceSpec(_StrictModel):
         return self
 
 
+class TariffData(_StrictModel):
+    """An EECO tariff written into the spec, in the form of a tariff JSON file."""
+
+    tariff_data: list[dict[str, Any]] = Field(
+        min_length=1,
+        description="The tariff's rows, one charge each, with the columns of an "
+        "EECO tariff file (utility, type, name, month_start, ..., charge (metric), "
+        "units). The rows are checked when the model is built.",
+    )
+
+
+TariffSource = str | TariffData
+"""One tariff: a file path or tag, or the tariff's data written inline."""
+
+
 class CostingConfig(_StrictModel):
     """Tariff, price, demand-response, and solve/objective options for a run."""
 
-    tariff_source: str | list[str] | dict[str, str] | None = Field(
+    tariff_source: (
+        TariffSource | list[TariffSource] | dict[str, TariffSource] | None
+    ) = Field(
         default=None,
-        description="Where the EECO tariff comes from: one file or tag, a list of "
-        "them to merge, or a mapping of EECO utility ('electric'/'gas') to file to "
-        "merge and also assign each file to a utility. Omit to price every carrier "
-        "from energy_prices instead.",
+        description="Where the EECO tariff comes from: one file or tag, the "
+        "tariff's data inline ({'tariff_data': [...]}, the content of a tariff "
+        "JSON file), a list of these to merge, or a mapping of EECO utility "
+        "('electric'/'gas') to one of these to merge and also assign each to a "
+        "utility. Omit to price every carrier from energy_prices instead.",
     )
     energy_prices: dict[str, PriceSpec] | None = Field(
         default=None,

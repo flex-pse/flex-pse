@@ -1,5 +1,6 @@
 """build_model: the config-driven path equals the imperative one."""
 
+import datetime
 import gzip
 import json
 import warnings
@@ -98,6 +99,123 @@ def test_build_model_export_prices_split_electrical_power():
     costing["export_prices"] = {"electrical": {"value": 0.05, "units": "USD/kWh"}}
     m = build_model(cfg)
     assert m.costing.opex.find_component("export_electrical") is not None
+
+
+@pytest.mark.component
+@pytest.mark.needs_highs
+def test_build_model_with_an_inline_tariff_matches_the_tariff_file():
+    """A tariff written into the spec prices the model as its file does."""
+    cfg = _demo_dict()
+    costing = _element(cfg, "costing")
+    costing["tariff_source"] = json.loads(
+        (_FIXTURES / "tariff_tou_demo.json").read_text()
+    )
+
+    m = build_model(cfg)
+
+    assert m.costing.config.tariff_file is None
+    assert _solve(m) == pytest.approx(_solve(build_model(_demo_dict())), rel=1e-6)
+
+
+@pytest.mark.unit
+def test_emit_model_writes_an_inline_tariff_back_inline():
+    """emit_model keeps an inline tariff inline, and a merged file as a path."""
+    rows = json.loads((_FIXTURES / "tariff_tou_demo.json").read_text())
+    cfg = _demo_dict()
+    _element(cfg, "costing")["tariff_source"] = {"electric": rows}
+
+    spec = emit_model(build_model(cfg), check=False)
+
+    source = spec.of_kind("costing")[0].tariff_source
+    assert source["electric"].tariff_data == rows["tariff_data"]
+
+
+@pytest.mark.unit
+def test_emit_model_refuses_a_tariff_passed_as_a_dataframe():
+    from flexops.costing import load_tariff
+
+    m = pyo.ConcreteModel()
+    m.time_block = TimeBlock(
+        start_date="2025-07-08", end_date="2025-07-09", time_step=1 * pyunits.hr
+    )
+    m.costing = FlexCosting(
+        time_block=m.time_block, tariff=load_tariff(_FIXTURES / "tariff_tou_demo.json")
+    )
+    m.costing.cost_process()
+    with pytest.raises(FlexConfigError, match="DataFrame"):
+        emit_model(m, check=False)
+
+
+_DR_HISTORY_DAYS = 22  # hourly history 2025-06-16 .. 2025-07-07
+
+
+def _dr_config_folder(tmp_path, history_start="2025-06-16T00:00") -> Path:
+    """Write the demo spec as a config folder whose DR program is split.
+
+    The events are in ``price/dr_events.json`` (the ``dr_events_demo.json``
+    fixture), the meter history in a timestamped ``price/history.csv``, and the
+    baseline and payment inline in ``config.json``.
+    """
+    cfg = _demo_dict()
+    price = tmp_path / "price"
+    price.mkdir()
+    (price / "tariff.json").write_text((_FIXTURES / "tariff_tou_demo.json").read_text())
+    (price / "dr_events.json").write_text(
+        (_FIXTURES / "dr_events_demo.json").read_text()
+    )
+    first = datetime.datetime(2025, 6, 16)
+    lines = ["timestamp,kW"] + [
+        f"{(first + datetime.timedelta(hours=hour)).isoformat()},100"
+        for hour in range(_DR_HISTORY_DAYS * 24)
+    ]
+    (price / "history.csv").write_text("\n".join(lines) + "\n")
+    costing = _element(cfg, "costing")
+    costing["tariff_source"] = "price/tariff.json"
+    costing["dr"] = {
+        "$source": "price/dr_events.json",
+        "historical_power": {
+            "start": history_start,
+            "time_step_minutes": 60,
+            "values_kW": {"$source": "price/history.csv"},
+        },
+        "baseline": {"method": "fixed_level", "firm_level_kW": 150.0},
+        "payment": {
+            "kind": "capacity",
+            "regions": [
+                {"x1": 0.0, "x2": 1.0, "y1": 0.0, "y2": 1.0},
+                {"x1": 1.0, "x2": None, "y1": 1.0, "y2": 1.0},
+            ],
+        },
+    }
+    (tmp_path / "config.json").write_text(json.dumps(cfg))
+    return tmp_path
+
+
+@pytest.mark.unit
+def test_build_model_loads_a_dr_program_split_across_a_config_folder(tmp_path):
+    """Events from a DR file, history from a CSV, the rest inline, end to end."""
+    folder = _dr_config_folder(tmp_path)
+
+    m = build_model(folder)
+
+    program = m.costing.dr_program
+    assert [e.event_date.isoformat() for e in program.events] == ["2025-07-08"]
+    assert program.historical_power.values_kW == [100.0] * (_DR_HISTORY_DAYS * 24)
+    assert m.costing.opex.find_component("dr") is not None
+
+    spec = emit_model(m, config_dir=folder, check=False)
+    dr = spec.of_kind("costing")[0].dr
+    assert dr.source == "price/dr_events.json"
+    assert dr.events is None
+    assert dr.historical_power.values_kW.source == "price/history.csv"
+
+
+@pytest.mark.unit
+def test_build_model_refuses_a_csv_history_that_starts_elsewhere(tmp_path):
+    folder = _dr_config_folder(tmp_path, history_start="2025-06-15T00:00")
+
+    with pytest.raises(FlexConfigError, match="history.csv"):
+        build_model(folder)
 
 
 @pytest.mark.unit

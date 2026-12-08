@@ -1,5 +1,6 @@
 """Tests for demand-response revenue: the eeco DR bridge and FlexCosting's DR leg."""
 
+import json
 import math
 
 import numpy as np
@@ -24,7 +25,11 @@ from flexops.costing import (
     historical_power_series,
 )
 from flexops.costing import demand_response as dr_module
-from flexops.costing.demand_response import check_dr_history, check_dr_resolution
+from flexops.costing.demand_response import (
+    check_dr_history,
+    check_dr_resolution,
+    resolve_dr_program,
+)
 from flexops.properties.simple_aqueous import SimpleAqueousFlow
 from flexops.unit_models import Pump, Tank
 
@@ -366,7 +371,7 @@ def test_evaluate_dr_revenue_matches_a_direct_eeco_settlement():
     assert len(per_event) == 1
 
 
-def _pump_tank(demand_response=None, days: int = 1) -> pyo.ConcreteModel:
+def _pump_tank(demand_response=None, days: int = 1, dr_file=None) -> pyo.ConcreteModel:
     """Pump -> Tank at a flat 0.10 USD/kWh, objective = operating cost.
 
     The horizon is ``days`` days of hourly steps starting 2025-07-08.
@@ -382,6 +387,7 @@ def _pump_tank(demand_response=None, days: int = 1) -> pyo.ConcreteModel:
         time_block=m.time_block,
         energy_prices={"electrical": 0.10 * currency_units("USD") / pyunits.kWh},
         demand_response=demand_response,
+        dr_file=dr_file,
     )
     m.pump = Pump(
         property_package=m.properties,
@@ -432,8 +438,119 @@ def test_no_demand_response_builds_a_zero_dr_line_item():
 def test_demand_response_accepts_a_plain_dict():
     """demand_response takes the config as plain data and validates it."""
     m = _pump_tank(_dr_config(_FIXED_LEVEL).model_dump(mode="json"))
-    assert isinstance(m.costing.config.demand_response, DRConfig)
+    assert isinstance(m.costing.dr_program, DRConfig)
     assert m.costing.opex.find_component("dr") is not None
+
+
+def _write_json(path, data) -> str:
+    path.write_text(json.dumps(data))
+    return str(path)
+
+
+@pytest.mark.unit
+def test_resolve_dr_program_without_either_part_is_none():
+    assert resolve_dr_program() is None
+
+
+@pytest.mark.unit
+def test_resolve_dr_program_reads_a_whole_program_from_a_file(tmp_path):
+    program = _dr_config(_FIXED_LEVEL)
+    path = _write_json(tmp_path / "dr.json", program.model_dump(mode="json"))
+
+    assert resolve_dr_program(dr_file=path) == program
+
+
+@pytest.mark.unit
+def test_resolve_dr_program_merges_a_file_of_events_with_inline_fields(tmp_path):
+    """A file holding just the events (a JSON list) is completed inline."""
+    program = _dr_config(_FIXED_LEVEL).model_dump(mode="json")
+    path = _write_json(tmp_path / "events.json", program.pop("events"))
+
+    assert resolve_dr_program(program, path) == _dr_config(_FIXED_LEVEL)
+
+
+@pytest.mark.unit
+def test_resolve_dr_program_reads_sources_in_the_file_beside_it(tmp_path):
+    """A $source inside the DR file resolves against the file's own directory."""
+    program = _dr_config(_FIXED_LEVEL).model_dump(mode="json")
+    sub = tmp_path / "price"
+    sub.mkdir()
+    values = program["historical_power"]["values_kW"]
+    (sub / "history.csv").write_text("\n".join(str(v) for v in values) + "\n")
+    file_part = {"historical_power": program.pop("historical_power")}
+    file_part["historical_power"]["values_kW"] = {"$source": "history.csv"}
+    path = _write_json(sub / "dr.json", file_part)
+
+    assert resolve_dr_program(program, path) == _dr_config(_FIXED_LEVEL)
+
+
+@pytest.mark.unit
+def test_resolve_dr_program_refuses_a_field_given_twice(tmp_path):
+    program = _dr_config(_FIXED_LEVEL).model_dump(mode="json")
+    path = _write_json(tmp_path / "dr.json", {"baseline": program["baseline"]})
+
+    with pytest.raises(FlexConfigError, match="'baseline' is given both"):
+        resolve_dr_program(program, path)
+
+
+@pytest.mark.unit
+def test_resolve_dr_program_names_the_file_when_the_program_is_incomplete(tmp_path):
+    path = _write_json(tmp_path / "dr.json", {"baseline": _FIXED_LEVEL})
+
+    with pytest.raises(FlexConfigError, match="dr.json.*not valid"):
+        resolve_dr_program(dr_file=path)
+
+
+@pytest.mark.unit
+def test_resolve_dr_program_refuses_a_file_that_is_not_a_program(tmp_path):
+    path = _write_json(tmp_path / "dr.json", "events")
+
+    with pytest.raises(FlexConfigError, match="list of events"):
+        resolve_dr_program(dr_file=path)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("start", "step", "match"),
+    [("2025-06-16T00:00", 60, None), ("2025-06-17T00:00", 60, "runs from")],
+)
+def test_resolve_dr_program_checks_a_dated_history_file(tmp_path, start, step, match):
+    """A timestamped CSV history must start and step as historical_power says."""
+    program = _dr_config(_FIXED_LEVEL).model_dump(mode="json")
+    first = pd.Timestamp("2025-06-16T00:00")
+    rows = [
+        f"{(first + pd.Timedelta(hours=h)).isoformat()},{v}"
+        for h, v in enumerate(program["historical_power"]["values_kW"])
+    ]
+    (tmp_path / "history.csv").write_text("\n".join(rows) + "\n")
+    program["historical_power"].update(
+        start=start,
+        time_step_minutes=step,
+        values_kW={"$source": str(tmp_path / "history.csv")},
+    )
+    if match is None:
+        assert resolve_dr_program(program) == _dr_config(_FIXED_LEVEL)
+        return
+    with pytest.raises(FlexConfigError, match=match):
+        resolve_dr_program(program)
+
+
+@pytest.mark.unit
+def test_flex_costing_takes_a_dr_file_beside_inline_fields(tmp_path):
+    program = _dr_config(_FIXED_LEVEL).model_dump(mode="json")
+    path = _write_json(tmp_path / "events.json", {"events": program.pop("events")})
+
+    m = _pump_tank(program, dr_file=path)
+
+    assert m.costing.dr_program == _dr_config(_FIXED_LEVEL)
+    assert m.costing.opex.find_component("dr") is not None
+
+
+@pytest.mark.unit
+def test_flex_costing_rejects_demand_response_of_another_type():
+    # Pyomo re-raises a ConfigValue domain's error as a ValueError.
+    with pytest.raises(ValueError, match="DRConfig or a mapping"):
+        _pump_tank(["not", "a", "program"])
 
 
 @pytest.mark.unit

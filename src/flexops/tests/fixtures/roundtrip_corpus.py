@@ -1,5 +1,8 @@
 """Round-trip corpus: code-built models that must survive emit -> JSON -> build."""
 
+import json
+from pathlib import Path
+
 import pyomo.environ as pyo
 from pyomo.environ import units as pyunits
 from pyomo.network import Arc
@@ -15,6 +18,8 @@ from flexops.logic import (
     register_parallel_group,
 )
 from flexops.tests.sample_extensions import minimize_power, terminal_level
+
+FIXTURES = Path(__file__).parent
 
 # --- api_freeze_like ---
 
@@ -572,6 +577,31 @@ def demand_response() -> pyo.ConcreteModel:
     return m
 
 
+# --- inline_tariff ---
+
+
+def inline_tariff() -> pyo.ConcreteModel:
+    """A plant priced by a tariff passed as data, which the spec writes inline."""
+    m = pyo.ConcreteModel(name="inline_tariff")
+    m.time_block = fo.TimeBlock(
+        start_date="2025-07-08", end_date="2025-07-09", time_step=1 * pyunits.hr
+    )
+    m.properties = fo.SimpleAqueousFlow()
+    m.costing = fo.FlexCosting(
+        time_block=m.time_block,
+        tariff=json.loads((FIXTURES / "tariff_tou_demo.json").read_text()),
+    )
+    m.site = fo.PlantBlock(time_block=m.time_block)
+    m.site.plant = fo.ConstantEnergyIntensityModel(
+        property_package=m.properties,
+        energy_intensity=0.5 * pyunits.kWh / pyunits.m**3,
+        costing_package=m.costing,
+    )
+    m.costing.cost_process()
+    m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
+    return m
+
+
 # --- network_two_plants ---
 
 
@@ -908,6 +938,7 @@ CASES = {
     "desalination": (desalination, True, "component"),
     "extension_constraint_objective": (extension_constraint_objective, True, "unit"),
     "indexed_trains": (indexed_trains, True, "unit"),
+    "inline_tariff": (inline_tariff, False, "unit"),
     "logic_cross_unit": (logic_cross_unit, False, "unit"),
     "logic_indexed": (logic_indexed, False, "unit"),
     "logic_status_startup": (logic_status_startup, False, "unit"),

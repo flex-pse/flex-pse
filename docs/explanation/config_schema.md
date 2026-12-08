@@ -128,9 +128,9 @@ or a fixed demand profile, can live beside the spec:
  "value": {"$source": "data/demand.json.gz"}}
 ```
 
-A `$source` also works anywhere in a unit's `construction_options`. A `$source` path is relative to the spec file and names a `.json` or gzipped
-`.json.gz` file. A time series can carry the time points it was made for, with
-the fields of the `time` element:
+A `$source` also works anywhere in a unit's `construction_options`. A `$source` path is relative to the spec file and names a `.json`, gzipped
+`.json.gz` or `.csv` file. A time series can carry the time points it was made
+for, with the fields of the `time` element:
 
 ```json
 {"time": {"start_date": "2025-06-01", "end_date": "2025-06-15", "time_step": "15 min"},
@@ -139,6 +139,49 @@ the fields of the `time` element:
 
 Building then refuses a series made for other dates or another step. A plain list
 is only checked for length.
+
+A CSV holds one column of numbers, which is read as a plain list, or
+`timestamp,value` rows, which are read as a dated series like the one above.
+Either may start with a header row. Timestamps are naive local ISO-8601 times,
+evenly spaced:
+
+```text
+timestamp,kW
+2025-06-16T00:00,812.5
+2025-06-16T01:00,790.0
+```
+
+### Everything in one file, or split across files
+
+A spec can carry all of its data, or point to files that hold some of it. The
+tariff and the demand-response program each work both ways.
+
+`tariff_source` names a tariff file (`.json` or `.csv`), or holds the tariff's
+data inline, in the form a tariff JSON file has:
+
+```json
+{"kind": "costing", "name": "costing",
+ "tariff_source": {"tariff_data": [{"utility": "electric", "type": "energy", ...}]}}
+```
+
+A list of tariffs to merge, or a mapping of utility to tariff, can mix files and
+inline tariffs. `emit_model` writes a tariff passed to `FlexCosting(tariff=...)`
+as data inline; a loaded rate_data `DataFrame` has no spec form.
+
+`costing.dr` holds the program inline, or names a DR JSON file with `$source`. The
+file holds the whole program or only some of its fields (a JSON list in the file
+is its events), and the fields it leaves out are written beside `$source`:
+
+```json
+"dr": {"$source": "price/dr_events.json",
+       "historical_power": {"start": "2025-06-16T00:00", "time_step_minutes": 60,
+                            "values_kW": {"$source": "price/meter.csv"}},
+       "baseline": {"method": "fixed_level", "firm_level_kW": 150},
+       "payment": {"kind": "capacity"}}
+```
+
+A field given in both places is an error. A `$source` inside the DR file
+resolves against the file's own folder. See {doc}`demand_response`.
 
 `emit_model(sources={"plant.pv.capacity_factor": "raw/solar.json"})` references
 the file an option was read from instead of copying its values into the spec.

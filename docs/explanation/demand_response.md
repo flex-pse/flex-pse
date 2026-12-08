@@ -38,7 +38,9 @@ separately.
 The baseline needs meter history from before the horizon. The spec carries it in
 `historical_power` as a start time, a time step and a list of kW values. That
 list is usually long, so it is normally kept in a `$source` file beside the
-spec. Baseline days that fall inside the optimization horizon are taken from the
+spec: JSON, or a CSV of one value column or of `timestamp,value` rows. A dated
+file (a CSV with timestamps, or a JSON series with a `time`) must start at
+`start` and step by `time_step_minutes`. Baseline days that fall inside the optimization horizon are taken from the
 model's own power instead of the history. With EECO 0.5.0 that lets the plan
 raise its load on those days to inflate the baseline, so keep baseline days
 before the horizon.
@@ -89,6 +91,12 @@ becomes infeasible if it can't.
                           {"x1": 1, "x2": null, "y1": 1, "y2": 1}]}
 }
 ```
+
+The program, or any of its four fields, can also live in a DR JSON file the spec
+names with `"dr": {"$source": "price/dr_events.json", ...}`, with the remaining
+fields written beside `$source`. In Python, `FlexCosting(dr_file=...)` takes the
+file and `demand_response=` the rest; the assembled program is
+`costing.dr_program`. See {doc}`config_schema`.
 
 A region bound of `null` is unbounded, since JSON has no infinity. Above, a
 region with an unbounded `x2` pays a flat `y1`, so delivering more than the bid

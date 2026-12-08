@@ -155,6 +155,7 @@ Demand response
    dr_baseline_method
    dr_payment_structure
    historical_power_series
+   resolve_dr_program
 
 ``FlexCosting(demand_response=...)`` takes a
 :class:`~flexcore.config.schema.DRConfig` (or the same data as a dict). Its

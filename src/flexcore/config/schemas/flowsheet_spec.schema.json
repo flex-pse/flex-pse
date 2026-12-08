@@ -229,11 +229,15 @@
               "$ref": "#/$defs/SourcedDRConfig"
             },
             {
+              "$ref": "#/$defs/DRFileRef"
+            },
+            {
               "type": "null"
             }
           ],
           "default": null,
-          "description": "Optional demand-response program, whose revenue is subtracted from the operating cost."
+          "description": "Optional demand-response program, whose revenue is subtracted from the operating cost: written here, or kept in a JSON file named by $source, with any fields the file leaves out written beside it.",
+          "title": "Dr"
         },
         "energy_prices": {
           "anyOf": [
@@ -314,14 +318,31 @@
               "type": "string"
             },
             {
+              "$ref": "#/$defs/TariffData"
+            },
+            {
               "items": {
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "$ref": "#/$defs/TariffData"
+                  }
+                ]
               },
               "type": "array"
             },
             {
               "additionalProperties": {
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "$ref": "#/$defs/TariffData"
+                  }
+                ]
               },
               "type": "object"
             },
@@ -330,7 +351,7 @@
             }
           ],
           "default": null,
-          "description": "Where the EECO tariff comes from: one file or tag, a list of them to merge, or a mapping of EECO utility ('electric'/'gas') to file to merge and also assign each file to a utility. Omit to price every carrier from energy_prices instead.",
+          "description": "Where the EECO tariff comes from: one file or tag, the tariff's data inline ({'tariff_data': [...]}, the content of a tariff JSON file), a list of these to merge, or a mapping of EECO utility ('electric'/'gas') to one of these to merge and also assign each to a utility. Omit to price every carrier from energy_prices instead.",
           "title": "Tariff Source"
         }
       },
@@ -590,6 +611,74 @@
         "capacity_price"
       ],
       "title": "DREvent",
+      "type": "object"
+    },
+    "DRFileRef": {
+      "additionalProperties": false,
+      "description": "A demand-response program kept, in whole or in part, in a file. The file is a JSON object holding any of the program's fields (events, historical_power, baseline, payment), or a JSON list, which is the program's events. Fields written here beside $source complete the program; a field given in both places is an error. $source paths inside the file resolve against the file's own directory.",
+      "properties": {
+        "$source": {
+          "description": "Path of the demand-response JSON file, relative to the spec file.",
+          "title": "$Source",
+          "type": "string"
+        },
+        "baseline": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DRBaseline"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How the baseline is computed, if not in the file."
+        },
+        "events": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/DREvent"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The program's events, if not in the file.",
+          "title": "Events"
+        },
+        "historical_power": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourcedHistoricalPower"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Meter history the baseline is computed from, if not in the file."
+        },
+        "payment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DRPayment"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How the reduction is paid, if not in the file."
+        }
+      },
+      "required": [
+        "$source"
+      ],
+      "title": "DRFileRef",
       "type": "object"
     },
     "DRPayment": {
@@ -1612,7 +1701,7 @@
       "description": "Data kept in a JSON or gzipped JSON file beside the spec.",
       "properties": {
         "$source": {
-          "description": "Path of a .json or .json.gz file, relative to the spec file.",
+          "description": "Path of a .json, .json.gz or .csv file, relative to the spec file. A CSV holds one column of values, or timestamp,value rows.",
           "title": "$Source",
           "type": "string"
         }
@@ -1988,6 +2077,27 @@
       ],
       "title": "SurrogateType",
       "type": "string"
+    },
+    "TariffData": {
+      "additionalProperties": false,
+      "description": "An EECO tariff written into the spec, in the form of a tariff JSON file.",
+      "properties": {
+        "tariff_data": {
+          "description": "The tariff's rows, one charge each, with the columns of an EECO tariff file (utility, type, name, month_start, ..., charge (metric), units). The rows are checked when the model is built.",
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "minItems": 1,
+          "title": "Tariff Data",
+          "type": "array"
+        }
+      },
+      "required": [
+        "tariff_data"
+      ],
+      "title": "TariffData",
+      "type": "object"
     },
     "TimeElement": {
       "additionalProperties": false,

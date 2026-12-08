@@ -10,7 +10,10 @@ path.
 """
 
 import copy
+import csv
+import datetime
 import gzip
+import io
 import json
 import re
 import warnings
@@ -266,24 +269,133 @@ def resolve_source_path(source: str, base_dir) -> Path:
     return path if base_dir is None or path.is_absolute() else Path(base_dir) / path
 
 
-def read_source(source: str, base_dir):
-    """Read the JSON data a ``$source`` reference names.
+def _csv_number(cell: str, source: str, row: int) -> float:
+    """Parse one CSV value, naming the file and row if it is not a number."""
+    try:
+        return float(cell)
+    except ValueError:
+        raise FlexConfigError(
+            f"Row {row} of $source file {source!r} has {cell!r} where a number "
+            "belongs.",
+            field="$source",
+            value=source,
+        ) from None
+
+
+def _csv_timestamp(cell: str, source: str, row: int) -> datetime.datetime:
+    """Parse one CSV timestamp as a naive local datetime."""
+    try:
+        stamp = datetime.datetime.fromisoformat(cell)
+    except ValueError:
+        stamp = None
+    if stamp is None or stamp.tzinfo is not None:
+        raise FlexConfigError(
+            f"Row {row} of $source file {source!r} has {cell!r} where a naive "
+            "ISO-8601 timestamp (local time, no UTC offset) belongs.",
+            field="$source",
+            value=source,
+        )
+    return stamp
+
+
+def _read_csv_source(text: str, source: str):
+    """Parse a CSV ``$source`` file into a list of values or a dated series.
+
+    Two layouts are read, each with an optional header row: one column of
+    numbers, which becomes a list; or ``timestamp,value`` rows, evenly spaced,
+    which become a time series document (``{"time": ..., "values": ...}``) so the
+    times can be checked against what the values are for.
 
     Args:
-        source: Path of a ``.json`` or ``.json.gz`` file.
+        text: The file's text.
+        source: The file's path as written, for error messages.
+
+    Returns:
+        The values, or the time series document.
+
+    Raises:
+        FlexConfigError: If the file is empty, has rows of another width, holds
+            a cell that does not parse, or its timestamps are not evenly spaced
+            and increasing.
+    """
+    rows = [
+        (number, [cell.strip() for cell in row])
+        for number, row in enumerate(csv.reader(io.StringIO(text)), start=1)
+        if any(cell.strip() for cell in row)
+    ]
+    if rows:
+        _, first = rows[0]
+        try:
+            float(first[-1])
+        except ValueError:
+            rows = rows[1:]  # a header row
+    if not rows:
+        raise FlexConfigError(
+            f"$source file {source!r} has no values.", field="$source", value=source
+        )
+    width = len(rows[0][1])
+    for number, row in rows:
+        if len(row) != width or width not in (1, 2):
+            raise FlexConfigError(
+                f"Row {number} of $source file {source!r} has {len(row)} columns. "
+                "A CSV $source has one column of values, or timestamp,value rows.",
+                field="$source",
+                value=source,
+            )
+    values = [_csv_number(row[-1], source, number) for number, row in rows]
+    if width == 1:
+        return values
+
+    stamps = [_csv_timestamp(row[0], source, number) for number, row in rows]
+    if len(stamps) < 2:
+        raise FlexConfigError(
+            f"$source file {source!r} has one timestamp, too few to tell the time "
+            "step; give at least two rows, or drop the timestamp column.",
+            field="$source",
+            value=source,
+        )
+    step = stamps[1] - stamps[0]
+    for index in range(1, len(stamps)):
+        if step <= datetime.timedelta(0) or stamps[index] - stamps[index - 1] != step:
+            raise FlexConfigError(
+                f"The timestamps in $source file {source!r} are not evenly spaced "
+                f"and increasing (row {rows[index][0]}).",
+                field="$source",
+                value=source,
+            )
+    return {
+        "time": {
+            "start_date": stamps[0].isoformat(),
+            "end_date": (stamps[-1] + step).isoformat(),
+            "time_step": f"{step.total_seconds():g} s",
+        },
+        "values": values,
+    }
+
+
+def read_source(source: str, base_dir):
+    """Read the data a ``$source`` reference names.
+
+    Args:
+        source: Path of a ``.json``, ``.json.gz`` or ``.csv`` file. A CSV holds
+            one column of values, or ``timestamp,value`` rows (see
+            :func:`resolve_sources`), each with an optional header row.
         base_dir: Directory a relative path resolves against, or None.
 
     Returns:
-        The parsed JSON data.
+        The parsed data: JSON data, a CSV's values, or a time series document for
+        a CSV with timestamps.
 
     Raises:
-        FlexConfigError: If the file has another suffix or cannot be read.
+        FlexConfigError: If the file has another suffix, cannot be read, or is a
+            CSV that does not parse.
     """
     path = resolve_source_path(source, base_dir)
-    if not path.name.lower().endswith((".json", ".json.gz")):
+    name = path.name.lower()
+    if not name.endswith((".json", ".json.gz", ".csv")):
         raise FlexConfigError(
-            f"Unsupported $source format for {source!r}. Use a .json or .json.gz "
-            "file.",
+            f"Unsupported $source format for {source!r}. Use a .json, .json.gz or "
+            ".csv file.",
             field="$source",
             value=source,
         )
@@ -295,6 +407,8 @@ def read_source(source: str, base_dir):
             field="$source",
             value=source,
         ) from exc
+    if name.endswith(".csv"):
+        return _read_csv_source(raw.decode("utf-8-sig"), source)
     return json.loads(gzip.decompress(raw) if path.suffix.lower() == ".gz" else raw)
 
 
@@ -336,6 +450,8 @@ def resolve_sources(value, base_dir, check_time: TimeCheck | None = None):
     A file may hold a time series document, ``{"time": {...}, "values": [...]}``,
     whose ``time`` has the fields of a spec's time element. It is replaced by its
     ``values``; other keys, such as notes on where the data came from, are ignored.
+    A CSV file of one column is its values; a CSV of ``timestamp,value`` rows is
+    read as a time series document whose time the timestamps give.
 
     Args:
         value: A :class:`~flexcore.config.spec.SourceRef`, a

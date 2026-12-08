@@ -11,6 +11,7 @@ from flexops.costing.demand_response import (
     dr_payment_structure,
     evaluate_dr_revenue,
     historical_power_series,
+    resolve_dr_program,
 )
 from flexops.costing.flex_costing import (
     CapitalCostBreakdown,
@@ -61,6 +62,7 @@ __all__ = [
     "dr_baseline_method",
     "dr_payment_structure",
     "historical_power_series",
+    "resolve_dr_program",
     "FlexCosting",
     "capital_recovery_factor",
     "CostReport",

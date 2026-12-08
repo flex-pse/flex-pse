@@ -273,16 +273,10 @@ def _costing_element(block, relative_to) -> CostingElement:
         The :class:`~flexcore.config.spec.CostingElement`.
 
     Raises:
-        FlexConfigError: If a tariff was passed as an object, or a price has
-            no units.
+        FlexConfigError: If a tariff was passed as a loaded rate_data DataFrame,
+            or a price has no units.
     """
     config = block.config
-    if config.tariff is not None:
-        raise FlexConfigError(
-            "a tariff passed as an object can't be written to a spec; pass "
-            "tariff_file",
-            field="tariff",
-        )
     prices = {"energy_prices": {}, "export_prices": {}}
     for field, entries in prices.items():
         for name, price in (config[field] or {}).items():
@@ -298,26 +292,16 @@ def _costing_element(block, relative_to) -> CostingElement:
                     value=name,
                 )
             entries[name] = SourcedPrice(**data)
-    tariff = config.tariff_file
-    if isinstance(tariff, (list, tuple)):
-        tariff = [_relative_path(item, relative_to) for item in tariff]
-    elif isinstance(tariff, dict):
-        tariff = {k: _relative_path(v, relative_to) for k, v in tariff.items()}
-    else:
-        tariff = _relative_path(tariff, relative_to)
+    tariff = config.tariff_file if config.tariff is None else config.tariff
     return CostingElement(
         kind="costing",
         name=block.local_name,
-        tariff_source=tariff,
+        tariff_source=_tariff_source(tariff, relative_to),
         energy_prices=prices["energy_prices"] or None,
         export_prices=prices["export_prices"] or None,
         decomposition_type=config.decomposition_type,
         currency=config.currency,
-        dr=(
-            None
-            if config.demand_response is None
-            else config.demand_response.model_dump(mode="json")
-        ),
+        dr=_dr_source(config.demand_response, config.dr_file, relative_to),
         consumption_estimate=config.consumption_estimate,
         fixed_operating_cost=config.fixed_operating_cost,
         prorate_monthly_charges=config.prorate_monthly_charges,
@@ -325,6 +309,76 @@ def _costing_element(block, relative_to) -> CostingElement:
         discount_rate=config.discount_rate,
         interest_rate=config.interest_rate,
     )
+
+
+def _tariff_source(tariff, relative_to):
+    """Return a configured tariff as a spec's tariff_source.
+
+    Paths are written relative to ``relative_to``; tariff data passed in memory
+    (a ``{"tariff_data": [...]}`` mapping or a list of row records) is written
+    inline.
+
+    Args:
+        tariff: A ``tariff_file``/``tariff`` value of any shape, or None.
+        relative_to: Directory to write paths relative to, or None.
+
+    Raises:
+        FlexConfigError: If a tariff is a loaded rate_data DataFrame, which has
+            no spec form.
+    """
+    if tariff is None:
+        return None
+    if isinstance(tariff, Mapping):
+        if "tariff_data" in tariff:
+            return {"tariff_data": to_jsonable(tariff["tariff_data"], where="tariff")}
+        return {k: _tariff_source(v, relative_to) for k, v in tariff.items()}
+    if isinstance(tariff, (list, tuple)):
+        if tariff and all(isinstance(item, Mapping) for item in tariff):
+            if not any("tariff_data" in item for item in tariff):
+                return {"tariff_data": to_jsonable(list(tariff), where="tariff")}
+        return [_tariff_source(item, relative_to) for item in tariff]
+    if isinstance(tariff, (str, Path)):
+        return _relative_path(tariff, relative_to)
+    raise FlexConfigError(
+        f"a tariff passed as a {type(tariff).__name__} can't be written to a spec; "
+        "pass tariff_file, or the tariff's data as {'tariff_data': [...]}",
+        field="tariff",
+    )
+
+
+def _dr_source(demand_response, dr_file, relative_to):
+    """Return a costing block's demand-response program as a spec's costing.dr.
+
+    Args:
+        demand_response: The configured program or its inline part, or None.
+        dr_file: The configured DR file, or None.
+        relative_to: Directory to write paths relative to, or None.
+
+    Returns:
+        The program as data, a ``$source`` reference to ``dr_file`` beside any
+        inline fields, or None.
+    """
+    if isinstance(demand_response, Mapping):
+        demand_response = _relative_sources(dict(demand_response), relative_to)
+    elif demand_response is not None:
+        demand_response = demand_response.model_dump(mode="json")
+    if dr_file is None:
+        return demand_response
+    return {
+        "$source": _relative_path(dr_file, relative_to),
+        **(demand_response or {}),
+    }
+
+
+def _relative_sources(value, relative_to):
+    """Return ``value`` with every ``$source`` path made relative to ``relative_to``."""
+    if isinstance(value, Mapping):
+        if set(value) == {"$source"}:
+            return {"$source": _relative_path(value["$source"], relative_to)}
+        return {k: _relative_sources(v, relative_to) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_relative_sources(item, relative_to) for item in value]
+    return value
 
 
 def _relative_path(path, relative_to):

@@ -5,6 +5,8 @@ See :doc:`/explanation/demand_response` for how DR revenue enters the cost.
 
 import contextlib
 import math
+from collections.abc import Mapping
+from pathlib import Path
 
 import pandas as pd
 
@@ -20,6 +22,7 @@ except ImportError as exc:  # pragma: no cover - depends on the installed eeco
 else:
     _EECO_IMPORT_ERROR = None
 
+from flexcore.config.io import read_source, resolve_sources
 from flexcore.config.schema import (
     DRBaseline,
     DRBaselineMethod,
@@ -27,6 +30,7 @@ from flexcore.config.schema import (
     DRPayment,
     DRPaymentKind,
     HistoricalPower,
+    TimeConfig,
 )
 from flexcore.exceptions import FlexConfigError
 
@@ -152,6 +156,129 @@ def dr_payment_structure(spec: DRPayment):
     if spec.kind is DRPaymentKind.CAPACITY_ENERGY:
         return _eeco_dr.CapacityEnergyPayment(regions, spec.energy_price, **options)
     return _eeco_dr.PaymentStructure(regions, **options)
+
+
+def _program_part(data, where: str) -> dict:
+    """Return one part of a DR program as a dict of its top-level fields.
+
+    Args:
+        data: A ``DRConfig``, a mapping of some of its fields, or a list, which
+            is taken as the program's events.
+        where: Where the part came from, for error messages.
+
+    Raises:
+        FlexConfigError: If ``data`` is none of these.
+    """
+    if isinstance(data, DRConfig):
+        return data.model_dump()
+    if isinstance(data, list):
+        return {"events": data}
+    if isinstance(data, Mapping):
+        return dict(data)
+    raise FlexConfigError(
+        f"{where} must hold a demand-response program (an object with any of "
+        "events, historical_power, baseline and payment) or a list of events; got "
+        f"{type(data).__name__}.",
+        field="demand_response",
+    )
+
+
+def _check_history_time(history: HistoricalPower, time: TimeConfig, source: str):
+    """Refuse a dated meter-history file made for other time points.
+
+    Args:
+        history: The program's meter history, its values already read.
+        time: The time definition the file carries.
+        source: The file's path, for the message.
+
+    Raises:
+        FlexConfigError: If the file starts at another time, uses another step,
+            or its time span does not match its number of values.
+    """
+    # flexops.core.units imports flexops.costing, so these load on first use.
+    from flexops.core.time_block import _parse_date, _step_seconds
+    from flexops.core.units import parse_quantity
+
+    start = _parse_date(time.start_date)
+    end = _parse_date(time.end_date)
+    step = _step_seconds(parse_quantity(time.time_step))
+    points = (end - start).total_seconds() / step
+    if (
+        start == history.start
+        and math.isclose(step, history.time_step_minutes * 60)
+        and math.isclose(points, len(history.values_kW))
+    ):
+        return
+    raise FlexConfigError(
+        f"The meter history in {source!r} runs from {time.start_date} to "
+        f"{time.end_date} in steps of {time.time_step}, but historical_power "
+        f"starts at {history.start.isoformat()} with "
+        f"{len(history.values_kW)} values {history.time_step_minutes:g} minutes "
+        "apart. Make historical_power.start and time_step_minutes match the file.",
+        field="demand_response.historical_power",
+        value=source,
+    )
+
+
+def resolve_dr_program(demand_response=None, dr_file=None) -> DRConfig | None:
+    """Assemble a demand-response program from a DR file and inline data.
+
+    A program can be written whole in either place or split between them: the
+    file holds some of the program's top-level fields (a JSON list in the file is
+    its events) and ``demand_response`` the rest. ``$source`` references are
+    read, those in the file against the file's directory. A meter history read
+    from a dated file (a ``{"time": ..., "values": ...}`` document or a
+    ``timestamp,value`` CSV) must match ``historical_power.start`` and
+    ``time_step_minutes``.
+
+    Args:
+        demand_response: A ``DRConfig``, a mapping of some or all of its fields,
+            or None.
+        dr_file: Path of a DR JSON file, or None.
+
+    Returns:
+        The validated program, or None if neither part is given.
+
+    Raises:
+        FlexConfigError: If the file cannot be read, a field is given in both
+            places, the assembled program is invalid, or a dated meter history
+            does not match ``historical_power``.
+    """
+    if demand_response is None and dr_file is None:
+        return None
+    parts = []
+    if dr_file is not None:
+        path = Path(dr_file)
+        data = read_source(str(path), None)
+        parts.append((_program_part(data, f"dr_file {str(path)!r}"), path.parent))
+    if demand_response is not None:
+        parts.append((_program_part(demand_response, "demand_response"), None))
+
+    merged: dict = {}
+    dated: list[tuple[TimeConfig, str]] = []
+    for part, base_dir in parts:
+        for key in sorted(part.keys() & merged.keys()):
+            raise FlexConfigError(
+                f"demand-response field {key!r} is given both in dr_file "
+                f"{str(dr_file)!r} and inline; give it in one place.",
+                field=f"demand_response.{key}",
+            )
+        merged.update(
+            resolve_sources(
+                part, base_dir, lambda time, source: dated.append((time, source))
+            )
+        )
+    try:
+        program = DRConfig.model_validate(merged)
+    except ValueError as exc:
+        where = "" if dr_file is None else f" (with dr_file {str(dr_file)!r})"
+        raise FlexConfigError(
+            f"The demand-response program{where} is not valid: {exc}",
+            field="demand_response",
+        ) from exc
+    for time, source in dated:
+        _check_history_time(program.historical_power, time, source)
+    return program
 
 
 def historical_power_series(spec: HistoricalPower) -> pd.Series:
