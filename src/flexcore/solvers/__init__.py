@@ -5,7 +5,8 @@ Public API:
     - :func:`available_solvers` -- installed subset of the capability matrix.
     - :func:`get_solver` and :class:`SolverFacade` -- solver selection facade.
     - :class:`SolverSettings` and :class:`SolverOption` -- solver-neutral tuning.
-    - :class:`Direct`, :class:`RelaxAndFix`, :class:`SolveStrategy`,
+    - :class:`Direct`, :class:`RelaxAndFix`, :class:`ExactThenRelaxAndFix`,
+      :class:`SolveStrategy`,
       :class:`SolveReport`, :class:`StepResult` -- solve strategies.
     - :func:`check_training_range` and :class:`TrainingRangeViolation` -- grey-box
       inputs outside the range their model was trained over.
@@ -17,7 +18,10 @@ from flexcore.solvers.grey_box import TrainingRangeViolation, check_training_ran
 from flexcore.solvers.options import SolverOption, SolverSettings
 from flexcore.solvers.registry import available_solvers
 from flexcore.solvers.strategies import (
+    HEURISTIC_INFEASIBLE,
+    HEURISTIC_SOLVED,
     Direct,
+    ExactThenRelaxAndFix,
     RelaxAndFix,
     SolveReport,
     SolveStrategy,
@@ -33,6 +37,9 @@ __all__ = [
     "SolverOption",
     "SolverSettings",
     "Direct",
+    "ExactThenRelaxAndFix",
+    "HEURISTIC_INFEASIBLE",
+    "HEURISTIC_SOLVED",
     "RelaxAndFix",
     "SolveStrategy",
     "SolveReport",

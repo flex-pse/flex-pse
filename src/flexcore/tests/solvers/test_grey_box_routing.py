@@ -11,6 +11,7 @@ from scipy.sparse import coo_matrix
 
 from flexcore.exceptions import FlexSolverError
 from flexcore.solvers import (
+    Direct,
     ProblemClass,
     RelaxAndFix,
     SolverFacade,
@@ -187,8 +188,9 @@ def test_ordinary_nlp_does_not_select_cyipopt(monkeypatch):
 def test_direct_solve_with_unfixed_binaries_raises_before_cyipopt(monkeypatch):
     _forbid_real_solve(monkeypatch)
     m = _model_with_binaries()
+    # a MINLP defaults to ExactThenRelaxAndFix, which dives; Direct must refuse
     with pytest.raises(FlexSolverError, match="RelaxAndFix"):
-        get_solver(model=m).solve(m)
+        get_solver(model=m, strategy=Direct()).solve(m)
 
 
 @pytest.mark.component

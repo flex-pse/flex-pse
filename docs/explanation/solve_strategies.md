@@ -18,7 +18,40 @@ results = solver.solve(m, mip_gap=0.002, time_limit=1800)
 print(solver.last_report.gap)
 ```
 
-The default strategy, `Direct`, solves the model once, exactly as built.
+If you pass no strategy, `get_solver` picks one from the problem class. An LP,
+MILP or NLP gets `Direct`, which solves the model once, exactly as built. A
+MINLP gets `ExactThenRelaxAndFix`, described below.
+
+## Exact first, then the heuristic (the MINLP default)
+
+`ExactThenRelaxAndFix(exact_time_limit=300.0, fix_tol=0.1)` hands the MINLP to
+SCIP as built, with a time limit of `exact_time_limit` seconds (`None` for no
+limit beyond the solve's own `time_limit`).
+
+- **SCIP proves an optimum.** It stops there. `last_report.heuristic` is `False`
+  and `last_report.message` says the model was solved to optimality.
+- **SCIP proves the model infeasible.** It stops there too, and the message says
+  so. That is a proof, so the heuristic is not tried.
+- **SCIP hits the time limit, or stops without a proof.** The model goes to
+  `RelaxAndFix`. If SCIP had found an incumbent, the better of the incumbent and
+  the heuristic's answer is kept.
+
+When the answer comes from the heuristic, `last_report.heuristic` is `True`, a
+warning is logged, and `last_report.message` starts with
+`HEURISTIC_SOLVED`: *solved by the relax-and-fix heuristic, not by an exact
+solver; the result is feasible but may not be optimal*, plus the gap to the
+relaxation's bound when one is known. When the heuristic finds nothing, the
+message is `HEURISTIC_INFEASIBLE`: *the heuristic says the model is infeasible,
+but it may be feasible*. Fixing binaries can cut off every feasible point, so
+this is not a proof. Try modifying the model formulation (tighter variable
+bounds, fewer or better-scaled binaries, a reformulated nonlinear term), or give
+the exact solver more time. The one exception is an infeasible relaxation: if
+the model is infeasible with every binary relaxed, it is infeasible as built,
+and the message says so.
+
+A model with a grey-box block can't go to SCIP, so it goes straight to
+`RelaxAndFix`, with the same labels. Pass `strategy=Direct()` to solve a MINLP
+once with no fallback.
 
 ## Relax and fix
 

@@ -48,6 +48,7 @@ from flexcore.solvers.registry import (
 )
 from flexcore.solvers.strategies import (
     Direct,
+    ExactThenRelaxAndFix,
     SolveReport,
     SolveStrategy,
     StepResult,
@@ -186,7 +187,11 @@ class SolverFacade:
         deadline = None if time_limit is None else time.perf_counter() + time_limit
 
         def run_step(
-            problem_class: ProblemClass, label: str, step_warmstart: bool
+            problem_class: ProblemClass,
+            label: str,
+            step_warmstart: bool,
+            *,
+            time_limit: float | None = None,
         ) -> tuple[Any, StepResult]:
             name = self.name
             grey_box = bool(active_grey_boxes(model))
@@ -224,6 +229,11 @@ class SolverFacade:
             remaining = (
                 None if deadline is None else max(deadline - time.perf_counter(), floor)
             )
+            if time_limit is not None:
+                # a strategy can cap one step within the solve's own limit
+                remaining = (
+                    time_limit if remaining is None else min(remaining, time_limit)
+                )
             native = solver_options(
                 name, self.settings, mip_gap, remaining, step_options
             )
@@ -327,6 +337,12 @@ def get_solver(
     default open-source MINLP solver) when it is installed; only when no
     MINLP-capable solver is available does MINLP raise.
 
+    A MINLP solves with :class:`ExactThenRelaxAndFix` unless ``strategy`` says
+    otherwise: SCIP first, for at most five minutes, then the relax-and-fix
+    heuristic if SCIP hasn't proven an optimum or infeasibility by then. The
+    facade's ``last_report`` then says whether a heuristic produced the result
+    (``heuristic``) and what that means (``message``).
+
     Args:
         model: A Pyomo model to classify; mutually exclusive with
             ``problem_class``.
@@ -334,7 +350,8 @@ def get_solver(
             with ``model``.
         prefer: A solver name to try first.
         settings: The tuning settings applied to every solver call.
-        strategy: How to solve, e.g. :class:`RelaxAndFix`; defaults to :class:`Direct`.
+        strategy: How to solve, e.g. :class:`RelaxAndFix`; defaults to
+            :class:`ExactThenRelaxAndFix` for a MINLP and :class:`Direct` otherwise.
 
     Returns:
         A :class:`SolverFacade` bound to the chosen solver.
@@ -363,7 +380,9 @@ def get_solver(
         problem_class = ProblemClass.LP
 
     available = available_solvers()
-    strategy = Direct() if strategy is None else strategy
+    if strategy is None:
+        minlp = problem_class is ProblemClass.MINLP
+        strategy = ExactThenRelaxAndFix() if minlp else Direct()
 
     def _facade(name: str) -> SolverFacade:
         return SolverFacade(

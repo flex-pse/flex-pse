@@ -52,12 +52,18 @@ class SolveReport:
         bound: A bound on the optimal objective, if the strategy computed one.
         out_of_range: Grey-box inputs of the final solution outside their
             training range.
+        heuristic: Whether a heuristic produced the outcome, so a solution may not
+            be optimal and an infeasible verdict may be wrong.
+        message: What the outcome means, in words, e.g. that a heuristic solved
+            the model. It is also logged.
     """
 
     strategy: str
     steps: list[StepResult]
     bound: float | None = None
     out_of_range: list[TrainingRangeViolation] = dataclasses.field(default_factory=list)
+    heuristic: bool = False
+    message: str | None = None
 
     @property
     def objective(self) -> float | None:
@@ -79,7 +85,10 @@ class SolveReport:
         return sum(step.wall_time for step in self.steps)
 
 
-StepRunner = Callable[[ProblemClass, str, bool], tuple[Any, StepResult]]
+StepRunner = Callable[..., tuple[Any, StepResult]]
+"""Solves the model once as ``(problem_class, label, warmstart)``. It also takes a
+keyword ``time_limit`` in seconds, capping that one step within the solve's own
+time limit."""
 
 
 class SolveStrategy(Protocol):
@@ -120,6 +129,47 @@ def _no_solution(termination: pyo.TerminationCondition) -> bool:
         _is_infeasible(termination)
         or termination == pyo.TerminationCondition.invalidProblem
     )
+
+
+_OPTIMAL = (
+    pyo.TerminationCondition.optimal,
+    pyo.TerminationCondition.globallyOptimal,
+    pyo.TerminationCondition.locallyOptimal,
+)
+
+_LIMITS = (
+    pyo.TerminationCondition.maxTimeLimit,
+    pyo.TerminationCondition.maxIterations,
+    pyo.TerminationCondition.maxEvaluations,
+)
+
+HEURISTIC_SOLVED = (
+    "Solved by the relax-and-fix heuristic, not by an exact solver. The result is "
+    "feasible but may not be optimal."
+)
+"""str: the message for a solution the heuristic found."""
+
+HEURISTIC_INFEASIBLE = (
+    "The relax-and-fix heuristic says the model is infeasible, but it may be "
+    "feasible: the heuristic fixes binaries from a relaxation and can fix them "
+    "wrongly, so this is not a proof. Try modifying the model formulation (tighter "
+    "variable bounds, fewer or better-scaled binaries, a reformulated nonlinear "
+    "term), or give the exact solver more time."
+)
+"""str: the message when the heuristic finds no feasible point."""
+
+
+def _heuristic_message(report: SolveReport) -> str:
+    """Return what a relax-and-fix outcome means, in words."""
+    final = report.steps[-1].termination
+    if _no_solution(final):
+        return HEURISTIC_INFEASIBLE
+    message = HEURISTIC_SOLVED
+    if report.gap is not None:
+        message += (
+            f" Its objective is within {report.gap:.2%} of the relaxation's bound."
+        )
+    return message
 
 
 @dataclasses.dataclass(frozen=True)
@@ -203,7 +253,10 @@ class RelaxAndFix:
             for var, domain in domains:
                 var.domain = domain
             if _is_infeasible(relaxation.termination):
-                return results, SolveReport(strategy="relax_and_fix", steps=steps)
+                return results, self._finish(
+                    SolveReport(strategy="relax_and_fix", steps=steps),
+                    proven=relaxed_class is ProblemClass.LP,
+                )
             relaxed = [(var, var.value) for var in binaries]
 
             ladder = sorted({self.fix_tol, self.fix_tol / 2, self.fix_tol / 4, 0.0})
@@ -230,7 +283,32 @@ class RelaxAndFix:
 
         optimal = relaxation.termination == pyo.TerminationCondition.optimal
         bound = relaxation.objective if optimal else None
-        return results, SolveReport(strategy="relax_and_fix", steps=steps, bound=bound)
+        return results, self._finish(
+            SolveReport(strategy="relax_and_fix", steps=steps, bound=bound)
+        )
+
+    @staticmethod
+    def _finish(report: SolveReport, *, proven: bool = False) -> SolveReport:
+        """Mark a report as a heuristic's, say what it means, and log that.
+
+        Args:
+            report: The report of a relax-and-fix solve.
+            proven: Whether an infeasible relaxation proves the model infeasible,
+                as an LP relaxation does.
+
+        Returns:
+            The report, with ``heuristic`` and ``message`` set.
+        """
+        if proven:
+            report.message = (
+                "The model is infeasible: even its relaxation, with every binary "
+                "free in [0, 1], has no feasible point."
+            )
+        else:
+            report.heuristic = True
+            report.message = _heuristic_message(report)
+        _log.warning(report.message)
+        return report
 
     def _dive(
         self, model: pyo.ConcreteModel, run_step: StepRunner
@@ -280,4 +358,163 @@ class RelaxAndFix:
                 var.domain = domain
             for var in fixed:
                 var.unfix()
-        return results, SolveReport(strategy="relax_and_fix", steps=steps)
+        return results, self._finish(SolveReport(strategy="relax_and_fix", steps=steps))
+
+
+@dataclasses.dataclass(frozen=True)
+class ExactThenRelaxAndFix:
+    """Solve a MINLP exactly first, and fall back to relax-and-fix past a time limit.
+
+    The default strategy for a MINLP. The exact solver, SCIP, gets the model as
+    built for ``exact_time_limit`` seconds:
+
+    * It proves an optimum: that is the answer, and nothing else runs.
+    * It proves the model infeasible: that is the answer too, since a proof
+      needs no second opinion.
+    * It stops at the time limit, or otherwise without a proof: the model goes to
+      :class:`RelaxAndFix`, and the report says so. A solution from the
+      heuristic is feasible but may not be optimal, and an infeasible verdict
+      from it may be wrong.
+
+    If SCIP found a feasible point before its time limit, that incumbent is kept
+    whenever it beats the heuristic's solution or the heuristic finds none, and
+    the report says it isn't proven optimal. Any other problem class solves once,
+    as :class:`Direct` would.
+
+    A model with a live grey box can't go to SCIP, which can't evaluate it, so it
+    goes straight to the heuristic.
+
+    Attributes:
+        exact_time_limit: Seconds the exact solver gets before the heuristic takes
+            over; ``None`` lets it run to the solve's own time limit, if any.
+        fix_tol: The heuristic's :attr:`RelaxAndFix.fix_tol`.
+
+    Raises:
+        ValueError: If ``exact_time_limit`` is not positive, or ``fix_tol`` is
+            outside ``[0, 0.5)``.
+    """
+
+    exact_time_limit: float | None = 300.0
+    fix_tol: float = 0.1
+
+    def __post_init__(self) -> None:
+        """Validate the time limit and the heuristic's tolerance."""
+        if self.exact_time_limit is not None and self.exact_time_limit <= 0:
+            raise ValueError(
+                f"exact_time_limit must be positive or None, got "
+                f"{self.exact_time_limit}."
+            )
+        RelaxAndFix(fix_tol=self.fix_tol)  # validates fix_tol
+
+    def solve(
+        self,
+        model: pyo.ConcreteModel,
+        problem_class: ProblemClass,
+        run_step: StepRunner,
+        warmstart: bool,
+    ) -> tuple[Any, SolveReport]:
+        """Solve exactly, then by the heuristic if needed; see ``SolveStrategy``."""
+        name = "exact_then_relax_and_fix"
+        if problem_class is not ProblemClass.MINLP:
+            results, step = run_step(problem_class, "direct", warmstart)
+            return results, SolveReport(strategy=name, steps=[step])
+        heuristic = RelaxAndFix(fix_tol=self.fix_tol)
+        if active_grey_boxes(model):
+            _log.warning(
+                "This MINLP has a grey box, which SCIP can't evaluate; solving it "
+                "with the relax-and-fix heuristic."
+            )
+            results, report = heuristic.solve(model, problem_class, run_step, False)
+            return results, dataclasses.replace(report, strategy=name)
+
+        results, exact = run_step(
+            problem_class, "exact", warmstart, time_limit=self.exact_time_limit
+        )
+        if exact.termination in _OPTIMAL:
+            report = SolveReport(
+                strategy=name,
+                steps=[exact],
+                message=f"Solved to optimality by {exact.solver}.",
+            )
+            _log.info(report.message)
+            return results, report
+        if _is_infeasible(exact.termination):
+            report = SolveReport(
+                strategy=name,
+                steps=[exact],
+                message=f"{exact.solver} proved the model infeasible.",
+            )
+            _log.warning(report.message)
+            return results, report
+
+        reason = (
+            f"{exact.solver} hit its time limit of {self.exact_time_limit:g} s"
+            if exact.termination == pyo.TerminationCondition.maxTimeLimit
+            and self.exact_time_limit is not None
+            else f"{exact.solver} stopped without a proof ({exact.termination})"
+        )
+        incumbent = (
+            None if exact.objective is None else _snapshot(model, exact.objective)
+        )
+        _log.warning("%s; passing the model to the relax-and-fix heuristic.", reason)
+        rf_results, rf = heuristic.solve(model, problem_class, run_step, False)
+        steps = [exact, *rf.steps]
+        found = not _no_solution(rf.steps[-1].termination)
+
+        if incumbent is not None and (
+            not found or _better(model, incumbent[0], rf.objective)
+        ):
+            _restore(incumbent[1])
+            message = (
+                f"{reason}. Its best solution before the limit is kept, since the "
+                "heuristic "
+                + ("found none" if not found else "found a worse one")
+                + ". It is feasible but not proven optimal."
+            )
+            report = SolveReport(
+                strategy=name,
+                steps=[*steps, dataclasses.replace(exact, label="exact incumbent")],
+                bound=rf.bound,
+                message=message,
+            )
+            _log.warning(message)
+            return results, report
+
+        report = SolveReport(
+            strategy=name,
+            steps=steps,
+            bound=rf.bound,
+            heuristic=rf.heuristic,
+            message=f"{reason}. {rf.message}",
+        )
+        _log.warning(report.message)
+        return rf_results, report
+
+
+def _snapshot(model: pyo.ConcreteModel, objective: float) -> tuple[float, list]:
+    """Return an objective value and the value of every unfixed variable."""
+    values = [
+        (var, var.value)
+        for var in model.component_data_objects(pyo.Var, descend_into=True)
+        if not var.fixed
+    ]
+    return objective, values
+
+
+def _restore(values: list) -> None:
+    """Put back the variable values a :func:`_snapshot` took."""
+    for var, value in values:
+        var.set_value(value, skip_validation=True)
+
+
+def _better(model: pyo.ConcreteModel, first: float, second: float | None) -> bool:
+    """Return whether objective ``first`` beats ``second`` for the active objective."""
+    if second is None:
+        return True
+    active = next(
+        model.component_data_objects(pyo.Objective, active=True, descend_into=True),
+        None,
+    )
+    if active is not None and active.sense == pyo.maximize:
+        return first > second
+    return first < second
