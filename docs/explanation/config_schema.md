@@ -151,6 +151,12 @@ timestamp,kW
 2025-06-16T01:00,790.0
 ```
 
+`load_spec` checks that tariff files exist, including those in lists and utility
+mappings. It reads price `$source` files at load time to check their shape and,
+for dated series, their timestamps against the spec's `time` element. Errors
+name the spec field and the source file. Tariff contents are still checked at
+build time by EECO; inline tariffs get only a structural check when loaded.
+
 ### Everything in one file, or split across files
 
 A spec can carry all of its data, or point to files that hold some of it. The

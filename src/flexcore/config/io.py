@@ -15,6 +15,7 @@ import datetime
 import gzip
 import io
 import json
+import math
 import re
 import warnings
 from collections.abc import Callable, Mapping
@@ -23,7 +24,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from flexcore.config.layout import ConfigLayout, spec_file
-from flexcore.config.schema import TimeConfig
+from flexcore.config.schema import PriceSpec, TimeConfig
 from flexcore.config.spec import (
     KINDS,
     SCHEMA_VERSION,
@@ -401,15 +402,15 @@ def read_source(source: str, base_dir):
         )
     try:
         raw = path.read_bytes()
-    except OSError as exc:
+        if name.endswith(".csv"):
+            return _read_csv_source(raw.decode("utf-8-sig"), source)
+        return json.loads(gzip.decompress(raw) if path.suffix.lower() == ".gz" else raw)
+    except (OSError, ValueError, EOFError) as exc:
         raise FlexConfigError(
-            f"Could not read the $source file {path}: {exc.strerror}.",
+            f"Could not read the $source file {path}: {exc}.",
             field="$source",
             value=source,
         ) from exc
-    if name.endswith(".csv"):
-        return _read_csv_source(raw.decode("utf-8-sig"), source)
-    return json.loads(gzip.decompress(raw) if path.suffix.lower() == ".gz" else raw)
 
 
 def _series_values(data, source: str, check_time: TimeCheck | None):
@@ -482,6 +483,82 @@ def resolve_sources(value, base_dir, check_time: TimeCheck | None = None):
     return value
 
 
+def _check_price_time(time: TimeConfig, source: str, expected: TimeConfig) -> None:
+    """Check a dated price source against the time points defined in the spec."""
+    from pint import PintError, Quantity
+
+    try:
+        matches = (
+            datetime.datetime.fromisoformat(time.start_date)
+            == datetime.datetime.fromisoformat(expected.start_date)
+            and datetime.datetime.fromisoformat(time.end_date)
+            == datetime.datetime.fromisoformat(expected.end_date)
+            and math.isclose(
+                Quantity(time.time_step).to("seconds").magnitude,
+                Quantity(expected.time_step).to("seconds").magnitude,
+            )
+        )
+    except (PintError, ValueError, TypeError) as exc:
+        raise FlexConfigError(
+            f"Cannot check the time points of {source!r}: {exc}", field="$source"
+        ) from exc
+    if matches:
+        return
+    raise FlexConfigError(
+        f"The series in {source!r} runs from {time.start_date} to {time.end_date} "
+        f"in steps of {time.time_step}, but the spec time runs from "
+        f"{expected.start_date} to {expected.end_date} in steps of "
+        f"{expected.time_step}. Regenerate the series for the spec's time element.",
+        field="$source",
+        value=source,
+    )
+
+
+def _check_costing_files(spec: FlowsheetSpec) -> None:
+    """Check tariff paths and sourced prices without reading tariff contents."""
+
+    def tariff_files(value, field):
+        if isinstance(value, str):
+            path = resolve_source_path(value, spec._base_dir)
+            if not path.is_file():
+                raise FlexConfigError(
+                    f"{field}: referenced tariff file {path} does not exist.",
+                    field=field,
+                    value=value,
+                )
+        elif isinstance(value, list):
+            for index, item in enumerate(value):
+                tariff_files(item, f"{field}.{index}")
+        elif isinstance(value, dict) and "tariff_data" not in value:
+            for key, item in value.items():
+                tariff_files(item, f"{field}.{key}")
+
+    expected = spec.of_kind("time")[0]
+    for element in spec.of_kind("costing"):
+        tariff_files(
+            element.model_dump()["tariff_source"], f"{element.name}.tariff_source"
+        )
+        for kind in ("energy_prices", "export_prices"):
+            for name, price in (getattr(element, kind) or {}).items():
+                if not isinstance(price.value, SourceRef):
+                    continue
+                field = f"{element.name}.{kind}.{name}.value.$source"
+                path = resolve_source_path(price.value.source, spec._base_dir)
+                try:
+                    values = resolve_sources(
+                        price.value,
+                        spec._base_dir,
+                        lambda time, source: _check_price_time(time, source, expected),
+                    )
+                    PriceSpec.model_validate({**price.model_dump(), "value": values})
+                except (FlexConfigError, ValueError, TypeError) as exc:
+                    raise FlexConfigError(
+                        f"{field}: invalid price file {path}: {exc}",
+                        field=field,
+                        value=price.value.source,
+                    ) from exc
+
+
 def load_spec(source) -> FlowsheetSpec:
     """Load and validate a flat spec.
 
@@ -500,6 +577,7 @@ def load_spec(source) -> FlowsheetSpec:
             validation (the message names the bad field path).
     """
     if isinstance(source, FlowsheetSpec):
+        _check_costing_files(source)
         return source
     if isinstance(source, Mapping):
         data, name, base_dir = dict(source), "the config dict", None
@@ -543,6 +621,7 @@ def load_spec(source) -> FlowsheetSpec:
     except ValidationError as exc:
         raise FlexConfigError(_format_validation_error(exc)) from exc
     spec._base_dir = base_dir
+    _check_costing_files(spec)
     return spec
 
 

@@ -1,13 +1,14 @@
 """Tests for spec references: $source sidecar files and $package options."""
 
 import copy
+import datetime
 import gzip
 import json
 
 import pytest
 from pydantic import ValidationError
 
-from flexcore.config.io import read_source, resolve_sources
+from flexcore.config.io import load_spec, read_source, resolve_sources
 from flexcore.config.spec import SCHEMA_VERSION, FlowsheetSpec, SourceRef
 from flexcore.exceptions import FlexConfigError
 
@@ -201,3 +202,117 @@ def test_resolve_sources_replaces_refs_at_any_depth(tmp_path):
         "y": [[1, 2], 3],
         "z": "kept",
     }
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("source", "field"),
+    [
+        ("missing.json", "costing.tariff_source"),
+        (["missing.json"], "costing.tariff_source.0"),
+        ({"electric": "missing.json"}, "costing.tariff_source.electric"),
+    ],
+)
+def test_load_spec_checks_tariff_files(tmp_path, source, field):
+    data = spec_dict({"kind": "costing", "name": "costing", "tariff_source": source})
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(data))
+    with pytest.raises(FlexConfigError, match="missing.json") as exc:
+        load_spec(path)
+    assert exc.value.field == field
+    assert field in str(exc.value)
+
+
+@pytest.mark.unit
+def test_load_spec_checks_files_on_an_existing_spec(tmp_path):
+    spec = FlowsheetSpec.model_validate(spec_dict(costing({"$source": "missing.csv"})))
+    spec._base_dir = tmp_path
+    with pytest.raises(FlexConfigError, match="missing.csv"):
+        load_spec(spec)
+
+
+@pytest.mark.unit
+def test_load_spec_does_not_read_tariff_contents_or_import_eeco(tmp_path, monkeypatch):
+    import builtins
+
+    original_import = builtins.__import__
+
+    def reject_eeco(name, *args, **kwargs):
+        if name == "eeco" or name.startswith("eeco."):
+            pytest.fail("load_spec must not import EECO")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", reject_eeco)
+    (tmp_path / "tariff.json").write_text("contents are checked only at build")
+    inline = {"tariff_data": [{"no_eeco_columns": "structurally valid"}]}
+    for source in (
+        ["tariff.json", inline],
+        {"electric": "tariff.json", "gas": inline},
+    ):
+        data = spec_dict(
+            {"kind": "costing", "name": "costing", "tariff_source": source}
+        )
+        path = tmp_path / "config.json"
+        path.write_text(json.dumps(data))
+        assert load_spec(path).of_kind("costing")[0].tariff_source is not None
+    prices = tmp_path / "prices.csv"
+    prices.write_text("\n".join(
+        f"2025-01-01T{hour:02d}:00,0.1" for hour in range(24)
+    ))
+    load_spec(spec_dict(costing({"$source": str(prices)})))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("kind", ["energy_prices", "export_prices"])
+def test_load_spec_checks_missing_price_files(tmp_path, kind):
+    element = costing(0.1)
+    element[kind] = {
+        "electrical": {"value": {"$source": "missing.csv"}, "units": "USD/kWh"}
+    }
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(spec_dict(element)))
+    with pytest.raises(FlexConfigError, match="missing.csv") as exc:
+        load_spec(path)
+    assert exc.value.field == f"costing.{kind}.electrical.value.$source"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("text", "suffix"),
+    [
+        ("value,extra,third\n1,2,3\n", ".csv"),
+        ("1\nbad\n", ".csv"),
+        ("not json", ".json"),
+        ('{"values": []}', ".json"),
+    ],
+)
+def test_load_spec_rejects_bad_price_file_contents(tmp_path, text, suffix):
+    source = tmp_path / f"prices{suffix}"
+    source.write_text(text)
+    with pytest.raises(FlexConfigError, match=source.name) as exc:
+        load_spec(spec_dict(costing({"$source": str(source)})))
+    assert exc.value.field == "costing.energy_prices.electrical.value.$source"
+    assert exc.value.field in str(exc.value)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("dated", [True, False])
+@pytest.mark.parametrize("header", [True, False])
+@pytest.mark.parametrize("offset", [0, 1])
+def test_load_spec_checks_price_csv_timestamps(tmp_path, dated, header, offset):
+    start = datetime.datetime(2025, 1, 1) + datetime.timedelta(hours=offset)
+    rows = ["timestamp,value" if dated else "value"] if header else []
+    rows.extend(
+        f"{(start + datetime.timedelta(hours=i)).isoformat()},0.1" if dated else "0.1"
+        for i in range(24)
+    )
+    path = tmp_path / "prices.csv"
+    path.write_text("\n".join(rows))
+    data = spec_dict(costing({"$source": str(path)}))
+    if dated and offset:
+        with pytest.raises(FlexConfigError, match="prices.csv.*spec time"):
+            load_spec(data)
+    else:
+        loaded = load_spec(data)
+        price = loaded.of_kind("costing")[0].energy_prices["electrical"]
+        assert price.value.source == str(path)
