@@ -214,12 +214,15 @@ Resources
 
 .. currentmodule:: flexops.core.resources
 
-:class:`Resource` adds a resource node to a model, with a property block and a
-balance type. A stream has ports that Arcs reach, and a utility collects the terms
-:func:`~flexops.core.registration.iter_resource_terms` finds. A ``resource`` element
-builds one. :func:`stream_flow_rule` conserves flow over arcs on every unit and
-resource port, :func:`verify_resources` checks resources against the model as it is
-now, :func:`resource_graph` returns the tasks, resources and edges under a block, and
+:class:`Resource` adds a resource node to a model: a property block, ``inlet`` and
+``outlet`` ports that Arcs reach, and a strict balance, in equals out. Feeds and
+products are tasks beside a resource, and units reach a utility through their
+``utility_<name>`` ports. A ``resource`` element builds one. :func:`stream_flow_rule`
+conserves flow over arcs on every unit and resource port and checks each resource
+when arcs are expanded, :func:`check_shared_ports` checks a port with several arcs
+carries a flow they share, :func:`verify_resources` checks resources on demand,
+:func:`resource_graph` returns the tasks, resources and edges under a block,
+:func:`task_problems` says why a unit or ``Task`` isn't a task, and
 :func:`validate_rtn` checks a model is a pure resource-task network. See
 :doc:`/explanation/resources`.
 
@@ -231,6 +234,10 @@ now, :func:`resource_graph` returns the tasks, resources and edges under a block
 .. autofunction:: stream_flow_rule
 
 .. autofunction:: conserve_flow
+
+.. autofunction:: sums_over_arcs
+
+.. autofunction:: check_shared_ports
 
 .. autofunction:: verify_resources
 
@@ -245,6 +252,8 @@ now, :func:`resource_graph` returns the tasks, resources and edges under a block
    :members: connections
 
 .. autoclass:: GraphResource
+
+.. autofunction:: task_problems
 
 .. autofunction:: validate_rtn
 

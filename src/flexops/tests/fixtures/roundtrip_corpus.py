@@ -5,7 +5,7 @@ from pyomo.environ import units as pyunits
 from pyomo.network import Arc
 
 import flexops as fo
-from flexcore.config.schema import BalanceType, DegradationSpec, UnitCommitmentConfig
+from flexcore.config.schema import DegradationSpec, UnitCommitmentConfig
 from flexops import logic
 from flexops.core.resources import Resource
 from flexops.costing import currency_units
@@ -484,19 +484,23 @@ def counted_trains() -> pyo.ConcreteModel:
 
 
 def resource_balances() -> pyo.ConcreteModel:
-    """A feed, pump and product joined through two resource nodes."""
+    """A feed task, a pump and a product task joined through two resource nodes.
+
+    The pump draws its power from an electricity resource that a Feed supplies.
+    """
     m = pyo.ConcreteModel(name="resource_balances")
     m.time_block = fo.TimeBlock(
         start_date="2025-01-01", end_date="2025-01-01T08:00", time_step=1 * pyunits.hr
     )
     m.properties = fo.SimpleAqueousFlow()
+    m.power = fo.SimpleUtility(resource="electricity")
     m.site = fo.PlantBlock(time_block=m.time_block)
-    m.site.well = fo.Feed(property_package=m.properties, resource_name="water")
+    m.site.well = fo.Feed(property_package=m.properties)
     m.site.pump = fo.Pump(
         property_package=m.properties,
         energy_intensity=0.5 * pyunits.kWh / pyunits.m**3,
     )
-    m.site.supply = fo.Product(property_package=m.properties, resource_name="water")
+    m.site.supply = fo.Product(property_package=m.properties)
     m.site.raw = Resource(property_package=m.properties)
     m.site.treated_node = Resource(property_package=m.properties)
     m.site.a1 = Arc(source=m.site.well.outlet_a, destination=m.site.raw.inlet)
@@ -505,8 +509,12 @@ def resource_balances() -> pyo.ConcreteModel:
     m.site.a4 = Arc(
         source=m.site.treated_node.outlet, destination=m.site.supply.inlet_a
     )
-    m.power = fo.SimpleUtility(resource="electricity", units="MW")
+    m.site.grid = fo.Feed(property_package=m.power)
     m.site.electricity = Resource(property_package=m.power)
+    m.site.a5 = Arc(source=m.site.grid.outlet_a, destination=m.site.electricity.inlet)
+    m.site.a6 = Arc(
+        source=m.site.electricity.outlet, destination=m.site.pump.utility_electricity
+    )
     return m
 
 
@@ -522,7 +530,7 @@ def resource_on_an_indexed_unit() -> pyo.ConcreteModel:
     m.properties = fo.SimpleAqueousFlow()
     m.site = fo.PlantBlock(time_block=m.time_block)
     m.site.trains = pyo.Set(initialize=[0, 1], ordered=True)
-    m.site.well = fo.Feed(property_package=m.properties, resource_name="water")
+    m.site.well = fo.Feed(property_package=m.properties)
     m.site.pump = fo.Pump(
         m.site.trains,
         property_package=m.properties,
@@ -544,16 +552,28 @@ def resource_on_an_indexed_unit() -> pyo.ConcreteModel:
 
 
 def resource_utility() -> pyo.ConcreteModel:
-    """A feed and a boiler's fuel balance on a natural gas utility."""
+    """A Feed of natural gas and a boiler that burns it, through a gas utility."""
     m = pyo.ConcreteModel(name="resource_utility")
     m.time_block = fo.TimeBlock(
         start_date="2025-01-01", end_date="2025-01-01T08:00", time_step=1 * pyunits.hr
     )
-    m.gas = fo.SimpleGasFlow()
+    m.water = fo.SimpleAqueousFlow()
+    m.steam = fo.SimpleGasFlow()
+    m.fuel = fo.SimpleUtility(resource="natural_gas")
     m.site = fo.PlantBlock(time_block=m.time_block)
-    m.site.gas_feed = fo.Feed(property_package=m.gas, resource_name="natural_gas")
-    m.fuel = fo.SimpleUtility(resource="natural_gas", units="m^3/hr")
-    m.site.gas_balance = Resource(property_package=m.fuel)
+    m.site.gas_feed = fo.Feed(property_package=m.fuel)
+    m.site.boiler = fo.Boiler(
+        feedwater_property_package=m.water,
+        steam_property_package=m.steam,
+        utility_fuel_source="natural_gas",
+        heating_values={"natural_gas": 10.5 * pyunits.kWh / pyunits.m**3},
+        unit_commitment=UnitCommitmentConfig(status=False),
+    )
+    m.site.gas = Resource(property_package=m.fuel)
+    m.site.a1 = Arc(source=m.site.gas_feed.outlet_a, destination=m.site.gas.inlet)
+    m.site.a2 = Arc(
+        source=m.site.gas.outlet, destination=m.site.boiler.utility_natural_gas
+    )
     return m
 
 
@@ -561,23 +581,46 @@ def resource_utility() -> pyo.ConcreteModel:
 
 
 def resource_boundaries() -> pyo.ConcreteModel:
-    """A pump between a source and a sink, on an unbounded electricity utility."""
+    """A pump powered by a battery and solar panels, with no grid.
+
+    Every unit draws from the electricity resource's outlet; the battery and the
+    panels draw a negative amount when they supply it.
+    """
     m = pyo.ConcreteModel(name="resource_boundaries")
     m.time_block = fo.TimeBlock(
-        start_date="2025-01-01", end_date="2025-01-01T08:00", time_step=1 * pyunits.hr
+        start_date="2025-01-01", end_date="2025-01-01T03:00", time_step=1 * pyunits.hr
     )
     m.properties = fo.SimpleAqueousFlow()
-    m.power = fo.SimpleUtility(resource="electricity", units="kW")
+    m.power = fo.SimpleUtility(resource="electricity")
     m.site = fo.PlantBlock(time_block=m.time_block)
+    m.site.well = fo.Feed(property_package=m.properties)
     m.site.pump = fo.Pump(
         property_package=m.properties,
         energy_intensity=0.5 * pyunits.kWh / pyunits.m**3,
     )
-    m.site.source = Resource(property_package=m.properties, balance=BalanceType.IMPORT)
-    m.site.sink = Resource(property_package=m.properties, balance=BalanceType.EXPORT)
-    m.site.a1 = Arc(source=m.site.source.outlet, destination=m.site.pump.inlet)
-    m.site.a2 = Arc(source=m.site.pump.outlet, destination=m.site.sink.inlet)
-    m.site.grid = Resource(property_package=m.power, balance=BalanceType.UNBOUNDED)
+    m.site.sink = fo.Product(property_package=m.properties)
+    m.site.raw = Resource(property_package=m.properties)
+    m.site.treated = Resource(property_package=m.properties)
+    m.site.a1 = Arc(source=m.site.well.outlet_a, destination=m.site.raw.inlet)
+    m.site.a2 = Arc(source=m.site.raw.outlet, destination=m.site.pump.inlet)
+    m.site.a3 = Arc(source=m.site.pump.outlet, destination=m.site.treated.inlet)
+    m.site.a4 = Arc(source=m.site.treated.outlet, destination=m.site.sink.inlet_a)
+    m.site.battery = fo.BatteryModel(
+        capacity=10 * pyunits.kWh,
+        unit_commitment=UnitCommitmentConfig(status=False),
+    )
+    m.site.solar = fo.GenericRenewables(
+        capacity=10 * pyunits.kW, capacity_factor=[0.2, 0.5, 0.8]
+    )
+    m.site.electricity = Resource(property_package=m.power)
+    for name in ("pump", "battery", "solar"):
+        m.site.add_component(
+            f"{name}_power",
+            Arc(
+                source=m.site.electricity.outlet,
+                destination=m.site.component(name).utility_electricity,
+            ),
+        )
     return m
 
 

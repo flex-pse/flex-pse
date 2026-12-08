@@ -16,36 +16,51 @@ def test_a_utility_package_holds_its_resource_and_units():
     m.power = SimpleUtility(resource="electricity", units="kW")
 
     assert m.power.config.resource == "electricity"
-    assert m.power.config.units == "kW"
+    assert m.power.flow_name == "power"
     assert PROPERTY_PACKAGES["SimpleUtility"] is SimpleUtility
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize(
-    "options",
-    [{"units": "kW"}, {"resource": "electricity"}, {"resource": "", "units": "kW"}],
-)
-def test_a_utility_package_needs_a_resource_and_units(options):
+@pytest.mark.parametrize("options", [{}, {"resource": ""}, {"units": "kW"}])
+def test_a_utility_package_needs_a_resource(options):
     m = pyo.ConcreteModel()
 
-    with pytest.raises(FlexConfigError, match="resource and units"):
+    with pytest.raises(FlexConfigError, match="resource name"):
         m.power = SimpleUtility(**options)
 
 
 @pytest.mark.unit
-def test_grid_power_and_flow_based_fuel_can_have_different_units():
+@pytest.mark.parametrize(
+    ("resource", "kind", "flow"),
+    [("electricity", "power", "power"), ("natural_gas", "fuel", "fuel_volume_flow")],
+)
+def test_a_utility_takes_its_kind_and_flow_from_its_resource(resource, kind, flow):
     m = pyo.ConcreteModel()
 
-    m.power = SimpleUtility(resource="electricity", units="MW")
-    m.fuel = SimpleUtility(resource="natural_gas", units="m^3/hr")
+    m.package = SimpleUtility(resource=resource)
 
-    assert m.power.config.units != m.fuel.config.units
+    assert m.package.kind == kind
+    assert m.package.get_flow_basis_var_name() == flow
 
 
 @pytest.mark.unit
-def test_a_utility_resource_with_nothing_registered_names_its_resource():
-    m = dummy_time_block(2)
-    m.power = SimpleUtility(resource="electricity", units="kW")
+def test_a_utility_in_units_other_than_its_kinds_is_refused():
+    """Units are global, so a unit's utility port never needs a conversion."""
+    m = pyo.ConcreteModel()
 
-    with pytest.raises(FlexConfigError, match="electricity"):
-        m.node = Resource(property_package=m.power)
+    with pytest.raises(FlexConfigError, match="kW") as excinfo:
+        m.power = SimpleUtility(resource="electricity", units="MW")
+
+    assert excinfo.value.field == "units"
+
+
+@pytest.mark.unit
+def test_a_utility_resource_builds_ports_like_any_stream():
+    m = dummy_time_block(2)
+    m.power = SimpleUtility(resource="electricity")
+
+    m.node = Resource(property_package=m.power)
+
+    assert m.node.utility_name == "electricity"
+    assert set(m.node.inlet.vars) == {"power"}
+    assert set(m.node.outlet.vars) == {"power"}

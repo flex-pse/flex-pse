@@ -21,7 +21,6 @@ from pydantic import (
 )
 
 from flexcore.config.schema import (
-    BalanceType,
     CostingConfig,
     DegradationSpec,
     DRConfig,
@@ -55,7 +54,7 @@ KINDS: dict[str, tuple[str, bool]] = {
     "startup_delay": ("logic", False),
     "conditional": ("logic", False),
     "parallel_group": ("logic", False),
-    "resource": ("resources", False),
+    "resource": ("topology", False),
     "dispatch": ("state", True),
     "fix": ("state", True),
     "unfix": ("state", True),
@@ -196,9 +195,10 @@ class Connection(_StrictModel):
     port: str = Field(description="Port on the owning unit, e.g. 'outlet'.")
     to: str = Field(
         description="Destination as '<unit element name>.<port path>', which may "
-        "contain '{i}' for an indexed connection, or the name of a stream resource "
-        "element. An inlet then takes from the resource and an outlet supplies it, "
-        "and many ports can share one."
+        "contain '{i}' for an indexed connection, or the name of a resource "
+        "element. An inlet or utility port then takes from the resource and an "
+        "outlet supplies it. Many connections can share a port whose flow sums "
+        "over its arcs."
     )
     name: str | None = Field(
         default=None,
@@ -608,19 +608,47 @@ class ObjectiveElement(_StrictModel):
     )
 
 
+class HoldupSpec(_StrictModel):
+    """A resource node's level: what it holds between steps."""
+
+    initial: float | Quantity = Field(
+        default=0.0,
+        description="Level before the first step. A plain number is in the flow's "
+        "units times hours.",
+    )
+    lower: float | Quantity = Field(
+        default=0.0, description="Lowest level the node may hold."
+    )
+    upper: float | Quantity | None = Field(
+        default=None,
+        description="The node's capacity, its highest level. Omit for no capacity.",
+    )
+    end: Literal["free", "cyclic", "at_least_initial"] = Field(
+        default="free",
+        description="What the last level must be: anything ('free'), the initial "
+        "level ('cyclic'), or at least it ('at_least_initial').",
+    )
+
+
 class ResourceElement(_StrictModel):
-    """A balance on one resource."""
+    """A resource node: what enters it equals what leaves it at every step.
+
+    With a holdup, the node keeps a level instead, which changes by what enters
+    minus what leaves.
+    """
 
     kind: Literal["resource"]
     name: str = Field(description="Dotted path of the resource's block.")
     property_package: str = Field(
         description="Name of the property_package element that sets the resource's "
-        "units. A SimpleUtility package makes it a utility, collected from what "
-        "units register; any other makes it a stream, reached by arcs."
+        "states and units. A SimpleUtility package makes it a utility (electricity "
+        "or a fuel), any other a material stream. Both are reached by connections, "
+        "and what enters equals what leaves at every step."
     )
-    balance: BalanceType = Field(
-        default=BalanceType.BALANCED,
-        description="How what enters relates to what leaves at each step.",
+    holdup: HoldupSpec | None = Field(
+        default=None,
+        description="Give the node a level, between lower and upper, in place of "
+        "the strict balance. Omit for a strict node.",
     )
 
 
@@ -919,10 +947,10 @@ class FlowsheetSpec(_StrictModel):
 
     @model_validator(mode="after")
     def _connections_are_consistent(self) -> "FlowsheetSpec":
-        """Require resolvable destinations, valid placeholders and one arc per port."""
+        """Require resolvable destinations, valid placeholders and no repeated arc."""
         units = {el.name: el for el in self.of_kind("unit")}
         nodes = {el.name for el in self.of_kind("resource")}
-        sources, destinations = set(), set()
+        seen = set()
         for unit in units.values():
             label = f"unit {unit.name!r}"
             for conn in unit.connections:
@@ -946,16 +974,14 @@ class FlowsheetSpec(_StrictModel):
                         f"{label}: '{{i}}' in connection {conn.port!r} -> "
                         f"{conn.to!r} needs an index on the connection or the unit."
                     )
-                source = (unit.name, conn.port)
-                # a node connection also takes up the unit's own port
-                destination = f"{unit.name}.{conn.port}" if node else conn.to
-                if source in sources or destination in destinations:
+                # ports share arcs when their flows sum; the build checks that
+                key = (unit.name, conn.port, conn.to, conn.index)
+                if key in seen:
                     raise ValueError(
-                        f"{label}: port {conn.port!r} or destination {destination!r} "
-                        "is already used by another connection; one arc per port."
+                        f"{label}: port {conn.port!r} is connected to {conn.to!r} "
+                        "twice."
                     )
-                sources.add(source)
-                destinations.add(destination)
+                seen.add(key)
         return self
 
     @model_validator(mode="after")

@@ -342,7 +342,9 @@ class IORegistry:
             :class:`RelationRecord`).
         boundary: Registered boundary flows (feeds and products).
         port_coeffs: Each port's sign as a resource edge, ``-1`` for an inlet
-            and ``+1`` for an outlet.
+            and ``+1`` for an outlet. A utility port counts as an inlet: it
+            draws from a utility's outlet.
+        utility_draws: The variables each utility port sums, by utility name.
     """
 
     io_variables: list[IOVariableRecord] = field(default_factory=list)
@@ -353,6 +355,7 @@ class IORegistry:
     relations: list[RelationRecord] = field(default_factory=list)
     boundary: list[BoundaryRecord] = field(default_factory=list)
     port_coeffs: dict[str, float] = field(default_factory=dict)
+    utility_draws: dict[str, list] = field(default_factory=dict)
 
     def is_empty(self) -> bool:
         """Return True if nothing has been registered on this block."""

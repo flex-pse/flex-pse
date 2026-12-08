@@ -183,7 +183,6 @@ def test_stages_order_is_fixed():
         "surrogates",
         "ramping",
         "logic",
-        "resources",
         "state",
         "extensions",
         "costing",
@@ -382,7 +381,7 @@ def test_unit_swap_missing_port_lists_ports():
 
     message = str(excinfo.value)
     assert "p.tank" in message and "outlet" in message
-    assert "Available ports: []" in message
+    assert "Available ports: ['utility_electricity']" in message
 
 
 @pytest.mark.unit
@@ -398,7 +397,7 @@ def test_missing_destination_port_lists_destination_ports():
         build_model(spec)
 
     assert "p.pump" in str(excinfo.value)
-    assert "['inlet', 'outlet']" in str(excinfo.value)
+    assert "['inlet', 'outlet', 'utility_electricity']" in str(excinfo.value)
 
 
 def surrogate_element(unit_name="p.pump"):

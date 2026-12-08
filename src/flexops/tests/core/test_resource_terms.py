@@ -1,4 +1,10 @@
-"""iter_resource_terms: signed per-resource contributions read from registrations."""
+"""iter_resource_terms: signed per-resource contributions read from registrations.
+
+This is the registry's view, used for costing and for the resource graph. It does
+not build balances: a resource's balance is held by a ``Resource`` and the arcs to
+it, and a unit reaches a utility through its ``utility_<name>`` port (see
+``test_resources.py``).
+"""
 
 import pyomo.environ as pyo
 import pytest

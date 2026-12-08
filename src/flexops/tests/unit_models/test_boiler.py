@@ -92,8 +92,12 @@ def _firing_rate(unit, t) -> float:
 
 
 def _port_names(unit) -> set[str]:
-    """Return the local names of the unit's ports."""
-    return {p.local_name for p in unit.component_objects(Port, descend_into=False)}
+    """Return the local names of the unit's material ports (not its utility ports)."""
+    return {
+        p.local_name
+        for p in unit.component_objects(Port, descend_into=False)
+        if not p.local_name.startswith(nm.UTILITY_PORT_PREFIX)
+    }
 
 
 def _relation_names(unit) -> set[str]:
@@ -155,6 +159,7 @@ def test_fired_boiler_has_feedwater_and_steam_ports_only_with_utility_fuel():
     """A utility-only fired boiler has no fuel or gas ports."""
     _, unit = _boiler()
     assert _port_names(unit) == {"inlet_feedwater", "outlet_steam"}
+    assert unit.find_component("utility_natural_gas") is not None
 
 
 @pytest.mark.unit

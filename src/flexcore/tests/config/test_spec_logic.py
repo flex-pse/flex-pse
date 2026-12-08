@@ -3,7 +3,6 @@
 import pytest
 
 from flexcore.config.io import load_spec
-from flexcore.config.schema import BalanceType
 from flexcore.config.spec import KINDS, SCHEMA_VERSION, FlowsheetSpec
 from flexcore.tests.config.test_spec import (
     PACKAGE,
@@ -266,12 +265,10 @@ def resource(name="p.gas", **fields):
 
 
 @pytest.mark.unit
-def test_resource_kind_builds_between_logic_and_state():
-    from flexcore.config.spec import STAGE_ORDER
-
-    assert KINDS["resource"] == ("resources", False)
-    assert STAGE_ORDER.index("logic") + 1 == STAGE_ORDER.index("resources")
-    assert STAGE_ORDER.index("resources") + 1 == STAGE_ORDER.index("state")
+def test_resource_kind_builds_with_the_topology():
+    # utilities are reached by arcs like streams, so every resource builds with
+    # the units it connects
+    assert KINDS["resource"] == ("topology", False)
 
 
 def fuel():
@@ -280,19 +277,8 @@ def fuel():
         "kind": "property_package",
         "name": "fuel",
         "property_class": "SimpleUtility",
-        "options": {"resource": "natural_gas", "units": "m^3/hr"},
+        "options": {"resource": "natural_gas"},
     }
-
-
-@pytest.mark.unit
-def test_resource_balance_defaults_to_balanced_and_takes_a_type():
-    plain = FlowsheetSpec.model_validate(spec_dict(plant(), resource()))
-    source = FlowsheetSpec.model_validate(
-        spec_dict(plant(), resource(balance="import"))
-    )
-
-    assert plain.of_kind("resource")[0].balance is BalanceType.BALANCED
-    assert source.of_kind("resource")[0].balance is BalanceType.IMPORT
 
 
 @pytest.mark.unit
@@ -307,9 +293,10 @@ def test_auto_package_of_a_unit_skips_utility_packages():
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    "field", ["stock", "lower", "upper", "initial", "units", "contents"]
+    "field", ["balance", "stock", "lower", "upper", "initial", "units", "contents"]
 )
-def test_resource_has_no_bounds_level_or_units_fields(field):
+def test_resource_has_no_balance_type_bounds_level_or_units_fields(field):
+    # a resource is always strictly balanced; feeds and products are tasks
     rejects(spec_dict(plant(), resource(**{field: 1.0})), field)
 
 
@@ -331,24 +318,23 @@ def test_connection_may_name_a_resource_node_shared_by_many_ports():
 
 
 @pytest.mark.unit
-def test_a_port_attaches_to_one_node_only():
-    rejects(
-        spec_dict(
-            plant(),
-            attached(("inlet", "p.gas"), ("inlet", "p.oil")),
-            resource(),
-            resource("p.oil"),
-        ),
-        "one arc per port",
+def test_a_port_may_take_several_arcs_and_the_build_checks_they_sum():
+    # whether a port's flow sums over its arcs is a property of the built port,
+    # so the spec leaves it to the build
+    feeder = pump("p.b", connections=[{"port": "outlet", "to": "p.a.inlet"}])
+    accepts(
+        attached(("inlet", "p.gas"), ("inlet", "p.oil")), resource(), resource("p.oil")
     )
+    accepts(attached(("inlet", "p.gas")), feeder, resource())
 
 
 @pytest.mark.unit
-def test_a_port_cannot_take_both_a_node_and_another_units_arc():
-    feeder = pump("p.b", connections=[{"port": "outlet", "to": "p.a.inlet"}])
+def test_the_same_connection_twice_is_refused():
     rejects(
-        spec_dict(plant(), attached(("inlet", "p.gas")), feeder, resource()),
-        "one arc per port",
+        spec_dict(
+            plant(), attached(("inlet", "p.gas"), ("inlet", "p.gas")), resource()
+        ),
+        "twice",
     )
 
 

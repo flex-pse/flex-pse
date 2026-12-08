@@ -7,9 +7,8 @@ from pyomo.environ import units as pyunits
 from pyomo.network import Arc
 
 from flexcore import nomenclature as nm
-from flexcore.config.schema import BalanceType
 from flexcore.exceptions import FlexConfigError
-from flexcore.solvers import facade, get_solver
+from flexcore.solvers import get_solver
 from flexops import (
     NetworkBlock,
     PlantBlock,
@@ -20,11 +19,16 @@ from flexops import (
     resource_graph,
     validate_rtn,
 )
-from flexops.core.registration import iter_resource_terms
 from flexops.testing import dummy_time_block
-from flexops.unit_models import Pump
+from flexops.unit_models import Feed, Product, Pump
 
 INTENSITY = 0.5 * pyunits.kWh / pyunits.m**3
+
+
+def graph_supplies(graph, task, resource):
+    """Return whether ``task`` supplies ``resource``, or None if it isn't linked."""
+    sides = {supplies for name, supplies in graph.connections(task) if name == resource}
+    return next(iter(sides)) if len(sides) == 1 else None
 
 
 def _pump(m, block, name):
@@ -36,13 +40,19 @@ def _pump(m, block, name):
 
 
 def _plant(n: int = 2):
-    """Return a plant with a raw water source and a treated water sink."""
+    """Return a plant with raw and treated water, a Feed task and a Product task.
+
+    The resources balance strictly; the Feed supplies ``raw`` and the Product takes
+    ``treated``, so a task between them has both sides.
+    """
     m = dummy_time_block(n)
-    m.plant = PlantBlock(time_block=m.time_block)
-    m.plant.raw = Resource(property_package=m.properties, balance=BalanceType.IMPORT)
-    m.plant.treated = Resource(
-        property_package=m.properties, balance=BalanceType.EXPORT
-    )
+    p = m.plant = PlantBlock(time_block=m.time_block)
+    p.raw = Resource(property_package=m.properties)
+    p.treated = Resource(property_package=m.properties)
+    p.well = Feed(property_package=m.properties)
+    p.sink = Product(property_package=m.properties)
+    p.from_well = Arc(source=p.well.outlet_a, destination=p.raw.inlet)
+    p.to_sink = Arc(source=p.treated.outlet, destination=p.sink.inlet_a)
     return m
 
 
@@ -113,16 +123,24 @@ def test_a_plant_totals_the_power_of_units_inside_a_task():
 
 
 @pytest.mark.unit
-def test_a_plant_utility_collects_terms_from_units_inside_a_task():
+def test_units_inside_a_task_draw_a_utility_through_their_own_ports():
     m = _plant()
     task = _two_unit_task(m, "task")
-    m.power = SimpleUtility(resource="electricity", units="kW")
+    m.power = SimpleUtility(resource="electricity")
+    p = m.plant
+    p.grid = Feed(property_package=m.power)
+    p.electricity = Resource(property_package=m.power)
+    p.from_grid = Arc(source=p.grid.outlet_a, destination=p.electricity.inlet)
+    for unit in (task.first, task.second):
+        p.add_component(
+            f"{unit.local_name}_power",
+            Arc(source=p.electricity.outlet, destination=unit.utility_electricity),
+        )
 
-    m.plant.power_node = Resource(property_package=m.power)
+    edges = resource_graph(p).resources["plant.electricity"].edges
 
-    assert len(list(m.plant.power_node.edges)) == 2
-    terms = iter_resource_terms(m.plant)["electricity"]
-    assert {term.unit for term in terms} == {task.first, task.second}
+    assert {edge.unit for edge in edges} >= {task.first, task.second}
+    assert graph_supplies(resource_graph(p), task, "plant.electricity") is False
 
 
 @pytest.mark.unit
@@ -244,7 +262,7 @@ def test_an_arc_between_tasks_fails():
     a, b = _two_unit_task(m, "a"), _two_unit_task(m, "b")
     m.plant.a_to_b = Arc(source=a.second.outlet, destination=b.first.inlet)
 
-    with pytest.raises(FlexConfigError, match=r"plant\.a_to_b.*resource"):
+    with pytest.raises(FlexConfigError, match=r"plant\.a_to_b.*Resource"):
         validate_rtn(m)
 
 
@@ -295,7 +313,48 @@ def test_validation_still_sees_arcs_after_expansion():
 
 
 @pytest.mark.unit
-def test_a_model_changed_after_validation_is_refused_at_solve():
+def test_feeds_and_products_are_tasks_of_the_network():
+    """A Feed or Product is a task beside the resource it supplies or takes."""
+    m = _plant()
+    _one_unit_task(m, "single")
+
+    graph = resource_graph(m.plant)
+
+    assert m.plant.well in graph.tasks
+    assert m.plant.sink in graph.tasks
+    assert graph.connections(m.plant.well) == {("plant.raw", True)}
+    assert graph.connections(m.plant.sink) == {("plant.treated", False)}
+    validate_rtn(m)
+
+
+@pytest.mark.unit
+def test_a_feed_that_names_its_resource_is_flagged():
+    """The resource it connects to names what a Feed supplies."""
+    m = _plant()
+    _one_unit_task(m, "single")
+    m.plant.spare = Feed(property_package=m.properties, resource_name="water")
+    m.plant.from_spare = Arc(
+        source=m.plant.spare.outlet_a, destination=m.plant.raw.inlet
+    )
+
+    with pytest.raises(FlexConfigError, match=r"plant\.spare.*resource_name"):
+        validate_rtn(m)
+
+
+@pytest.mark.unit
+def test_a_feed_straight_into_a_unit_is_not_a_task_of_the_network():
+    m = _plant()
+    pump = _pump(m, m.plant, "pump")
+    m.plant.spare = Feed(property_package=m.properties)
+    m.plant.direct = Arc(source=m.plant.spare.outlet_a, destination=pump.inlet)
+
+    with pytest.raises(FlexConfigError, match=r"plant\.direct"):
+        validate_rtn(m)
+
+
+@pytest.mark.unit
+def test_validation_checks_the_model_as_it_is_when_called():
+    """Nothing re-checks at solve; validate again after changing the model."""
     m = _plant()
     _one_unit_task(m, "single")
     validate_rtn(m)
@@ -303,8 +362,9 @@ def test_a_model_changed_after_validation_is_refused_at_solve():
     m.plant.link = Arc(source=first.outlet, destination=second.inlet)
 
     with pytest.raises(FlexConfigError, match=r"plant\.link"):
-        for check in facade.PRE_SOLVE_CHECKS:
-            check(m)
+        validate_rtn(m)
+
+    assert m.rtn_validated is False
 
 
 # --- solved ------------------------------------------------------------------

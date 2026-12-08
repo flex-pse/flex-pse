@@ -33,9 +33,11 @@ variables (``flow_vol``, ``pressure``, ``temperature``).
 
 .. currentmodule:: flexops.properties.simple_utility
 
-``SimpleUtility`` names a utility resource, like electricity or a fuel, and the units
-it balances in. A :class:`~flexops.core.resources.Resource` built on one collects what
-units register under that name. See :doc:`/explanation/resources`.
+``SimpleUtility`` names a utility resource, like electricity or a fuel. Its kind fixes
+the flow's name and units everywhere in flex-pse: ``power`` in kW, or
+``fuel_volume_flow`` in m³/hr. A :class:`~flexops.core.resources.Resource` built on
+one connects by Arcs to units' ``utility_<name>`` ports. :class:`UtilityUnits` holds
+the units for a variable that connects. See :doc:`/explanation/resources`.
 
 .. autosummary::
    :toctree: generated

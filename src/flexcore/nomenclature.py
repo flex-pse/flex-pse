@@ -34,6 +34,40 @@ ELECTRICITY_RESOURCE = "electricity"
 """str: resource name electrical power is collected under. A draw consumes it,
 an export supplies it."""
 
+
+class UtilityKind(enum.StrEnum):
+    """What a utility resource carries, which fixes its flow's name and units.
+
+    Attributes:
+        POWER: Electrical power, a flow named :data:`UTILITY_POWER` in kW.
+        FUEL: A fuel's volumetric flow, named :data:`UTILITY_FUEL` in m³/hr.
+    """
+
+    POWER = "power"
+    FUEL = "fuel"
+
+
+UTILITY_POWER = "power"
+"""str: name of a utility port's flow when it carries electrical power (kW)."""
+
+UTILITY_FUEL = "fuel_volume_flow"
+"""str: name of a utility port's flow when it carries a fuel (m³/hr)."""
+
+UTILITY_FLOWS = {UtilityKind.POWER: UTILITY_POWER, UtilityKind.FUEL: UTILITY_FUEL}
+"""dict: the flow name each utility kind's ports carry."""
+
+UTILITY_UNITS = {UtilityKind.POWER: "kW", UtilityKind.FUEL: "m^3/hr"}
+"""dict: the units each utility kind's flow is held in, everywhere in flex-pse. A
+unit's draw is converted to them on its utility port, so a connection never needs a
+conversion."""
+
+UTILITY_PHASE = "Utility"
+"""str: the one phase a utility's flow is indexed by, next to time."""
+
+UTILITY_PORT_PREFIX = "utility_"
+"""str: a unit's port for a utility it draws is ``f"{UTILITY_PORT_PREFIX}{name}"``,
+e.g. ``utility_electricity`` or ``utility_natural_gas``."""
+
 FUEL_USAGE = "fuel_usage"
 """str: name of a fuel-usage Var — a volumetric flow in m³/hr, **not** a power.
 A unit burning one named fuel uses ``f"{FUEL_USAGE}_{fuel_name}"`` (e.g.

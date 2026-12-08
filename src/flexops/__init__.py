@@ -2,7 +2,6 @@
 
 from importlib.metadata import version as _dist_version
 
-from flexcore.config.schema import BalanceType
 from flexcore.nomenclature import PowerKind
 from flexops.core.build import build_model
 from flexops.core.emit import emit_model
@@ -11,14 +10,20 @@ from flexops.core.fixing import FixReport, FixViolation
 from flexops.core.network_block import NetworkBlock
 from flexops.core.plant_block import PlantBlock
 from flexops.core.registration import BoundaryKind
-from flexops.core.resources import Resource, resource_graph, validate_rtn
+from flexops.core.resources import (
+    Resource,
+    resource_graph,
+    task_problems,
+    validate_rtn,
+    verify_resources,
+)
 from flexops.core.stages import apply_spec
 from flexops.core.task_block import Task
 from flexops.core.time_block import TimeBlock
 from flexops.costing import FlexCosting
 from flexops.properties.simple_aqueous import SimpleAqueousFlow
 from flexops.properties.simple_gas import SimpleGasFlow
-from flexops.properties.simple_utility import SimpleUtility
+from flexops.properties.simple_utility import SimpleUtility, UtilityUnits
 from flexops.unit_models import (
     BatteryModel,
     Boiler,
@@ -50,7 +55,6 @@ from flexops.unit_models.powergeneration.combustor import CombustorPowerRelation
 __version__ = _dist_version("flex-pse")
 
 __all__ = [
-    "BalanceType",
     "BatteryModel",
     "Boiler",
     "BoilerType",
@@ -77,7 +81,9 @@ __all__ = [
     "Resource",
     "Task",
     "resource_graph",
+    "task_problems",
     "validate_rtn",
+    "verify_resources",
     "PowerKind",
     "Product",
     "ProductPhase",
@@ -88,6 +94,7 @@ __all__ = [
     "SimpleAqueousFlow",
     "SimpleGasFlow",
     "SimpleUtility",
+    "UtilityUnits",
     "Splitter",
     "Tank",
     "TimeBlock",

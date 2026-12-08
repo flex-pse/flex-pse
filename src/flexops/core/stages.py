@@ -32,12 +32,11 @@ from flexops.core.fixing import FixReport, apply_state
 from flexops.core.network_block import NetworkBlock
 from flexops.core.ops_block import OpsBlockData
 from flexops.core.plant_block import PlantBlock
-from flexops.core.resources import Resource, check_stream_arcs
+from flexops.core.resources import Resource, check_shared_ports, check_stream_arcs
 from flexops.core.time_block import TimeBlock
 from flexops.core.units import parse_units
 from flexops.costing import FlexCosting
 from flexops.properties import PROPERTY_PACKAGES
-from flexops.properties.simple_utility import SimpleUtilityData
 from flexops.surrogates import surrogate_from_spec
 
 LOGIC_ORDER: tuple[str, ...] = (
@@ -221,8 +220,7 @@ def stage_topology(model, spec: FlowsheetSpec, ctx: BuildContext) -> None:
         _build_unit(model, spec, element, ctx)
     nodes = {node.name: node for node in elements_of(spec, "resource")}
     for node in nodes.values():
-        if not _is_utility(model, node):
-            _attach(model, node.name, _resource(model, node))
+        _attach(model, node.name, _resource(model, node))
     for element in units:
         for connection in sorted(element.connections, key=lambda c: (c.port, c.to)):
             if connection.to in nodes:
@@ -230,6 +228,7 @@ def stage_topology(model, spec: FlowsheetSpec, ctx: BuildContext) -> None:
             else:
                 _build_connection(model, element.name, connection, ctx)
     check_stream_arcs(model)
+    check_shared_ports(model)
     if ctx.expand_arcs:
         pyo.TransformationFactory("network.expand_arcs").apply_to(model)
 
@@ -412,34 +411,20 @@ def _pairs(model, ctx: BuildContext, first: str, second: str) -> list[tuple]:
     return list(zip(firsts, seconds, strict=True))
 
 
-def _is_utility(model, element) -> bool:
-    """Return whether a resource element's package makes it a utility."""
-    return isinstance(model.find_component(element.property_package), SimpleUtilityData)
-
-
 def _resource(model, element):
     """Return the Resource block a resource element describes."""
+    holdup = element.holdup
+    if holdup is not None:
+        holdup = {
+            "initial": _limit(holdup.initial),
+            "lower": _limit(holdup.lower),
+            "upper": None if holdup.upper is None else _limit(holdup.upper),
+            "end": holdup.end,
+        }
     return Resource(
         property_package=model.find_component(element.property_package),
-        balance=element.balance,
+        holdup=holdup,
     )
-
-
-def stage_resources(model, spec: FlowsheetSpec, ctx: BuildContext) -> None:
-    """Add each utility, once the units and logic it collects from are built.
-
-    Args:
-        model: The model with built units and logic.
-        spec: The validated spec.
-        ctx: The shared build context.
-
-    Raises:
-        FlexConfigError: If a utility has no registered terms or its units do not
-            fit its terms.
-    """
-    for element in elements_of(spec, "resource"):
-        if _is_utility(model, element):
-            _attach(model, element.name, _resource(model, element))
 
 
 def stage_state(model, spec: FlowsheetSpec, ctx: BuildContext) -> None:
@@ -530,7 +515,6 @@ STAGES = (
     stage_surrogates,
     stage_ramping,
     stage_logic,
-    stage_resources,
     stage_state,
     stage_extensions,
     stage_costing,
@@ -766,26 +750,18 @@ def _arc_place(model, conn: Connection, first: str, second: str, tail: str):
 def _build_node_connection(
     model, unit_name: str, conn: Connection, ctx: BuildContext
 ) -> None:
-    """Build the arc between a unit's port and a stream resource.
+    """Build the arc between a unit's port and a resource.
 
     Args:
-        model: The model with every unit and stream built.
+        model: The model with every unit and resource built.
         unit_name: Element name of the unit.
         conn: The connection, whose ``to`` names the resource.
         ctx: The shared build context.
 
     Raises:
-        FlexConfigError: If the resource is a utility, the port is missing, or the
-            arc's name is taken.
+        FlexConfigError: If the port is missing, or the arc's name is taken.
     """
     node = model.find_component(conn.to)
-    if node is None:
-        raise FlexConfigError(
-            f"{unit_name!r} connects {conn.port!r} to {conn.to!r}, a utility, which "
-            "has no ports. Give the resource a stream property package instead.",
-            field="to",
-            value=conn.to,
-        )
     block, name = _arc_place(model, conn, unit_name, conn.to, "")
     unit = model.find_component(unit_name)
 

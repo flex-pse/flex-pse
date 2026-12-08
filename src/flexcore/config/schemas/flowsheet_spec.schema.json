@@ -1,16 +1,5 @@
 {
   "$defs": {
-    "BalanceType": {
-      "description": "How what enters a resource must relate to what leaves it at each step. Attributes: BALANCED: What enters equals what leaves. EXPORT: What enters may exceed what leaves, so a surplus leaves the model. IMPORT: What leaves may exceed what enters, so a shortfall enters the model. UNBOUNDED: No balance, an infinite source and sink.",
-      "enum": [
-        "balanced",
-        "export",
-        "import",
-        "unbounded"
-      ],
-      "title": "BalanceType",
-      "type": "string"
-    },
     "BypassElement": {
       "additionalProperties": false,
       "description": "Let part of a flow bypass the unit's energy relation.",
@@ -171,7 +160,7 @@
           "type": "string"
         },
         "to": {
-          "description": "Destination as '<unit element name>.<port path>', which may contain '{i}' for an indexed connection, or the name of a stream resource element. An inlet then takes from the resource and an outlet supplies it, and many ports can share one.",
+          "description": "Destination as '<unit element name>.<port path>', which may contain '{i}' for an indexed connection, or the name of a resource element. An inlet or utility port then takes from the resource and an outlet supplies it. Many connections can share a port whose flow sums over its arcs.",
           "title": "To",
           "type": "string"
         }
@@ -823,6 +812,67 @@
       "title": "FixElement",
       "type": "object"
     },
+    "HoldupSpec": {
+      "additionalProperties": false,
+      "description": "A resource node's level: what it holds between steps.",
+      "properties": {
+        "end": {
+          "default": "free",
+          "description": "What the last level must be: anything ('free'), the initial level ('cyclic'), or at least it ('at_least_initial').",
+          "enum": [
+            "free",
+            "cyclic",
+            "at_least_initial"
+          ],
+          "title": "End",
+          "type": "string"
+        },
+        "initial": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "$ref": "#/$defs/Quantity"
+            }
+          ],
+          "default": 0.0,
+          "description": "Level before the first step. A plain number is in the flow's units times hours.",
+          "title": "Initial"
+        },
+        "lower": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "$ref": "#/$defs/Quantity"
+            }
+          ],
+          "default": 0.0,
+          "description": "Lowest level the node may hold.",
+          "title": "Lower"
+        },
+        "upper": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "$ref": "#/$defs/Quantity"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The node's capacity, its highest level. Omit for no capacity.",
+          "title": "Upper"
+        }
+      },
+      "title": "HoldupSpec",
+      "type": "object"
+    },
     "IOVariableSpec": {
       "additionalProperties": false,
       "description": "A declared process input or output variable of a unit.",
@@ -1172,12 +1222,19 @@
     },
     "ResourceElement": {
       "additionalProperties": false,
-      "description": "A balance on one resource.",
+      "description": "A resource node: what enters it equals what leaves it at every step. With a holdup, the node keeps a level instead, which changes by what enters minus what leaves.",
       "properties": {
-        "balance": {
-          "$ref": "#/$defs/BalanceType",
-          "default": "balanced",
-          "description": "How what enters relates to what leaves at each step."
+        "holdup": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HoldupSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Give the node a level, between lower and upper, in place of the strict balance. Omit for a strict node."
         },
         "kind": {
           "const": "resource",
@@ -1190,7 +1247,7 @@
           "type": "string"
         },
         "property_package": {
-          "description": "Name of the property_package element that sets the resource's units. A SimpleUtility package makes it a utility, collected from what units register; any other makes it a stream, reached by arcs.",
+          "description": "Name of the property_package element that sets the resource's states and units. A SimpleUtility package makes it a utility (electricity or a fuel), any other a material stream. Both are reached by connections, and what enters equals what leaves at every step.",
           "title": "Property Package",
           "type": "string"
         }

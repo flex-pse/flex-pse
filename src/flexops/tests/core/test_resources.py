@@ -1,4 +1,9 @@
-"""Resource blocks: stream nodes reached by Arcs, utilities read from the registry."""
+"""Resource nodes: strictly balanced streams and utilities, reached by Arcs.
+
+A feed is a ``Feed`` task plus a resource node, and a final product a resource node
+plus a ``Product`` task. Units draw utilities through their ``utility_<name>`` ports,
+connected from a utility resource's outlet.
+"""
 
 import copy
 import warnings
@@ -9,23 +14,24 @@ from pyomo.environ import units as pyunits
 from pyomo.network import Arc, Port
 from pyomo.util.check_units import assert_units_consistent, assert_units_equivalent
 
-from flexcore.config.schema import BalanceType, UnitCommitmentConfig
+from flexcore.config.schema import UnitCommitmentConfig
 from flexcore.config.spec import SCHEMA_VERSION
 from flexcore.exceptions import FlexConfigError, FlexResourceWarning
-from flexcore.solvers import facade, get_solver
+from flexcore.solvers import get_solver
 from flexops import (
     PlantBlock,
     SimpleAqueousFlow,
     SimpleGasFlow,
     SimpleUtility,
+    UtilityUnits,
     build_model,
     emit_model,
 )
-from flexops.core.extensions import extension
 from flexops.core.resources import (
     ErrorType,
     Resource,
     ResourceKind,
+    check_shared_ports,
     resource_graph,
     verify_resources,
 )
@@ -41,7 +47,6 @@ from flexops.unit_models import (
     Tank,
 )
 
-GAS_FLOW = "m^3/hr"
 INTENSITY = 0.5 * pyunits.kWh / pyunits.m**3
 
 
@@ -49,38 +54,763 @@ def _expand(m):
     pyo.TransformationFactory("network.expand_arcs").apply_to(m)
 
 
-def _gas_plant(n: int = 4):
-    """Build a plant with a natural_gas Feed and a unit burning natural_gas."""
-    m = dummy_time_block(n)
-    m.plant = PlantBlock(time_block=m.time_block)
-    m.plant.gas_feed = Feed(property_package=m.properties, resource_name="natural_gas")
-    m.plant.burner = GasBurner()
+def _quiet_expand(m):
+    """Expand arcs, ignoring warnings about balances a test leaves one-sided."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", FlexResourceWarning)
+        _expand(m)
+
+
+def _utility(m, resource):
+    """Return a utility package on the model root, building it the first time."""
+    name = f"{resource}_package"
+    if m.component(name) is None:
+        m.add_component(name, SimpleUtility(resource=resource))
+    return m.component(name)
+
+
+def _feeds(m, node, *tasks):
+    """Connect each task's utility port to the outlet of a utility resource."""
+    resource = node.utility_name
+    for task in tasks:
+        m.plant.add_component(
+            f"{task.local_name}_{resource}",
+            Arc(source=node.outlet, destination=task.component(f"utility_{resource}")),
+        )
+
+
+def _powered_pump(n: int = 3):
+    """A Feed of water, a pump and a Product, the pump powered by a Feed of power."""
+    m = _water_plant(n, through=False)
+    p = m.plant
+    pump = _pump(m, "pump")
+    p.into_pump = Arc(source=p.line.outlet, destination=pump.inlet)
+    p.treated = Resource(property_package=m.properties)
+    p.out_of_pump = Arc(source=pump.outlet, destination=p.treated.inlet)
+    p.to_product = Arc(source=p.treated.outlet, destination=p.product.inlet_a)
+    p.grid = Feed(property_package=_utility(m, "electricity"))
+    p.power = Resource(property_package=_utility(m, "electricity"))
+    p.grid_in = Arc(source=p.grid.outlet_a, destination=p.power.inlet)
+    _feeds(m, p.power, pump)
     return m
 
 
-def _water_plant(n: int = 4, package=None):
-    """Build a Feed and a Product joined by Arcs through a ``line`` stream node."""
+def _solve(m):
+    results = get_solver(model=m, prefer="highs").solve(m)
+    pyo.assert_optimal_termination(results)
+
+
+# --- strict balances and boundary tasks ------------------------------------
+
+
+@pytest.mark.unit
+def test_a_resource_has_no_balance_type():
+    """What enters a resource always equals what leaves; boundaries are tasks."""
+    m = dummy_time_block(2)
+
+    with pytest.raises(ValueError, match="balance"):
+        m.node = Resource(property_package=m.properties, balance="import")
+
+
+@pytest.mark.unit
+def test_a_resource_balance_is_an_equality_at_every_step():
+    m = _water_plant(3)
+
+    balance = m.plant.line.balance
+
+    assert len(balance) == 3
+    assert all(c.equality for c in balance.values())
+
+
+@pytest.mark.unit
+def test_building_a_resource_records_it_on_the_model():
+    m = dummy_time_block(2)
+
+    m.node = Resource(property_package=m.properties)
+
+    (record,) = m.__dict__["_flex_logic"]
+    assert (record.kind, record.fields) == (
+        "resource",
+        {"name": "node", "property_package": "properties"},
+    )
+
+
+@pytest.mark.component
+@pytest.mark.needs_highs
+def test_a_feed_task_limits_what_its_resource_can_supply():
+    """A feed is a Feed task (with its limit) plus a node (with its balance)."""
+    m = dummy_time_block(3)
+    p = m.plant = PlantBlock(time_block=m.time_block)
+    p.well = Feed(
+        property_package=m.properties, max_withdrawal=4 * pyunits.m**3 / pyunits.hr
+    )
+    p.raw = Resource(property_package=m.properties)
+    p.customer = Product(property_package=m.properties)
+    p.a1 = Arc(source=p.well.outlet_a, destination=p.raw.inlet)
+    p.a2 = Arc(source=p.raw.outlet, destination=p.customer.inlet_a)
+    _expand(m)
+    steps = list(m.time_block.time_index)
+    m.reward = pyo.Objective(
+        expr=sum(p.customer.delivery[t] for t in steps), sense=pyo.maximize
+    )
+
+    _solve(m)
+
+    assert [pyo.value(p.customer.delivery[t]) for t in steps] == pytest.approx(
+        [4.0] * 3
+    )
+
+
+@pytest.mark.component
+@pytest.mark.needs_highs
+def test_a_product_task_sets_what_its_resource_must_deliver():
+    m = dummy_time_block(3)
+    p = m.plant = PlantBlock(time_block=m.time_block)
+    p.well = Feed(property_package=m.properties)
+    p.clean = Resource(property_package=m.properties)
+    p.customer = Product(
+        property_package=m.properties, min_demand=6 * pyunits.m**3 / pyunits.hr
+    )
+    p.a1 = Arc(source=p.well.outlet_a, destination=p.clean.inlet)
+    p.a2 = Arc(source=p.clean.outlet, destination=p.customer.inlet_a)
+    _expand(m)
+    steps = list(m.time_block.time_index)
+    m.cost = pyo.Objective(expr=sum(p.well.withdrawal[t] for t in steps))
+
+    _solve(m)
+
+    assert [pyo.value(p.well.withdrawal[t]) for t in steps] == pytest.approx([6.0] * 3)
+
+
+@pytest.mark.unit
+def test_expanding_a_one_sided_balance_warns():
+    """Arc expansion checks a resource, so a model built by hand is checked too."""
+    m = _one_sided_stream("supply")
+
+    with pytest.warns(FlexResourceWarning, match="nothing taking it"):
+        _expand(m)
+
+
+# --- utilities --------------------------------------------------------------
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("resource", "flow", "units"),
+    [
+        ("electricity", "power", pyunits.kW),
+        ("natural_gas", "fuel_volume_flow", pyunits.m**3 / pyunits.hr),
+    ],
+)
+def test_a_utility_holds_its_flow_in_fixed_units(resource, flow, units):
+    m = dummy_time_block(2)
+
+    m.node = Resource(property_package=_utility(m, resource))
+
+    assert m.node.utility_name == resource
+    member = m.node.inlet.vars[flow]
+    assert_units_equivalent(member[next(iter(member))], units)
+
+
+@pytest.mark.unit
+def test_utility_units_are_importable_for_variables_that_connect():
+    assert_units_equivalent(UtilityUnits.power, pyunits.kW)
+    assert_units_equivalent(UtilityUnits.fuel_volume_flow, pyunits.m**3 / pyunits.hr)
+
+
+@pytest.mark.unit
+def test_a_utility_in_other_units_is_refused():
+    m = dummy_time_block(2)
+
+    with pytest.raises(FlexConfigError, match="kW") as excinfo:
+        m.power = SimpleUtility(resource="electricity", units="MW")
+
+    assert excinfo.value.field == "units"
+
+
+@pytest.mark.unit
+def test_a_unit_draws_power_through_its_utility_port_in_kw():
+    m = dummy_time_block(2)
+    m.plant = PlantBlock(time_block=m.time_block)
+    pump = _pump(m, "pump")
+
+    port = pump.utility_electricity
+    draw = port.vars["power"]
+    pump.power_electrical[0].set_value(3.0)
+
+    assert list(port.vars) == ["power"]
+    assert pyo.value(draw[None, 0, "Utility"]) == pytest.approx(3.0)
+    assert_units_equivalent(draw[None, 0, "Utility"], pyunits.kW)
+
+
+@pytest.mark.unit
+def test_a_unit_draws_fuel_through_a_port_named_for_it():
+    m = dummy_time_block(2)
+    m.plant = PlantBlock(time_block=m.time_block)
+    m.plant.burner = GasBurner()
+    m.plant.burner.fuel_usage_natural_gas[1].set_value(2.0)
+
+    draw = m.plant.burner.utility_natural_gas.vars["fuel_volume_flow"]
+
+    assert pyo.value(draw[None, 1, "Utility"]) == pytest.approx(2.0)
+
+
+@pytest.mark.unit
+def test_two_power_variables_on_one_unit_sum_on_its_port():
+    m = dummy_time_block(2)
+    m.plant = PlantBlock(time_block=m.time_block)
+    pump = _pump(m, "pump")
+    pump.aux = pyo.Var(m.time_block.time_index, units=pyunits.W, initialize=500.0)
+    pump.register_power(pump.aux)
+    pump.power_electrical[0].set_value(2.0)
+
+    draw = pump.utility_electricity.vars["power"][None, 0, "Utility"]
+
+    assert pyo.value(draw) == pytest.approx(2.5)
+
+
+@pytest.mark.component
+@pytest.mark.needs_highs
+def test_a_pump_draws_what_it_uses_from_a_feed_of_power():
+    m = _powered_pump(3)
+    _expand(m)
+    p = m.plant
+    steps = list(m.time_block.time_index)
+    for t in steps:
+        p.product.delivery[t].fix(10.0)
+    m.cost = pyo.Objective(expr=sum(p.grid.withdrawal[t] for t in steps))
+
+    _solve(m)
+
+    assert pyo.value(p.grid.withdrawal[0]) == pytest.approx(0.5 * 10.0)
+    assert_units_consistent(m)
+
+
+@pytest.mark.component
+@pytest.mark.needs_highs
+def test_solar_and_a_battery_power_a_pump_with_no_grid():
+    """Every unit draws from the outlet; a supplier draws a negative amount."""
+    m = _water_plant(3, through=False)
+    p = m.plant
+    pump = _pump(m, "pump")
+    p.into_pump = Arc(source=p.line.outlet, destination=pump.inlet)
+    p.treated = Resource(property_package=m.properties)
+    p.out_of_pump = Arc(source=pump.outlet, destination=p.treated.inlet)
+    p.to_product = Arc(source=p.treated.outlet, destination=p.product.inlet_a)
+    p.solar = GenericRenewables(capacity=10 * pyunits.kW, capacity_factor=[1, 0, 0])
+    p.battery = BatteryModel(
+        capacity=20 * pyunits.kWh,
+        power_charge_max=10 * pyunits.kW,
+        power_discharge_max=10 * pyunits.kW,
+        unit_commitment=UnitCommitmentConfig(status=False),
+    )
+    p.power = Resource(property_package=_utility(m, "electricity"))
+    _feeds(m, p.power, pump, p.solar, p.battery)
+    _expand(m)
+    steps = list(m.time_block.time_index)
+    for t in steps:
+        p.product.delivery[t].fix(4.0)
+    m.zero = pyo.Objective(expr=0)
+
+    _solve(m)
+
+    draws = [pyo.value(pump.power_electrical[t]) for t in steps]
+    battery = [pyo.value(p.battery.power_electrical[t]) for t in steps]
+    solar = [pyo.value(p.solar.power_electrical[t]) for t in steps]
+    assert draws == pytest.approx([2.0] * 3)
+    assert [d + b + s for d, b, s in zip(draws, battery, solar, strict=True)] == (
+        pytest.approx([0.0] * 3)
+    )
+    assert battery[1] == pytest.approx(-2.0)
+
+
+@pytest.mark.component
+@pytest.mark.needs_highs
+def test_a_gas_feed_supplies_exactly_what_a_burner_burns():
+    burn = [float(5 + (t % 4)) for t in range(6)]
+    m = dummy_time_block(6)
+    p = m.plant = PlantBlock(time_block=m.time_block)
+    p.gas_feed = Feed(property_package=_utility(m, "natural_gas"))
+    p.burner = GasBurner()
+    p.gas = Resource(property_package=_utility(m, "natural_gas"))
+    p.into = Arc(source=p.gas_feed.outlet_a, destination=p.gas.inlet)
+    _feeds(m, p.gas, p.burner)
+    _expand(m)
+    steps = list(m.time_block.time_index)
+    for t in steps:
+        p.burner.fuel_usage_natural_gas[t].fix(burn[t])
+    m.cost = pyo.Objective(expr=sum(p.gas_feed.withdrawal[t] for t in steps))
+
+    _solve(m)
+
+    assert [pyo.value(p.gas_feed.withdrawal[t]) for t in steps] == pytest.approx(burn)
+
+
+@pytest.mark.unit
+def test_a_utility_port_into_a_resources_inlet_is_refused():
+    """The port carries a draw, so into an inlet its sign would be lost."""
+    m = _powered_pump(2)
+    p = m.plant
+    p.pump_electricity.deactivate()
+    p.wrong = Arc(source=p.pump.utility_electricity, destination=p.power.inlet)
+
+    with pytest.raises(FlexConfigError, match="outlet") as excinfo:
+        _quiet_expand(m)
+
+    assert excinfo.value.field == "port"
+
+
+@pytest.mark.unit
+def test_a_utility_port_straight_to_another_unit_is_refused():
+    m = dummy_time_block(2)
+    m.plant = PlantBlock(time_block=m.time_block)
+    first, second = _pump(m, "a"), _pump(m, "b")
+    m.plant.wrong = Arc(
+        source=first.utility_electricity, destination=second.utility_electricity
+    )
+
+    with pytest.raises(FlexConfigError, match="utility port"):
+        _expand(m)
+
+
+@pytest.mark.unit
+def test_a_utility_port_on_a_material_stream_is_refused():
+    m = _water_plant(2)
+    pump = _pump(m, "pump")
+    m.plant.wrong = Arc(
+        source=m.plant.line.outlet, destination=pump.utility_electricity
+    )
+
+    with pytest.raises(FlexConfigError, match="utility port"):
+        verify_resources(m)
+
+
+@pytest.mark.unit
+def test_a_material_port_on_a_utility_is_refused():
+    m = dummy_time_block(2)
+    m.plant = PlantBlock(time_block=m.time_block)
+    pump = _pump(m, "pump")
+    m.plant.power = Resource(property_package=_utility(m, "electricity"))
+    m.plant.wrong = Arc(source=pump.outlet, destination=m.plant.power.inlet)
+
+    with pytest.raises(FlexConfigError, match="material port"):
+        verify_resources(m)
+
+
+@pytest.mark.unit
+def test_a_port_for_another_utility_is_refused():
+    m = dummy_time_block(2)
+    m.plant = PlantBlock(time_block=m.time_block)
+    m.plant.burner = GasBurner(fuel_name="diesel")
+    m.plant.gas = Resource(property_package=_utility(m, "natural_gas"))
+    m.plant.wrong = Arc(
+        source=m.plant.gas.outlet, destination=m.plant.burner.utility_diesel
+    )
+
+    with pytest.raises(FlexConfigError, match="diesel"):
+        verify_resources(m)
+
+
+@pytest.mark.unit
+def test_a_feed_of_another_utility_is_refused():
+    m = dummy_time_block(2)
+    m.plant = PlantBlock(time_block=m.time_block)
+    m.plant.diesel = Feed(property_package=_utility(m, "diesel"))
+    m.plant.gas = Resource(property_package=_utility(m, "natural_gas"))
+    m.plant.wrong = Arc(source=m.plant.diesel.outlet_a, destination=m.plant.gas.inlet)
+
+    with pytest.raises(FlexConfigError, match="diesel"):
+        verify_resources(m)
+
+
+@pytest.mark.unit
+def test_an_electricity_resource_beside_a_grid_connection_is_refused():
+    m = dummy_time_block(2)
+    m.plant = PlantBlock(time_block=m.time_block)
+    _pump(m, "pump")
+    m.plant.grid = GridConnection()
+    m.plant.power = Resource(property_package=_utility(m, "electricity"))
+
+    with pytest.raises(FlexConfigError, match="GridConnection") as excinfo:
+        verify_resources(m)
+
+    assert excinfo.value.field == "property_package"
+
+
+@pytest.mark.unit
+def test_a_lone_pump_on_an_electricity_resource_warns():
+    m = dummy_time_block(2)
+    m.plant = PlantBlock(time_block=m.time_block)
+    pump = _pump(m, "pump")
+    m.plant.power = Resource(property_package=_utility(m, "electricity"))
+    _feeds(m, m.plant.power, pump)
+
+    with pytest.warns(FlexResourceWarning, match="supply power"):
+        verify_resources(m)
+
+
+@pytest.mark.unit
+def test_a_pump_beside_a_battery_needs_no_feed(recwarn):
+    m = dummy_time_block(2)
+    m.plant = PlantBlock(time_block=m.time_block)
+    pump = _pump(m, "pump")
+    m.plant.battery = BatteryModel(
+        capacity=10 * pyunits.kWh, unit_commitment=UnitCommitmentConfig(status=False)
+    )
+    m.plant.power = Resource(property_package=_utility(m, "electricity"))
+    _feeds(m, m.plant.power, pump, m.plant.battery)
+
+    verify_resources(m, error_type="error")
+
+
+@pytest.mark.unit
+def test_graph_shows_utility_edges_from_arcs_and_unconnected_draws_as_open():
+    m = _powered_pump(2)
+    m.plant.other = _pump(m, "other")
+
+    graph = resource_graph(m.plant)
+
+    power = graph.resources["plant.power"]
+    assert power.kind is ResourceKind.UTILITY
+    assert sorted((e.unit.name, e.coeff) for e in power.edges) == [
+        ("plant.grid", 1.0),
+        ("plant.pump", -1.0),
+    ]
+    (open_draw,) = graph.resources["electricity"].edges
+    assert open_draw.unit is m.plant.other
+
+
+# --- shared ports -----------------------------------------------------------
+
+
+@pytest.mark.unit
+def test_a_unit_port_may_take_several_arcs_when_its_flow_sums():
+    m = dummy_time_block(2)
+    m.plant = PlantBlock(time_block=m.time_block)
+    first, second, third = _pump(m, "a"), _pump(m, "b"), _pump(m, "c")
+    m.plant.one = Arc(source=first.outlet, destination=third.inlet)
+    m.plant.two = Arc(source=second.outlet, destination=third.inlet)
+
+    check_shared_ports(m)
+    _expand(m)
+
+    assert len(third.inlet.vars["flow_vol_phase"]) == 2
+
+
+@pytest.mark.unit
+def test_a_port_with_only_equalities_cannot_be_shared():
+    m = dummy_time_block(2)
+    m.plant = PlantBlock(time_block=m.time_block)
+    m.plant.block = pyo.Block()
+    m.plant.block.x = pyo.Var(m.time_block.time_index)
+    m.plant.block.port = Port()
+    m.plant.block.port.add(m.plant.block.x, "x")
+    for name in ("p", "q"):
+        m.plant.add_component(f"{name}_block", pyo.Block())
+        other = m.plant.component(f"{name}_block")
+        other.x = pyo.Var(m.time_block.time_index)
+        other.port = Port()
+        other.port.add(other.x, "x")
+        m.plant.add_component(
+            f"{name}_arc", Arc(source=m.plant.block.port, destination=other.port)
+        )
+
+    with pytest.raises(FlexConfigError, match="summed over arcs"):
+        check_shared_ports(m)
+
+
+# --- holdup -----------------------------------------------------------------
+
+M3 = pyunits.m**3
+M3_PER_HR = pyunits.m**3 / pyunits.hr
+
+
+def _store(holdup, *, supply=4.0, demand=6.0, n=3):
+    """A well, a ``pond`` node with a holdup and a customer; dt is 15 min."""
+    m = dummy_time_block(n)
+    p = m.plant = PlantBlock(time_block=m.time_block)
+    p.well = Feed(property_package=m.properties, max_withdrawal=supply * M3_PER_HR)
+    p.pond = Resource(property_package=m.properties, holdup=holdup)
+    p.customer = Product(property_package=m.properties, min_demand=demand * M3_PER_HR)
+    p.a1 = Arc(source=p.well.outlet_a, destination=p.pond.inlet)
+    p.a2 = Arc(source=p.pond.outlet, destination=p.customer.inlet_a)
+    _expand(m)
+    return m, p, list(m.time_block.time_index)
+
+
+@pytest.mark.unit
+def test_a_holdup_replaces_the_strict_balance_with_a_level():
+    m, p, steps = _store({"initial": 2 * M3, "upper": 5 * M3})
+
+    assert len(p.pond.balance) == len(steps)
+    assert_units_equivalent(p.pond.level[0], M3)
+    assert p.pond.capacity.fixed and pyo.value(p.pond.capacity) == 5.0
+    assert p.pond.level_init in m.time_block.initial_state_params
+    assert p.pond.component("level_end") is None
+    assert_units_consistent(p.pond)
+
+
+@pytest.mark.component
+@pytest.mark.needs_highs
+def test_a_holdup_covers_demand_the_feed_cannot():
+    """2 m3 in store covers 6 m3/hr of demand from a 4 m3/hr well for 3 x 15 min."""
+    m, p, steps = _store({"initial": 2 * M3})
+    m.cost = pyo.Objective(expr=sum(p.well.withdrawal[t] for t in steps))
+
+    _solve(m)
+
+    # 3 steps x 0.25 hr x 6 m3/hr = 4.5 m3 delivered; 2 m3 from the store.
+    assert sum(pyo.value(p.well.withdrawal[t]) for t in steps) == pytest.approx(10.0)
+    assert pyo.value(p.pond.level[steps[-1]]) == pytest.approx(0.0)
+
+
+@pytest.mark.component
+@pytest.mark.needs_highs
+def test_a_strict_node_cannot_cover_that_demand():
+    m, p, steps = _store(None)
+    m.cost = pyo.Objective(expr=sum(p.well.withdrawal[t] for t in steps))
+
+    results = get_solver(model=m, prefer="highs").solve(m)
+
+    assert not pyo.check_optimal_termination(results)
+
+
+@pytest.mark.component
+@pytest.mark.needs_highs
+@pytest.mark.parametrize("end, last", [("cyclic", 2.0), ("at_least_initial", 2.0)])
+def test_a_holdup_end_condition_holds_the_last_level(end, last):
+    m, p, steps = _store({"initial": 2 * M3, "end": end}, supply=8.0, demand=3.0)
+    m.cost = pyo.Objective(expr=sum(p.well.withdrawal[t] for t in steps))
+
+    _solve(m)
+
+    assert pyo.value(p.pond.level[steps[-1]]) == pytest.approx(last)
+    assert sum(pyo.value(p.well.withdrawal[t]) for t in steps) == pytest.approx(9.0)
+
+
+@pytest.mark.component
+@pytest.mark.needs_highs
+def test_a_holdup_level_stays_within_its_capacity():
+    m, p, steps = _store({"upper": 1 * M3}, supply=8.0, demand=0.0)
+    m.fill = pyo.Objective(expr=p.pond.level[steps[-1]], sense=pyo.maximize)
+
+    _solve(m)
+
+    assert max(pyo.value(p.pond.level[t]) for t in steps) == pytest.approx(1.0)
+
+
+@pytest.mark.component
+@pytest.mark.needs_highs
+def test_an_unfixed_capacity_is_sized_by_the_solve():
+    """With capacity free, the smallest store that meets the demand is chosen."""
+    m, p, steps = _store({"initial": 1 * M3, "upper": 10 * M3}, supply=8.0, demand=0.0)
+    p.pond.capacity.unfix()
+    for t in steps:
+        p.customer.delivery[t].fix(0.0)
+    p.well.withdrawal[steps[0]].fix(8.0)  # 2 m3 in the first step
+    m.size = pyo.Objective(expr=p.pond.capacity)
+
+    _solve(m)
+
+    assert pyo.value(p.pond.capacity) == pytest.approx(3.0)
+
+
+@pytest.mark.unit
+def test_a_plain_number_level_is_in_flow_units_times_hours():
+    m, p, _ = _store({"initial": 0.5, "upper": 2.0})
+
+    assert_units_equivalent(p.pond.level_units, M3)
+    assert pyo.value(p.pond.level_init) == pytest.approx(0.5)
+    assert pyo.value(p.pond.capacity) == pytest.approx(2.0)
+
+
+@pytest.mark.unit
+def test_a_level_in_litres_is_kept_in_litres():
+    m, p, _ = _store({"initial": 500 * pyunits.L})
+
+    assert_units_equivalent(p.pond.level[0], pyunits.L)
+    assert pyo.value(p.pond.level_init) == pytest.approx(500.0)
+    assert_units_consistent(p.pond)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "holdup, match",
+    [
+        ({"initial": 2 * pyunits.kW}, "times a time"),
+        ({"size": 1.0}, "unknown keys"),
+        ({"end": "periodic"}, "end must be one of"),
+        ([1.0], "must be a dict"),
+    ],
+)
+def test_a_bad_holdup_is_refused(holdup, match):
+    m = dummy_time_block(2)
+
+    with pytest.raises((FlexConfigError, ValueError), match=match):
+        m.node = Resource(property_package=m.properties, holdup=holdup)
+
+
+@pytest.mark.unit
+def test_a_node_with_a_holdup_and_one_side_does_not_warn():
+    """A store may fill with nothing taking from it."""
+    m = dummy_time_block(2)
+    p = m.plant = PlantBlock(time_block=m.time_block)
+    p.well = Feed(property_package=m.properties)
+    p.pond = Resource(property_package=m.properties, holdup={"upper": 3 * M3})
+    p.a1 = Arc(source=p.well.outlet_a, destination=p.pond.inlet)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", FlexResourceWarning)
+        _expand(m)
+
+
+@pytest.mark.unit
+def test_a_holdup_is_recorded_for_emit():
+    m = dummy_time_block(2)
+
+    m.node = Resource(
+        property_package=m.properties,
+        holdup={"initial": 2 * M3, "upper": 5 * M3, "end": "cyclic"},
+    )
+
+    (record,) = m.__dict__["_flex_logic"]
+    assert record.fields["holdup"] == {
+        "end": "cyclic",
+        "initial": {"value": 2.0, "units": "m^3"},
+        "lower": {"value": 0.0, "units": "m^3"},
+        "upper": {"value": 5.0, "units": "m^3"},
+    }
+
+
+@pytest.mark.unit
+def test_a_spec_holdup_builds_and_emits_back():
+    holdup = {
+        "initial": {"value": 2.0, "units": "m^3"},
+        "lower": {"value": 0.5, "units": "m^3"},
+        "upper": {"value": 5.0, "units": "m^3"},
+        "end": "at_least_initial",
+    }
+    spec = _process()
+    raw = next(e for e in spec["elements"] if e.get("name") == "site.raw")
+    raw["holdup"] = holdup
+
+    model = build_model(spec)
+
+    assert model.site.raw.level[0].lb == pytest.approx(0.5)
+    assert pyo.value(model.site.raw.capacity) == pytest.approx(5.0)
+    emitted = {e.name: e for e in emit_model(model).elements if e.kind == "resource"}
+    assert emitted["site.raw"].holdup.model_dump() == holdup
+    assert emitted["site.treated"].holdup is None
+
+
+# --- spec path --------------------------------------------------------------
+
+BASE = [
+    {
+        "kind": "time",
+        "start_date": "2025-01-01",
+        "end_date": "2025-01-01T05:00",
+        "time_step": "1 hr",
+    },
+    {
+        "kind": "property_package",
+        "name": "properties",
+        "property_class": "SimpleAqueousFlow",
+    },
+    {"kind": "plant", "name": "site"},
+    {
+        "kind": "unit",
+        "name": "site.well",
+        "unit_model_class": "Feed",
+        "costing_package": None,
+    },
+]
+
+
+def _spec(*elements):
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "name": "m",
+        "elements": copy.deepcopy([*BASE, *elements]),
+    }
+
+
+POWER = {
+    "kind": "property_package",
+    "name": "power",
+    "property_class": "SimpleUtility",
+    "options": {"resource": "electricity"},
+}
+
+
+@pytest.mark.unit
+def test_a_spec_connects_a_unit_to_a_utility_through_its_utility_port():
+    spec = _process(
+        POWER,
+        {"kind": "resource", "name": "site.power", "property_package": "power"},
+        {
+            "kind": "unit",
+            "name": "site.grid",
+            "unit_model_class": "Feed",
+            "property_package": "power",
+            "costing_package": None,
+            "connections": [{"port": "outlet_a", "to": "site.power"}],
+        },
+    )
+    pump = next(e for e in spec["elements"] if e.get("name") == "site.pump_a")
+    pump["connections"].append({"port": "utility_electricity", "to": "site.power"})
+
+    model = build_model(spec)
+
+    edges = resource_graph(model.site).resources["site.power"].edges
+    assert sorted((e.unit.name, e.coeff) for e in edges) == [
+        ("site.grid", 1.0),
+        ("site.pump_a", -1.0),
+    ]
+    assert model.site.pump_a_utility_electricity_to_power_expanded is not None
+
+
+@pytest.mark.unit
+def test_a_spec_resource_with_a_balance_type_is_refused():
+    with pytest.raises(FlexConfigError, match="balance"):
+        build_model(
+            _spec(
+                {
+                    "kind": "resource",
+                    "name": "site.raw",
+                    "property_package": "properties",
+                    "balance": "import",
+                }
+            )
+        )
+
+
+# --- streams and arcs (kept) ------------------------------------------------
+
+
+def _expand(m):
+    pyo.TransformationFactory("network.expand_arcs").apply_to(m)
+
+
+def _water_plant(n: int = 4, package=None, through=True):
+    """Build a Feed and a Product joined by Arcs through a ``line`` stream node.
+
+    With ``through=False`` the line's outlet is left open, for a unit to go between.
+    """
     m = dummy_time_block(n)
     m.plant = PlantBlock(time_block=m.time_block)
     package = package or m.properties
-    m.plant.feed = Feed(property_package=package, resource_name="well")
-    m.plant.product = Product(property_package=package, resource_name="supply")
+    m.plant.feed = Feed(property_package=package)
+    m.plant.product = Product(property_package=package)
     m.plant.line = Resource(property_package=package)
     m.plant.into_line = Arc(
         source=m.plant.feed.outlet_a, destination=m.plant.line.inlet
     )
-    m.plant.out_of_line = Arc(
-        source=m.plant.line.outlet, destination=m.plant.product.inlet_a
-    )
+    if through:
+        m.plant.out_of_line = Arc(
+            source=m.plant.line.outlet, destination=m.plant.product.inlet_a
+        )
     return m
-
-
-def _utility(m, resource, units=GAS_FLOW):
-    """Return a utility package on the model root, building it the first time."""
-    name = f"{resource}_package"
-    if m.component(name) is None:
-        m.add_component(name, SimpleUtility(resource=resource, units=units))
-    return m.component(name)
 
 
 def _pump(m, name):
@@ -89,107 +819,6 @@ def _pump(m, name):
         name, Pump(property_package=m.properties, energy_intensity=INTENSITY)
     )
     return m.plant.find_component(name)
-
-
-# --- utilities --------------------------------------------------------------
-
-
-@pytest.mark.unit
-def test_utility_sums_explicit_edges_to_zero_at_every_step():
-    m = _gas_plant()
-
-    m.plant.gas = Resource(property_package=_utility(m, "natural_gas"))
-
-    assert sorted(m.plant.gas.edges) == [
-        "plant.burner.fuel_usage_natural_gas",
-        "plant.gas_feed.withdrawal",
-    ]
-    assert len(m.plant.gas.flow) == 2 * 4
-    assert len(m.plant.gas.balance) == 4
-    assert m.plant.gas.find_component("inlet") is None
-
-
-@pytest.mark.unit
-def test_edge_flow_is_the_signed_unit_variable():
-    """An edge adds no Var: it evaluates to coeff times the unit's own variable."""
-    m = _gas_plant()
-    m.plant.gas_feed.withdrawal[1].set_value(7.0)
-    m.plant.burner.fuel_usage_natural_gas[1].set_value(3.0)
-
-    m.plant.gas = Resource(property_package=_utility(m, "natural_gas"))
-
-    assert pyo.value(m.plant.gas.flow["plant.gas_feed.withdrawal", 1]) == 7.0
-    assert pyo.value(m.plant.gas.flow["plant.burner.fuel_usage_natural_gas", 1]) == -3.0
-    assert len(list(m.plant.gas.component_objects(pyo.Var))) == 0
-
-
-@pytest.mark.unit
-def test_utility_with_nothing_registered_lists_what_is_registered():
-    m = _gas_plant()
-
-    with pytest.raises(FlexConfigError) as excinfo:
-        m.plant.other = Resource(property_package=_utility(m, "oil"))
-
-    assert excinfo.value.field == "property_package"
-    assert "natural_gas" in str(excinfo.value)
-
-
-@pytest.mark.unit
-def test_units_mismatch_names_the_offending_unit():
-    """A kW balance cannot absorb a volumetric flow; the error says who and why."""
-    m = _gas_plant()
-
-    with pytest.raises(FlexConfigError, match="gas_feed") as excinfo:
-        m.plant.gas = Resource(property_package=_utility(m, "natural_gas", "kW"))
-
-    assert excinfo.value.field == "units"
-
-
-@pytest.mark.unit
-def test_utility_term_on_an_arc_connected_port_is_refused():
-    """An Arc already conserves a port flow; balancing it again counts it twice."""
-    m = dummy_time_block(3)
-    m.plant = PlantBlock(time_block=m.time_block)
-    first = _pump(m, "first")
-    second = _pump(m, "second")
-    m.plant.link = Arc(source=first.outlet, destination=second.inlet)
-    first.out_flow = pyo.Reference(first.outlet_state.flow_vol_phase[:, "Liq"])
-    first.register_fuel_usage(first.out_flow, fuel_name="water_term")
-
-    with pytest.raises(FlexConfigError, match="Arc") as excinfo:
-        m.plant.water = Resource(property_package=_utility(m, "water_term"))
-
-    assert excinfo.value.field == "property_package"
-
-
-@pytest.mark.unit
-def test_building_a_resource_records_it_on_the_model():
-    m = _gas_plant()
-
-    m.plant.gas_balance = Resource(property_package=_utility(m, "natural_gas"))
-
-    (record,) = m.__dict__["_flex_logic"]
-    assert (record.kind, record.fields) == (
-        "resource",
-        {
-            "name": "plant.gas_balance",
-            "property_package": "natural_gas_package",
-            "balance": "balanced",
-        },
-    )
-
-
-@pytest.mark.unit
-def test_a_utility_balances_in_its_packages_units():
-    m = _gas_plant()
-
-    m.plant.gas = Resource(property_package=_utility(m, "natural_gas", "m^3/s"))
-
-    flow = m.plant.gas.flow[next(iter(m.plant.gas.flow))]
-    assert_units_equivalent(flow, pyunits.m**3 / pyunits.s)
-
-
-# --- stream nodes -----------------------------------------------------------
 
 
 @pytest.mark.unit
@@ -313,7 +942,7 @@ def test_an_arc_running_backwards_through_a_node_port_is_refused():
 def test_a_node_side_with_no_arcs_stays_fixed_at_zero():
     m = dummy_time_block(3)
     m.plant = PlantBlock(time_block=m.time_block)
-    m.plant.feed = Feed(property_package=m.properties, resource_name="well")
+    m.plant.feed = Feed(property_package=m.properties)
     m.plant.node = Resource(property_package=m.properties)
     m.plant.one = Arc(source=m.plant.feed.outlet_a, destination=m.plant.node.inlet)
 
@@ -342,7 +971,7 @@ def test_an_arc_whose_port_has_different_units_is_refused():
     m.pressurized = SimpleAqueousFlow(has_pressure=True)
     m.plant = PlantBlock(time_block=m.time_block)
     m.plant.node = Resource(property_package=m.pressurized)
-    feed = Feed(property_package=m.pressurized, resource_name="well")
+    feed = Feed(property_package=m.pressurized)
     m.plant.feed = feed
     feed.pressure_kpa = pyo.Var(m.time_block.time_index, units=pyunits.kPa)
     feed.outlet_a.remove("pressure")
@@ -361,7 +990,7 @@ def test_an_arc_whose_port_lacks_a_resource_state_is_refused():
     m.pressurized = SimpleAqueousFlow(has_pressure=True)
     m.plant = PlantBlock(time_block=m.time_block)
     m.plant.node = Resource(property_package=m.pressurized)
-    m.plant.feed = Feed(property_package=m.properties, resource_name="well")
+    m.plant.feed = Feed(property_package=m.properties)
     m.plant.one = Arc(source=m.plant.feed.outlet_a, destination=m.plant.node.inlet)
 
     with pytest.raises(FlexConfigError, match="pressure") as excinfo:
@@ -376,7 +1005,7 @@ def test_an_arc_from_a_unit_on_an_incompatible_package_is_refused():
     m.gas = SimpleGasFlow()
     m.plant = PlantBlock(time_block=m.time_block)
     m.plant.node = Resource(property_package=m.properties)
-    m.plant.feed = Feed(property_package=m.gas, resource_name="gas")
+    m.plant.feed = Feed(property_package=m.gas)
     m.plant.one = Arc(source=m.plant.feed.outlet_a, destination=m.plant.node.inlet)
 
     with pytest.raises(FlexConfigError, match="plant.feed") as excinfo:
@@ -415,41 +1044,11 @@ def test_a_node_gives_its_ports_one_shared_intensive_state():
     assert len(m.plant.node.pressure_equal) == 3
 
 
-# --- resource_graph ---------------------------------------------------------
-
-
-@pytest.mark.unit
-def test_graph_classifies_stream_utility_arc_and_open_resources():
-    m = _gas_plant(3)
-    m.plant.gas = Resource(property_package=_utility(m, "natural_gas"))
-    m.plant.feed = Feed(property_package=m.properties, resource_name="well")
-    first, second = _pump(m, "first"), _pump(m, "second")
-    m.plant.water = Resource(property_package=m.properties)
-    m.plant.into = Arc(source=m.plant.feed.outlet_a, destination=m.plant.water.inlet)
-    m.plant.out = Arc(source=m.plant.water.outlet, destination=first.inlet)
-    m.plant.link = Arc(source=first.outlet, destination=second.inlet)
-
-    graph = resource_graph(m.plant)
-
-    stream = graph.resources["plant.water"]
-    assert stream.kind is ResourceKind.STREAM
-    assert [(e.unit, e.coeff) for e in stream.edges] == [
-        (m.plant.feed, 1.0),
-        (first, -1.0),
-    ]
-    assert graph.resources["plant.gas"].kind is ResourceKind.UTILITY
-    assert graph.resources["plant.link"].kind is ResourceKind.ARC
-    assert [e.coeff for e in graph.resources["plant.link"].edges] == [1.0, -1.0]
-    assert graph.resources["electricity"].kind is ResourceKind.OPEN
-    assert {m.plant.feed, first, second} <= set(graph.tasks)
-    assert m.plant.water not in graph.tasks
-
-
 @pytest.mark.unit
 def test_graph_does_not_also_report_a_connected_feeds_total_as_open():
     m = dummy_time_block(3)
     m.plant = PlantBlock(time_block=m.time_block)
-    m.plant.feed = Feed(property_package=m.properties, resource_name="water")
+    m.plant.feed = Feed(property_package=m.properties)
     m.plant.node = Resource(property_package=m.properties)
     m.plant.into = Arc(source=m.plant.feed.outlet_a, destination=m.plant.node.inlet)
 
@@ -469,61 +1068,6 @@ def test_graph_still_reports_arcs_after_expansion():
     assert len(graph.resources["plant.line"].edges) == 2
 
 
-# --- the build_model path ---------------------------------------------------
-
-BASE = [
-    {
-        "kind": "time",
-        "start_date": "2025-01-01",
-        "end_date": "2025-01-01T05:00",
-        "time_step": "1 hr",
-    },
-    {
-        "kind": "property_package",
-        "name": "properties",
-        "property_class": "SimpleAqueousFlow",
-    },
-    {"kind": "plant", "name": "site"},
-    {
-        "kind": "unit",
-        "name": "site.well",
-        "unit_model_class": "Feed",
-        "construction_options": {"resource_name": "raw_water"},
-        "costing_package": None,
-    },
-]
-RAW_WATER = {
-    "kind": "property_package",
-    "name": "raw_water",
-    "property_class": "SimpleUtility",
-    "options": {"resource": "raw_water", "units": GAS_FLOW},
-}
-
-
-def _spec(*elements):
-    return {
-        "schema_version": SCHEMA_VERSION,
-        "name": "m",
-        "elements": copy.deepcopy([*BASE, RAW_WATER, *elements]),
-    }
-
-
-@pytest.mark.unit
-def test_utility_element_builds_after_the_units_it_collects():
-    model = build_model(
-        _spec(
-            {
-                "kind": "resource",
-                "name": "site.balance",
-                "property_package": "raw_water",
-            }
-        )
-    )
-
-    assert list(model.site.balance.edges) == ["site.well.withdrawal"]
-    assert len(model.site.balance.balance) == 5
-
-
 @pytest.mark.unit
 def test_resource_element_on_a_unit_is_refused():
     """The parent can't be a unit."""
@@ -533,39 +1077,10 @@ def test_resource_element_on_a_unit_is_refused():
                 {
                     "kind": "resource",
                     "name": "site.well.water",
-                    "property_package": "raw_water",
+                    "property_package": "properties",
                 }
             )
         )
-
-
-@pytest.mark.unit
-def test_utility_element_with_nothing_registered_lists_the_alternatives():
-    with pytest.raises(FlexConfigError, match="raw_water"):
-        build_model(
-            _spec(
-                {
-                    "kind": "property_package",
-                    "name": "gas",
-                    "property_class": "SimpleUtility",
-                    "options": {"resource": "natural_gas", "units": GAS_FLOW},
-                },
-                {"kind": "resource", "name": "site.fuel", "property_package": "gas"},
-            )
-        )
-
-
-@pytest.mark.unit
-def test_a_connection_to_a_utility_is_refused():
-    spec = _spec(
-        {"kind": "resource", "name": "site.balance", "property_package": "raw_water"}
-    )
-    spec["elements"][3]["connections"] = [{"port": "outlet_a", "to": "site.balance"}]
-
-    with pytest.raises(FlexConfigError, match="utility") as excinfo:
-        build_model(spec)
-
-    assert excinfo.value.field == "to"
 
 
 def _pump_element(name, intensity, *, into="site.raw", out_to="site.treated"):
@@ -599,7 +1114,6 @@ def _process(*extra):
                 "kind": "unit",
                 "name": "site.supply",
                 "unit_model_class": "Product",
-                "construction_options": {"resource_name": "potable"},
                 "costing_package": None,
                 "connections": [{"port": "inlet_a", "to": "site.treated"}],
             },
@@ -681,9 +1195,6 @@ def test_arcs_to_a_node_emit_as_connections_to_the_node():
     ]
 
 
-# --- solves -----------------------------------------------------------------
-
-
 def _solve(m):
     results = get_solver(model=m, prefer="highs").solve(m)
     pyo.assert_optimal_termination(results)
@@ -691,35 +1202,11 @@ def _solve(m):
 
 @pytest.mark.component
 @pytest.mark.needs_highs
-def test_gas_balance_forces_withdrawal_to_equal_burn():
-    """Without the balance the Feed could draw nothing; with it, it matches."""
-    burn = [float(5 + (t % 4)) for t in range(24)]
-
-    def solve(with_balance: bool):
-        m = _gas_plant(24)
-        steps = list(m.time_block.time_index)
-        for t in steps:
-            m.plant.burner.fuel_usage_natural_gas[t].fix(burn[t])
-            m.plant.gas_feed.withdrawal[t].setlb(0.0)
-        if with_balance:
-            m.plant.gas = Resource(property_package=_utility(m, "natural_gas"))
-        m.cost = pyo.Objective(
-            expr=sum(pyo.value(1) * m.plant.gas_feed.withdrawal[t] for t in steps)
-        )
-        _solve(m)
-        return [pyo.value(m.plant.gas_feed.withdrawal[t]) for t in steps]
-
-    assert solve(False) == pytest.approx([0.0] * 24)
-    assert solve(True) == pytest.approx(burn)
-
-
-@pytest.mark.component
-@pytest.mark.needs_highs
-def test_a_node_with_supply_and_no_sink_forces_the_flow_to_zero(monkeypatch):
+def test_a_node_with_supply_and_no_sink_forces_the_flow_to_zero():
     """A resource cannot vanish at a node: no sink means nothing can be supplied."""
     m = dummy_time_block(4)
     m.plant = PlantBlock(time_block=m.time_block)
-    m.plant.feed = Feed(property_package=m.properties, resource_name="well")
+    m.plant.feed = Feed(property_package=m.properties)
     m.plant.node = Resource(property_package=m.properties)
     m.plant.one = Arc(source=m.plant.feed.outlet_a, destination=m.plant.node.inlet)
     _expand(m)
@@ -730,8 +1217,6 @@ def test_a_node_with_supply_and_no_sink_forces_the_flow_to_zero(monkeypatch):
         expr=sum(m.plant.feed.withdrawal[t] for t in steps), sense=pyo.maximize
     )
 
-    monkeypatch.setattr(facade, "PRE_SOLVE_CHECKS", [])
-
     _solve(m)
 
     assert [pyo.value(m.plant.feed.withdrawal[t]) for t in steps] == pytest.approx(
@@ -741,11 +1226,11 @@ def test_a_node_with_supply_and_no_sink_forces_the_flow_to_zero(monkeypatch):
 
 @pytest.mark.component
 @pytest.mark.needs_highs
-def test_a_node_with_a_sink_and_no_supply_forces_the_flow_to_zero(monkeypatch):
+def test_a_node_with_a_sink_and_no_supply_forces_the_flow_to_zero():
     """A resource cannot appear at a node: no supply means nothing can be drawn."""
     m = dummy_time_block(4)
     m.plant = PlantBlock(time_block=m.time_block)
-    m.plant.product = Product(property_package=m.properties, resource_name="supply")
+    m.plant.product = Product(property_package=m.properties)
     m.plant.node = Resource(property_package=m.properties)
     m.plant.one = Arc(source=m.plant.node.outlet, destination=m.plant.product.inlet_a)
     _expand(m)
@@ -755,8 +1240,6 @@ def test_a_node_with_a_sink_and_no_supply_forces_the_flow_to_zero(monkeypatch):
     m.reward = pyo.Objective(
         expr=sum(m.plant.product.delivery[t] for t in steps), sense=pyo.maximize
     )
-
-    monkeypatch.setattr(facade, "PRE_SOLVE_CHECKS", [])
 
     _solve(m)
 
@@ -771,8 +1254,8 @@ def test_a_node_passes_its_intensive_state_between_ports():
     m = dummy_time_block(3)
     m.pressurized = SimpleAqueousFlow(has_pressure=True)
     m.plant = PlantBlock(time_block=m.time_block)
-    m.plant.feed = Feed(property_package=m.pressurized, resource_name="well")
-    m.plant.product = Product(property_package=m.pressurized, resource_name="supply")
+    m.plant.feed = Feed(property_package=m.pressurized)
+    m.plant.product = Product(property_package=m.pressurized)
     m.plant.node = Resource(property_package=m.pressurized)
     m.plant.one = Arc(source=m.plant.feed.outlet_a, destination=m.plant.node.inlet)
     m.plant.two = Arc(source=m.plant.node.outlet, destination=m.plant.product.inlet_a)
@@ -800,13 +1283,13 @@ def test_a_tank_process_solves_the_same_through_nodes_and_through_arcs():
     def solve(connect):
         m = dummy_time_block(24)
         m.plant = PlantBlock(time_block=m.time_block)
-        m.plant.feed = Feed(property_package=m.properties, resource_name="well")
+        m.plant.feed = Feed(property_package=m.properties)
         m.plant.tank = Tank(
             property_package=m.properties,
             max_volume=80.0 * pyunits.m**3,
             initial_volume=30.0 * pyunits.m**3,
         )
-        m.plant.product = Product(property_package=m.properties, resource_name="supply")
+        m.plant.product = Product(property_package=m.properties)
         connect(m)
         _expand(m)
         steps = list(m.time_block.time_index)
@@ -845,8 +1328,8 @@ def test_parallel_pumps_between_nodes_can_change_their_split_every_step():
     """One split fraction over the horizon would make these limits infeasible."""
     m = dummy_time_block(4)
     p = m.plant = PlantBlock(time_block=m.time_block)
-    p.feed = Feed(property_package=m.properties, resource_name="well")
-    p.product = Product(property_package=m.properties, resource_name="supply")
+    p.feed = Feed(property_package=m.properties)
+    p.product = Product(property_package=m.properties)
     p.raw = Resource(property_package=m.properties)
     p.treated = Resource(property_package=m.properties)
     first, second = _pump(m, "a"), _pump(m, "b")
@@ -934,96 +1417,6 @@ def test_ipopt_on_a_closed_recycle_lands_where_its_start_takes_it():
     assert solve(1000.0) != pytest.approx(5.0, abs=1.0)
 
 
-# --- verify_resources -------------------------------------------------------
-
-
-def _both_signs_gas_plant():
-    """Return a gas plant whose utility is built and has a supplier and a consumer."""
-    m = _gas_plant(2)
-    m.plant.gas = Resource(property_package=_utility(m, "natural_gas"))
-    return m
-
-
-@pytest.mark.unit
-def test_verify_passes_on_a_utility_with_both_signs(recwarn):
-    verify_resources(_both_signs_gas_plant())
-
-    assert not recwarn.list
-
-
-@pytest.mark.unit
-def test_a_unit_added_after_its_utility_is_refused():
-    m = _both_signs_gas_plant()
-    m.plant.late = GasBurner()
-
-    with pytest.raises(FlexConfigError, match="plant.late") as excinfo:
-        verify_resources(m)
-
-    assert excinfo.value.field == "property_package"
-
-
-@pytest.mark.unit
-def test_a_unit_deactivated_after_its_utility_is_refused():
-    m = _both_signs_gas_plant()
-    m.plant.burner.deactivate()
-
-    with pytest.raises(FlexConfigError, match="plant.burner"):
-        verify_resources(m)
-
-
-@pytest.mark.unit
-def test_a_unit_reactivated_after_its_utility_is_refused():
-    m = _gas_plant(2)
-    m.plant.burner.deactivate()
-    m.plant.gas = Resource(property_package=_utility(m, "natural_gas"))
-    m.plant.burner.activate()
-
-    with pytest.raises(FlexConfigError, match="plant.burner"):
-        verify_resources(m)
-
-
-@extension
-def _add_late_burner(model):
-    model.site.late = GasBurner(fuel_name="raw_water")
-
-
-@pytest.mark.unit
-def test_build_model_refuses_a_unit_an_extension_adds_after_a_utility():
-    spec = _spec(
-        {"kind": "resource", "name": "site.balance", "property_package": "raw_water"},
-        {
-            "kind": "extension",
-            "name": "late_burner",
-            "entry_point": "flexops.tests.core.test_resources:_add_late_burner",
-        },
-    )
-
-    with pytest.raises(FlexConfigError, match="site.late"):
-        build_model(spec)
-
-
-@pytest.mark.component
-@pytest.mark.needs_highs
-def test_solving_runs_verify_resources():
-    m = _both_signs_gas_plant()
-    m.plant.late = GasBurner()
-    m.cost = pyo.Objective(expr=m.plant.gas_feed.withdrawal[0])
-
-    with pytest.raises(FlexConfigError, match="plant.late"):
-        get_solver(model=m, prefer="highs").solve(m)
-
-
-@pytest.mark.unit
-def test_verify_warns_when_an_electricity_utility_has_only_draws():
-    m = dummy_time_block(2)
-    m.plant = PlantBlock(time_block=m.time_block)
-    _pump(m, "pump")
-    m.plant.power = Resource(property_package=_utility(m, "electricity", "kW"))
-
-    with pytest.warns(FlexResourceWarning, match="plant.power"):
-        verify_resources(m)
-
-
 @pytest.mark.unit
 @pytest.mark.parametrize("side", ["supply", "consume"])
 def test_verify_warns_when_a_stream_has_arcs_on_one_side(side):
@@ -1041,59 +1434,15 @@ def test_verify_warns_when_a_stream_has_arcs_on_one_side(side):
 
 
 @pytest.mark.unit
-def test_an_electricity_utility_beside_a_grid_connection_is_refused():
-    m = dummy_time_block(2)
-    m.plant = PlantBlock(time_block=m.time_block)
-    _pump(m, "pump")
-    m.plant.grid = GridConnection()
-    m.plant.power = Resource(property_package=_utility(m, "electricity", "kW"))
-
-    with pytest.raises(FlexConfigError, match="GridConnection") as excinfo:
-        verify_resources(m)
-
-    assert excinfo.value.field == "property_package"
-
-
-@pytest.mark.unit
 def test_a_second_expansion_on_a_node_is_refused():
     """The first equality would survive beside the new arc's and force them equal."""
     m = _water_plant(2)
     _expand(m)
-    m.plant.feed_2 = Feed(property_package=m.properties, resource_name="well_2")
+    m.plant.feed_2 = Feed(property_package=m.properties)
     m.plant.second = Arc(source=m.plant.feed_2.outlet_a, destination=m.plant.line.inlet)
 
     with pytest.raises(FlexConfigError, match="expanded"):
         _expand(m)
-
-
-@pytest.mark.unit
-def test_a_term_registered_twice_under_one_label_is_refused():
-    m = dummy_time_block(2)
-    m.plant = PlantBlock(time_block=m.time_block)
-    m.plant.burner = GasBurner()
-    m.plant.burner.register_fuel_usage(
-        m.plant.burner.fuel_usage_natural_gas, fuel_name="natural_gas"
-    )
-
-    with pytest.raises(FlexConfigError, match="fuel_usage_natural_gas") as excinfo:
-        m.plant.gas = Resource(property_package=_utility(m, "natural_gas"))
-
-    assert excinfo.value.field == "property_package"
-
-
-@pytest.mark.unit
-def test_a_boundary_term_on_a_unit_with_connected_ports_is_refused():
-    """A Feed's withdrawal meters its ports, so an Arc already conserves it."""
-    m = dummy_time_block(2)
-    m.plant = PlantBlock(time_block=m.time_block)
-    m.plant.feed = Feed(property_package=m.properties, resource_name="natural_gas")
-    pump = _pump(m, "pump")
-    m.plant.one = Arc(source=m.plant.feed.outlet_a, destination=pump.inlet)
-
-    with pytest.raises(FlexConfigError, match="plant.feed") as excinfo:
-        m.plant.gas = Resource(property_package=_utility(m, "natural_gas"))
-
-    assert excinfo.value.field == "property_package"
 
 
 @pytest.mark.unit
@@ -1119,8 +1468,8 @@ def test_an_arc_to_a_deactivated_unit_is_refused():
 def test_fixing_a_candidates_flow_to_zero_switches_it_off():
     m = dummy_time_block(2)
     p = m.plant = PlantBlock(time_block=m.time_block)
-    p.feed = Feed(property_package=m.properties, resource_name="well")
-    p.product = Product(property_package=m.properties, resource_name="supply")
+    p.feed = Feed(property_package=m.properties)
+    p.product = Product(property_package=m.properties)
     p.raw = Resource(property_package=m.properties)
     p.treated = Resource(property_package=m.properties)
     first, second = _pump(m, "a"), _pump(m, "b")
@@ -1188,24 +1537,6 @@ def test_a_node_flow_fixed_before_expansion_is_refused():
 
 
 @pytest.mark.unit
-def test_an_unknown_balance_type_is_refused():
-    m = dummy_time_block(2)
-
-    with pytest.raises(ValueError, match="nonsense"):
-        m.node = Resource(property_package=m.properties, balance="nonsense")
-
-
-@pytest.mark.unit
-def test_two_utilities_on_one_resource_in_one_block_are_refused():
-    m = _both_signs_gas_plant()
-
-    with pytest.raises(FlexConfigError, match="plant.gas") as excinfo:
-        m.plant.gas_2 = Resource(property_package=_utility(m, "natural_gas"))
-
-    assert excinfo.value.field == "property_package"
-
-
-@pytest.mark.unit
 def test_an_indexed_resource_is_refused():
     m = dummy_time_block(2)
     m.s = pyo.Set(initialize=[0, 1])
@@ -1228,258 +1559,6 @@ def test_an_arc_to_a_node_over_its_own_index_cannot_be_emitted():
 
     with pytest.raises(FlexConfigError, match="plant.indexed"):
         emit_model(m, check=False)
-
-
-# --- balance types ----------------------------------------------------------
-
-
-def _one_pump_between(inlet_balance, outlet_balance, n: int = 3):
-    """Return a pump between two stream resources with the given balance types."""
-    m = dummy_time_block(n)
-    m.plant = PlantBlock(time_block=m.time_block)
-    p = m.plant
-    pump = _pump(m, "pump")
-    p.source = Resource(property_package=m.properties, balance=inlet_balance)
-    p.sink = Resource(property_package=m.properties, balance=outlet_balance)
-    p.into_pump = Arc(source=p.source.outlet, destination=pump.inlet)
-    p.out_of_pump = Arc(source=pump.outlet, destination=p.sink.inlet)
-    _expand(m)
-    return m
-
-
-@pytest.mark.unit
-def test_a_resource_is_balanced_by_default():
-    m = dummy_time_block(2)
-    m.node = Resource(property_package=m.properties)
-
-    assert m.node.config.balance is BalanceType.BALANCED
-    assert all(row.equality for row in m.node.balance.values())
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    ("balance", "inflow", "outflow", "feasible"),
-    [
-        (BalanceType.EXPORT, 3.0, 2.0, True),
-        (BalanceType.EXPORT, 2.0, 3.0, False),
-        (BalanceType.IMPORT, 2.0, 3.0, True),
-        (BalanceType.IMPORT, 3.0, 2.0, False),
-    ],
-)
-def test_a_one_way_stream_balance_allows_only_its_direction(
-    balance, inflow, outflow, feasible
-):
-    m = dummy_time_block(2)
-    m.node = Resource(property_package=m.properties, balance=balance)
-    for t in m.time_block.time_index:
-        m.node.inlet_state.flow_vol_phase[t, "Liq"].set_value(inflow)
-        m.node.outlet_state.flow_vol_phase[t, "Liq"].set_value(outflow)
-
-    for row in m.node.balance.values():
-        assert (row.lslack() >= 0 and row.uslack() >= 0) is feasible
-
-
-@pytest.mark.unit
-def test_an_unbounded_stream_has_no_flow_balance_but_keeps_one_state():
-    m = dummy_time_block(2)
-    m.pressurized = SimpleAqueousFlow(has_pressure=True)
-    m.node = Resource(property_package=m.pressurized, balance=BalanceType.UNBOUNDED)
-
-    assert m.node.component("balance") is None
-    assert m.node.component("pressure_equal") is not None
-
-
-@pytest.mark.unit
-def test_an_unbounded_utility_keeps_its_edges_but_has_no_balance():
-    m = _gas_plant()
-    m.plant.gas = Resource(
-        property_package=_utility(m, "natural_gas"), balance=BalanceType.UNBOUNDED
-    )
-
-    assert len(list(m.plant.gas.edges)) == 2
-    assert m.plant.gas.component("balance") is None
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    ("balance", "sign", "bound"),
-    [(BalanceType.EXPORT, ">=", "lower"), (BalanceType.IMPORT, "<=", "upper")],
-)
-def test_a_one_way_utility_balance_is_an_inequality(balance, sign, bound):
-    m = _gas_plant(2)
-    m.plant.gas = Resource(property_package=_utility(m, "natural_gas"), balance=balance)
-
-    row = m.plant.gas.balance[0]
-    assert not row.equality
-    assert pyo.value(row.lower if bound == "lower" else row.upper) == 0
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    ("balance", "side", "missing"),
-    [
-        (BalanceType.BALANCED, "outlet", "no import"),
-        (BalanceType.BALANCED, "inlet", "no consumer"),
-        (BalanceType.EXPORT, "outlet", "no import"),
-        (BalanceType.IMPORT, "inlet", "no consumer"),
-    ],
-)
-def test_a_balance_that_forces_a_one_sided_stream_to_zero_is_reported(
-    balance, side, missing
-):
-    m = dummy_time_block(2)
-    m.plant = PlantBlock(time_block=m.time_block)
-    pump = _pump(m, "pump")
-    m.plant.node = Resource(property_package=m.properties, balance=balance)
-    if side == "outlet":
-        m.plant.one = Arc(source=m.plant.node.outlet, destination=pump.inlet)
-    else:
-        m.plant.one = Arc(source=pump.outlet, destination=m.plant.node.inlet)
-
-    with pytest.raises(FlexConfigError, match=missing):
-        verify_resources(m, error_type="error")
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    ("balance", "side"),
-    [
-        (BalanceType.IMPORT, "outlet"),
-        (BalanceType.EXPORT, "inlet"),
-        (BalanceType.UNBOUNDED, "outlet"),
-        (BalanceType.UNBOUNDED, "inlet"),
-    ],
-)
-def test_a_boundary_balance_lets_a_one_sided_stream_carry_flow(balance, side, recwarn):
-    m = dummy_time_block(2)
-    m.plant = PlantBlock(time_block=m.time_block)
-    pump = _pump(m, "pump")
-    m.plant.node = Resource(property_package=m.properties, balance=balance)
-    if side == "outlet":
-        m.plant.one = Arc(source=m.plant.node.outlet, destination=pump.inlet)
-    else:
-        m.plant.one = Arc(source=pump.outlet, destination=m.plant.node.inlet)
-
-    verify_resources(m, error_type="error")
-
-    assert not recwarn.list
-
-
-@pytest.mark.unit
-def test_an_unbounded_electricity_utility_can_be_the_only_supply(recwarn):
-    m = dummy_time_block(2)
-    m.plant = PlantBlock(time_block=m.time_block)
-    _pump(m, "pump")
-    m.plant.grid = Resource(
-        property_package=_utility(m, "electricity", "kW"),
-        balance=BalanceType.UNBOUNDED,
-    )
-
-    verify_resources(m, error_type="error")
-
-    assert not recwarn.list
-
-
-@pytest.mark.unit
-def test_a_grid_connection_beside_any_electricity_utility_is_refused():
-    m = dummy_time_block(2)
-    m.plant = PlantBlock(time_block=m.time_block)
-    _pump(m, "pump")
-    m.plant.grid_unit = GridConnection()
-    m.plant.grid = Resource(
-        property_package=_utility(m, "electricity", "kW"),
-        balance=BalanceType.UNBOUNDED,
-    )
-
-    with pytest.raises(FlexConfigError, match="GridConnection"):
-        verify_resources(m)
-
-
-@pytest.mark.component
-@pytest.mark.needs_highs
-def test_an_import_source_and_export_sink_replace_boundary_units():
-    """A pump with no Feed or Product runs between a source and a sink."""
-    m = _one_pump_between(BalanceType.IMPORT, BalanceType.EXPORT)
-    pump = m.plant.pump
-    for t in m.time_block.time_index:
-        pump.inlet_state.flow_vol_phase[t, "Liq"].fix(4.0)
-    m.cost = pyo.Objective(expr=0)
-
-    _solve(m)
-
-    assert pyo.value(pump.outlet_state.flow_vol_phase[0, "Liq"]) == pytest.approx(4.0)
-
-
-@pytest.mark.component
-@pytest.mark.needs_highs
-@pytest.mark.parametrize(
-    ("balance", "cheapest"),
-    [
-        (BalanceType.BALANCED, 5.0),
-        (BalanceType.EXPORT, 5.0),
-        (BalanceType.IMPORT, 0.0),
-        (BalanceType.UNBOUNDED, 0.0),
-    ],
-)
-def test_a_balance_type_sets_how_much_supply_a_fixed_demand_needs(balance, cheapest):
-    """Paying for supply: only import and unbounded let demand exceed it."""
-    m = dummy_time_block(2)
-    m.plant = PlantBlock(time_block=m.time_block)
-    p = m.plant
-    p.feed = Feed(property_package=m.properties, resource_name="well")
-    p.supply = Product(property_package=m.properties, resource_name="demand")
-    p.node = Resource(property_package=m.properties, balance=balance)
-    p.into = Arc(source=p.feed.outlet_a, destination=p.node.inlet)
-    p.out = Arc(source=p.node.outlet, destination=p.supply.inlet_a)
-    _expand(m)
-    steps = list(m.time_block.time_index)
-    for t in steps:
-        p.supply.inlet_a_state.flow_vol_phase[t, "Liq"].fix(5.0)
-    m.cost = pyo.Objective(
-        expr=sum(p.feed.outlet_a_state.flow_vol_phase[t, "Liq"] for t in steps)
-    )
-
-    _solve(m)
-
-    drawn = pyo.value(p.feed.outlet_a_state.flow_vol_phase[steps[0], "Liq"])
-    assert drawn == pytest.approx(cheapest)
-
-
-# --- resource_graph edges and scope -----------------------------------------
-
-
-@pytest.mark.unit
-def test_graph_keeps_a_utility_to_the_block_it_balances():
-    m = dummy_time_block(2)
-    for name in ("a", "b"):
-        plant = PlantBlock(time_block=m.time_block)
-        m.add_component(name, plant)
-        plant.feed = Feed(property_package=m.properties, resource_name="natural_gas")
-        plant.burner = GasBurner()
-    m.a.gas = Resource(property_package=_utility(m, "natural_gas"))
-
-    graph = resource_graph(m)
-
-    assert {e.unit for e in graph.resources["a.gas"].edges} == {m.a.feed, m.a.burner}
-    assert graph.resources["natural_gas"].kind is ResourceKind.OPEN
-    assert {e.unit for e in graph.resources["natural_gas"].edges} == {
-        m.b.feed,
-        m.b.burner,
-    }
-
-
-@pytest.mark.unit
-def test_graph_shows_a_utility_sharing_a_name_with_a_stream():
-    m = dummy_time_block(2)
-    m.plant = PlantBlock(time_block=m.time_block)
-    m.plant.feed = Feed(property_package=m.properties, resource_name="water")
-    m.plant.term = Resource(property_package=_utility(m, "water"))
-    m.plant.node = Resource(property_package=m.properties)
-
-    graph = resource_graph(m)
-
-    assert graph.resources["plant.term"].kind is ResourceKind.UTILITY
-    assert graph.resources["plant.node"].kind is ResourceKind.STREAM
 
 
 @pytest.mark.unit
@@ -1514,23 +1593,6 @@ def test_graph_of_a_plant_shows_a_node_outside_it_that_its_units_reach():
     assert [edge.unit for edge in graph.resources["raw"].edges] == [pump]
 
 
-# --- one-sided balances -----------------------------------------------------
-
-
-def _gas_utility(*units):
-    """Return a plant with the named gas units and a natural gas utility."""
-    m = dummy_time_block(2)
-    m.plant = PlantBlock(time_block=m.time_block)
-    if "feed" in units:
-        m.plant.gas_feed = Feed(
-            property_package=m.properties, resource_name="natural_gas"
-        )
-    if "burner" in units:
-        m.plant.burner = GasBurner()
-    m.plant.gas = Resource(property_package=_utility(m, "natural_gas"))
-    return m
-
-
 def _one_sided_stream(side):
     """Return a plant whose stream has arcs only on the given side."""
     m = dummy_time_block(2)
@@ -1545,10 +1607,12 @@ def _one_sided_stream(side):
 
 
 ONE_SIDED = [
-    pytest.param(lambda: _gas_utility("burner"), "no import", id="burner_only"),
-    pytest.param(lambda: _gas_utility("feed"), "no consumer", id="feed_only"),
-    pytest.param(lambda: _one_sided_stream("supply"), "no consumer", id="stream_in"),
-    pytest.param(lambda: _one_sided_stream("consume"), "no import", id="stream_out"),
+    pytest.param(
+        lambda: _one_sided_stream("supply"), "nothing taking it", id="stream_in"
+    ),
+    pytest.param(
+        lambda: _one_sided_stream("consume"), "nothing supplying it", id="stream_out"
+    ),
 ]
 
 
@@ -1568,14 +1632,14 @@ def test_a_one_sided_balance_warns_by_default(build, missing):
 
 @pytest.mark.unit
 def test_error_type_accepts_its_enum():
-    with pytest.raises(FlexConfigError, match="no import"):
-        verify_resources(_gas_utility("burner"), error_type=ErrorType.ERROR)
+    with pytest.raises(FlexConfigError, match="nothing supplying it"):
+        verify_resources(_one_sided_stream("consume"), error_type=ErrorType.ERROR)
 
 
 @pytest.mark.unit
 def test_an_unknown_error_type_is_refused():
     with pytest.raises(FlexConfigError, match="error_type") as excinfo:
-        verify_resources(_gas_utility("burner", "feed"), error_type="ignore")
+        verify_resources(_water_plant(2), error_type="ignore")
 
     assert excinfo.value.field == "error_type"
 
@@ -1588,231 +1652,3 @@ def test_a_stream_with_no_arcs_neither_warns_nor_raises(recwarn):
     verify_resources(m, error_type="error")
 
     assert not recwarn.list
-
-
-@pytest.mark.component
-@pytest.mark.needs_highs
-def test_solving_a_one_sided_balance_raises_before_the_solver_runs():
-    m = _gas_utility("burner")
-    m.cost = pyo.Objective(expr=m.plant.burner.fuel_usage_natural_gas[0])
-
-    with pytest.raises(FlexConfigError, match="no import"):
-        get_solver(model=m, prefer="highs").solve(m)
-
-    assert m.plant.burner.fuel_usage_natural_gas[0].value == 0.0
-
-
-# --- electricity ------------------------------------------------------------
-
-
-def _battery(m):
-    """Add a battery with no commitment binary to the plant."""
-    m.plant.battery = BatteryModel(
-        capacity=100 * pyunits.kWh,
-        initial_soc=0.5,
-        unit_commitment=UnitCommitmentConfig(status=False),
-    )
-
-
-def _solar(m):
-    """Add a renewable generator to the plant."""
-    m.plant.solar = GenericRenewables(
-        capacity=10 * pyunits.kW, capacity_factor=[0.2, 0.5]
-    )
-
-
-def _plant(*adds):
-    """Return a two-step plant with each of the given units added."""
-    m = dummy_time_block(2)
-    m.plant = PlantBlock(time_block=m.time_block)
-    for add in adds:
-        add(m)
-    return m
-
-
-def _power_utility_plant(*adds):
-    """Return ``_plant(*adds)`` with an electricity utility on it."""
-    m = _plant(*adds)
-    m.plant.power = Resource(property_package=_utility(m, "electricity", "kW"))
-    return m
-
-
-WRONG_ELECTRICITY = [
-    pytest.param([lambda m: _pump(m, "pump")], "no import", id="only_a_draw"),
-    pytest.param([_battery], "no consumer", id="battery_alone"),
-    pytest.param([_solar], "no consumer", id="generator_alone"),
-]
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(("adds", "missing"), WRONG_ELECTRICITY)
-def test_an_electricity_utility_that_forces_zero_raises_on_error(adds, missing):
-    m = _power_utility_plant(*adds)
-
-    with pytest.raises(FlexConfigError, match=missing):
-        verify_resources(m, error_type="error")
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(("adds", "missing"), WRONG_ELECTRICITY)
-def test_an_electricity_utility_that_forces_zero_warns_by_default(adds, missing):
-    m = _power_utility_plant(*adds)
-
-    with pytest.warns(FlexResourceWarning, match=missing):
-        verify_resources(m)
-
-
-def _imported_power_plant(*adds):
-    """Return ``_plant(*adds)`` with an IMPORT electricity utility on it."""
-    m = _plant(*adds)
-    m.plant.power = Resource(
-        property_package=_utility(m, "electricity", "kW"),
-        balance=BalanceType.IMPORT,
-    )
-    return m
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("add", [lambda m: _pump(m, "pump"), _battery])
-def test_one_unit_that_can_draw_is_enough_for_an_import_electricity_utility(add):
-    verify_resources(_imported_power_plant(add), error_type="error")
-
-
-@pytest.mark.unit
-def test_a_lone_generator_on_an_import_electricity_utility_raises():
-    with pytest.raises(FlexConfigError, match="no consumer"):
-        verify_resources(_imported_power_plant(_solar), error_type="error")
-
-
-@pytest.mark.component
-@pytest.mark.needs_highs
-def test_a_lone_pump_on_an_import_electricity_utility_solves_with_its_draw():
-    m = _imported_power_plant(_pumped_water)
-    m.cost = pyo.Objective(expr=m.plant.feed.withdrawal[0])
-
-    pyo.assert_optimal_termination(get_solver(model=m, prefer="highs").solve(m))
-
-    assert pyo.value(m.plant.pump.power_electrical[0]) > 0
-
-
-@pytest.mark.component
-@pytest.mark.needs_highs
-def test_a_lone_battery_on_an_import_electricity_utility_only_charges():
-    m = _imported_power_plant(_battery)
-    battery = m.plant.battery
-    m.goal = pyo.Objective(expr=battery.power_charge[0], sense=pyo.maximize)
-    solver = get_solver(model=m, prefer="highs")
-
-    pyo.assert_optimal_termination(solver.solve(m))
-    assert pyo.value(battery.power_charge[0]) > 0
-
-    m.goal.deactivate()
-    m.discharge = pyo.Objective(
-        expr=sum(battery.power_discharge[t] - battery.power_charge[t] for t in [0, 1]),
-        sense=pyo.maximize,
-    )
-
-    pyo.assert_optimal_termination(solver.solve(m))
-    assert pyo.value(battery.power_electrical[0]) >= -1e-6
-    assert pyo.value(battery.power_electrical[1]) >= -1e-6
-
-
-@pytest.mark.component
-@pytest.mark.needs_highs
-def test_solving_an_electricity_utility_with_only_draws_raises():
-    m = _plant(_pumped_water)
-    m.plant.power = Resource(property_package=_utility(m, "electricity", "kW"))
-    m.cost = pyo.Objective(expr=m.plant.feed.withdrawal[0])
-
-    with pytest.raises(FlexConfigError, match="no import"):
-        get_solver(model=m, prefer="highs").solve(m)
-
-
-@pytest.mark.unit
-def test_a_spec_utility_built_after_a_battery_gives_no_warning():
-    """The topology stage runs before a utility exists, so it can't warn yet."""
-    spec = {
-        "schema_version": SCHEMA_VERSION,
-        "name": "m",
-        "elements": [
-            copy.deepcopy(BASE[0]),
-            copy.deepcopy(BASE[1]),
-            copy.deepcopy(BASE[2]),
-            {
-                "kind": "unit",
-                "name": "site.battery",
-                "unit_model_class": "BatteryModel",
-                "construction_options": {
-                    "capacity": {"value": 100, "units": "kWh"},
-                    "initial_soc": 0.5,
-                },
-                "costing_package": None,
-                "property_package": None,
-            },
-            {
-                "kind": "unit",
-                "name": "site.pump",
-                "unit_model_class": "Pump",
-                "construction_options": {
-                    "energy_intensity": {"value": 0.5, "units": "kWh/m^3"}
-                },
-                "costing_package": None,
-            },
-            {
-                "kind": "property_package",
-                "name": "power",
-                "property_class": "SimpleUtility",
-                "options": {"resource": "electricity", "units": "kW"},
-            },
-            {"kind": "resource", "name": "site.power", "property_package": "power"},
-        ],
-    }
-
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", FlexResourceWarning)
-        build_model(spec)
-
-
-def _pumped_water(m):
-    """Add a Feed, a Pump and a Product delivering 10 at every step."""
-    p = m.plant
-    p.feed = Feed(property_package=m.properties, resource_name="well")
-    p.pump = Pump(property_package=m.properties, energy_intensity=INTENSITY)
-    p.product = Product(property_package=m.properties, resource_name="supply")
-    p.a1 = Arc(source=p.feed.outlet_a, destination=p.pump.inlet)
-    p.a2 = Arc(source=p.pump.outlet, destination=p.product.inlet_a)
-    _expand(m)
-    for t in m.time_block.time_index:
-        p.product.delivery[t].fix(10.0)
-
-
-@pytest.mark.component
-@pytest.mark.needs_highs
-def test_a_battery_powers_a_pump_through_an_electricity_utility():
-    m = _plant(_pumped_water, _battery)
-    m.plant.power = Resource(property_package=_utility(m, "electricity", "kW"))
-    m.keep_charge = pyo.Objective(expr=m.plant.battery.charge[1], sense=pyo.maximize)
-
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", FlexResourceWarning)
-        _solve(m)
-
-    battery, pump = m.plant.battery, m.plant.pump
-    assert pyo.value(pump.power_electrical[0]) == pytest.approx(5.0)
-    assert pyo.value(battery.power_electrical[0]) == pytest.approx(-5.0)
-
-
-@pytest.mark.component
-@pytest.mark.needs_highs
-def test_a_battery_and_a_pump_beside_a_grid_stay_within_its_import_limit():
-    m = _plant(_pumped_water, _battery)
-    m.plant.grid = GridConnection(max_import=2 * pyunits.kW, max_export=0 * pyunits.kW)
-    m.keep_charge = pyo.Objective(expr=m.plant.battery.charge[1], sense=pyo.maximize)
-
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", FlexResourceWarning)
-        _solve(m)
-
-    grid, battery = m.plant.grid, m.plant.battery
-    assert pyo.value(grid.grid_import[0]) == pytest.approx(2.0)
-    assert pyo.value(battery.power_electrical[0]) == pytest.approx(-3.0)
