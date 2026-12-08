@@ -219,12 +219,16 @@ def _check_utility_end(node, far, arc) -> None:
     """
     unit = far.parent_block()
     utility = getattr(far, "_flex_utility", None)
-    if utility is None:
-        package = _port_package(far)
-        utility = (
-            (package.config.resource, package.kind)
-            if isinstance(package, SimpleUtilityData)
-            else None
+    if utility is None and isinstance(_port_package(far), SimpleUtilityData):
+        raise FlexConfigError(
+            f"{arc.name!r} joins {unit.name!r} to {node.name!r}, the utility "
+            f"{node.utility_name!r}. The grid and the gas main are outside the plant, "
+            "so they aren't tasks: give the resource meter=True (or meter={"
+            "'max_import': ..., 'max_export': ...}) and FlexCosting bills its net "
+            "import on the tariff. Power made on site comes from a unit's "
+            f"'{nm.UTILITY_PORT_PREFIX}{node.utility_name}' port.",
+            field="meter",
+            value=unit.name,
         )
     if utility is None:
         raise FlexConfigError(
@@ -455,60 +459,141 @@ def conserve_flow(port, flow_name: str) -> None:
 HOLDUP_ENDS = ("free", "cyclic", "at_least_initial")
 """What a holdup's last level must be: anything, its initial level, or at least it."""
 
+HOLDUP_KEYS = (
+    "initial",
+    "lower",
+    "upper",
+    "end",
+    "holding_price",
+    "throughput_price",
+)
+"""The keys a Resource's ``holdup`` option takes."""
+
+METER_KEYS = ("max_import", "max_export")
+"""The keys a Resource's ``meter`` option takes."""
+
+
+def _price_value(value, name: str, option: str):
+    """Return a price as a float, or ``None``, raising on anything else."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise FlexConfigError(
+            f"{option} {name} must be a number, in the costing currency per unit, "
+            f"got {value!r}.",
+            field=option,
+            value=value,
+        )
+    return float(value)
+
 
 def _holdup_domain(value):
     """Check a Resource's ``holdup`` option and fill in its defaults.
 
     Args:
-        value: ``None``, or a mapping with ``initial``, ``lower``, ``upper`` and
-            ``end``, all optional.
+        value: ``None``, or a mapping with the keys in :data:`HOLDUP_KEYS`, all
+            optional.
 
     Returns:
-        ``None``, or a dict with all four keys.
+        ``None``, or a dict with every key.
 
     Raises:
-        FlexConfigError: If a key is unknown or ``end`` is not one of
-            :data:`HOLDUP_ENDS`.
+        FlexConfigError: If a key is unknown, ``end`` is not one of
+            :data:`HOLDUP_ENDS`, or a price is not a number.
     """
     if value is None:
         return None
     if not isinstance(value, dict):
         raise FlexConfigError(
-            "holdup must be a dict with initial, lower, upper and end.",
+            f"holdup must be a dict with {', '.join(HOLDUP_KEYS)}.",
             field="holdup",
             value=value,
         )
-    unknown = set(value) - {"initial", "lower", "upper", "end"}
+    unknown = set(value) - set(HOLDUP_KEYS)
     if unknown:
         raise FlexConfigError(
-            f"holdup has unknown keys {sorted(unknown)}; it takes initial, lower, "
-            "upper and end.",
+            f"holdup has unknown keys {sorted(unknown)}; it takes "
+            f"{', '.join(HOLDUP_KEYS)}.",
             field="holdup",
             value=sorted(unknown),
         )
-    holdup = {"initial": 0.0, "lower": 0.0, "upper": None, "end": "free", **value}
+    holdup = {
+        "initial": 0.0,
+        "lower": 0.0,
+        "upper": None,
+        "end": "free",
+        "holding_price": None,
+        "throughput_price": None,
+        **value,
+    }
     if holdup["end"] not in HOLDUP_ENDS:
         raise FlexConfigError(
             f"holdup end must be one of {HOLDUP_ENDS}, not {holdup['end']!r}.",
             field="holdup",
             value=holdup["end"],
         )
+    for name in ("holding_price", "throughput_price"):
+        holdup[name] = _price_value(holdup[name], name, "holdup")
     return holdup
+
+
+def _meter_domain(value):
+    """Check a Resource's ``meter`` option and fill in its defaults.
+
+    Args:
+        value: ``None`` or ``False`` for no meter, ``True`` for a meter with the
+            defaults, or a mapping with ``max_import`` and ``max_export``.
+
+    Returns:
+        ``None``, or a dict with both keys.
+
+    Raises:
+        FlexConfigError: If the value isn't one of those, or a key is unknown.
+    """
+    if value is None or value is False:
+        return None
+    if value is True:
+        value = {}
+    if not isinstance(value, dict):
+        raise FlexConfigError(
+            "meter must be True, or a dict with max_import and max_export.",
+            field="meter",
+            value=value,
+        )
+    unknown = set(value) - set(METER_KEYS)
+    if unknown:
+        raise FlexConfigError(
+            f"meter has unknown keys {sorted(unknown)}; it takes max_import and "
+            "max_export.",
+            field="meter",
+            value=sorted(unknown),
+        )
+    return {"max_import": None, "max_export": 0.0, **value}
 
 
 @declare_process_block_class("Resource")
 class ResourceData(UnitModelBlockData):
     """A resource node: what enters it equals what leaves it at every step.
 
-    A resource has no limits and no price. Where the process meets the outside, a
-    task does the work: a ``Feed`` supplies a resource and a ``Product`` takes it,
-    with their limits and prices, so a feed is a ``Feed`` task plus a resource node,
-    and a final product a resource node plus a ``Product`` task.
+    A material stream has no limits and no price. Where the process meets the
+    outside, a task does the work: a ``Feed`` supplies a stream and a ``Product``
+    takes it, with their limits and prices.
+
+    A utility (a :class:`~flexops.properties.simple_utility.SimpleUtility`, like
+    electricity or natural gas) has no supplying task, since the grid and the gas
+    main are outside the plant. With ``meter``, the node exchanges the utility with
+    that outside through ``meter_import[t]`` and ``meter_export[t]``, and
+    :class:`~flexops.costing.FlexCosting` bills the tariff on the plant's net
+    import, summed over every metered node. Without a meter, the node is internal:
+    only units on site, like a CHP, solar or a battery, can supply it, and what they
+    make is costed through their own inputs.
 
     With ``holdup``, the node keeps an inventory instead: ``level[t]`` is the last
     level plus what entered minus what left over the step, between ``lower`` and
-    ``capacity``. That is the RTN balance with excess resource. A store with its
-    own physics, like a battery or a tank, stays a task.
+    ``capacity``. That is the RTN balance with excess resource. ``holding_price``
+    and ``throughput_price`` charge the inventory and what enters it as operating
+    cost, through ``costing_package``. A store with its own physics, like a battery
+    or a tank, stays a task.
     """
 
     CONFIG = UnitModelBlockData.CONFIG()
@@ -534,7 +619,31 @@ class ResourceData(UnitModelBlockData):
             "(default), 'cyclic' (the last level equals initial) or "
             "'at_least_initial'. Levels are quantities in flow units times time, "
             "e.g. 50 * m**3 for a flow in m**3/hr; a plain number is in flow units "
-            "times hours.",
+            "times hours. holding_price charges the level, per level unit per hour, "
+            "and throughput_price what enters, per unit of flow times hours; both "
+            "are operating costs in the costing currency and need costing_package.",
+        ),
+    )
+    CONFIG.declare(
+        "meter",
+        ConfigValue(
+            default=None,
+            domain=_meter_domain,
+            description="Utilities only. None for an internal node. True, or a dict "
+            "with max_import (default none, no limit) and max_export (default 0, no "
+            "export; none for no limit), connects the node to the grid or gas main "
+            "outside the plant through meter_import and meter_export, which "
+            "FlexCosting bills on the tariff. A plain number is in the utility's "
+            "units (kW for power, m^3/hr for a fuel).",
+        ),
+    )
+    CONFIG.declare(
+        "costing_package",
+        ConfigValue(
+            default=None,
+            description="FlexCosting block that bills holdup's holding_price and "
+            "throughput_price. A meter needs none: FlexCosting finds every metered "
+            "node when it bills the tariff.",
         ),
     )
 
@@ -550,14 +659,21 @@ class ResourceData(UnitModelBlockData):
         utility = self.utility
         return None if utility is None else utility.config.resource
 
+    @property
+    def metered(self) -> bool:
+        """Whether the node exchanges its utility with the outside."""
+        return self.config.meter is not None
+
     def build(self) -> None:
         """Build the ports, the flow balance and one value of each other state.
 
-        The flow balance is strict, or a level when ``holdup`` is given.
+        The flow balance is strict, or a level when ``holdup`` is given. A meter
+        adds what it imports, less what it exports, to what enters.
 
         Raises:
-            FlexConfigError: If the property package is missing or the block is
-                indexed.
+            FlexConfigError: If the property package is missing, the block is
+                indexed, a meter is on a material stream or exports a fuel, or a
+                holdup price has no costing package.
         """
         super().build()
         package = self.config.property_package
@@ -566,6 +682,14 @@ class ResourceData(UnitModelBlockData):
                 f"Resource {self.name!r} needs a property_package, and can't be "
                 "indexed: a spec has no form for that.",
                 field="property_package",
+            )
+        if self.metered and self.utility is None:
+            raise FlexConfigError(
+                f"Resource {self.name!r} has a meter, but it's a material stream. A "
+                "meter connects a utility to the grid or gas main; a stream crosses "
+                "the plant boundary through a Feed or a Product.",
+                field="meter",
+                value=self.name,
             )
         time_index = find_time_block(self.model()).time_index
         self.inlet_state = package.build_state_block(time_index=time_index)
@@ -581,28 +705,43 @@ class ResourceData(UnitModelBlockData):
             conserve_flow(add(name=port_name, block=state), flow_name)
         inlet_vars[flow_name].fix(0.0)
         outlet_vars[flow_name].fix(0.0)
+        if self.metered:
+            self._build_meter(inlet_vars[flow_name])
         holdup = self.config.holdup
         for name, inlet_var in inlet_vars.items():
             if name == flow_name and holdup is not None:
                 self._build_holdup(inlet_var, outlet_vars[name], holdup)
                 continue
             outlet_var = outlet_vars[name]
+            is_flow = name == flow_name
 
-            def _relate(_, *index, _in=inlet_var, _out=outlet_var):
+            def _relate(_, *index, _in=inlet_var, _out=outlet_var, _flow=is_flow):
                 key = index[0] if len(index) == 1 else index
-                return _in[key] == _out[key]
+                external = self._external(key) if _flow else 0
+                return _in[key] + external == _out[key]
 
             self.add_component(
-                "balance" if name == flow_name else f"{name}_equal",
+                "balance" if is_flow else f"{name}_equal",
                 pyo.Constraint(
                     inlet_var.index_set(),
                     rule=_relate,
-                    doc=f"The {name} entering the resource equals what leaves.",
+                    doc=(
+                        "What enters the resource, plus its net import, equals "
+                        "what leaves."
+                        if is_flow and self.metered
+                        else f"The {name} entering the resource equals what leaves."
+                    ),
                 ),
             )
         fields = {}
         if holdup is not None:
             fields["holdup"] = self._holdup_record(holdup)
+            self._register_holdup_costs(inlet_vars[flow_name], holdup)
+        if self.metered:
+            fields["meter"] = self._meter_record()
+        costing = self.config.costing_package
+        if costing is not None:
+            fields["costing_package"] = costing.getname(fully_qualified=True)
         record(
             self.model(),
             "resource",
@@ -610,6 +749,133 @@ class ResourceData(UnitModelBlockData):
             property_package=package.getname(fully_qualified=True),
             **fields,
         )
+
+    def _external(self, key):
+        """Return the net import at a flow key, or 0 for a node with no meter."""
+        if not self.metered:
+            return 0
+        t = key[0] if isinstance(key, tuple) else key
+        return self.meter_net[t]
+
+    def _build_meter(self, flow_var) -> None:
+        """Build the import and export that exchange the utility with the outside.
+
+        Args:
+            flow_var: The inlet flow, indexed by time and the utility's one phase.
+
+        Raises:
+            FlexConfigError: If a limit isn't in the utility's units, or a fuel
+                would be exported.
+        """
+        meter = self.config.meter
+        tb = find_time_block(self.model())
+        first = next(iter(flow_var.values()))
+        units = pyunits.get_units(first)
+
+        def _bound(name):
+            given = meter[name]
+            if given is None:
+                return None
+            if isinstance(given, (int, float)) and not isinstance(given, bool):
+                return float(given)
+            try:
+                return pyo.value(pyunits.convert(given, to_units=units))
+            except (UnitsError, AttributeError, TypeError):
+                raise FlexConfigError(
+                    f"Resource {self.name!r}: meter {name} must be a number in "
+                    f"{units} or a quantity convertible to it, got {given!r}.",
+                    field="meter",
+                    value=name,
+                ) from None
+
+        max_import, max_export = _bound("max_import"), _bound("max_export")
+        if self.utility.kind is nm.UtilityKind.FUEL and max_export != 0:
+            raise FlexConfigError(
+                f"Resource {self.name!r} carries the fuel {self.utility_name!r}, "
+                "which can't be exported. Leave max_export at 0.",
+                field="meter",
+                value="max_export",
+            )
+        self._meter_bounds = {"max_import": max_import, "max_export": max_export}
+        self.meter_units = units
+        self.meter_import = pyo.Var(
+            tb.time_index,
+            bounds=(0.0, max_import),
+            initialize=0.0,
+            units=units,
+            doc=f"What the plant imports of {self.utility_name!r} from outside.",
+        )
+        self.meter_export = pyo.Var(
+            tb.time_index,
+            bounds=(0.0, max_export),
+            initialize=0.0,
+            units=units,
+            doc=f"What the plant exports of {self.utility_name!r} to outside.",
+        )
+        if max_export == 0:
+            self.meter_export.fix(0.0)
+        self.meter_net = pyo.Expression(
+            tb.time_index,
+            rule=lambda b, t: b.meter_import[t] - b.meter_export[t],
+            doc="Net import, what the tariff bills.",
+        )
+
+    def _meter_record(self) -> dict:
+        """Return the meter option as spec data, limits in the utility's units."""
+        return {
+            name: None if value is None else _quantity(value, self.meter_units, name)
+            for name, value in self._meter_bounds.items()
+        }
+
+    def _register_holdup_costs(self, inlet_var, holdup: dict) -> None:
+        """Add a holdup's holding and throughput prices to opex.
+
+        Args:
+            inlet_var: The inlet flow.
+            holdup: The checked ``holdup`` option.
+
+        Raises:
+            FlexConfigError: If a price is set with no ``costing_package``.
+        """
+        prices = {
+            name: holdup[name]
+            for name in ("holding_price", "throughput_price")
+            if holdup[name] is not None
+        }
+        if not prices:
+            return
+        costing = self.config.costing_package
+        if costing is None:
+            raise FlexConfigError(
+                f"Resource {self.name!r} sets {sorted(prices)} but no "
+                "costing_package to bill them through; pass costing_package=<your "
+                "FlexCosting block>, or drop the prices.",
+                field="costing_package",
+                value=sorted(prices),
+            )
+        base = self.name.replace(".", "_")
+        if "holding_price" in prices:
+            costing.register_scalar_cost(
+                name=f"{base}_holding",
+                quantity=self.level,
+                price=prices["holding_price"],
+                quantity_units=self.level_units,
+                unit=self,
+            )
+        if "throughput_price" in prices:
+            key = self._holdup_keys
+            self.throughput = pyo.Expression(
+                find_time_block(self.model()).time_index,
+                rule=lambda b, t: inlet_var[key[t]] + b._external(key[t]),
+                doc="What enters the node at each step, charged throughput_price.",
+            )
+            costing.register_scalar_cost(
+                name=f"{base}_throughput",
+                quantity=self.throughput,
+                price=prices["throughput_price"],
+                quantity_units=pyunits.get_units(inlet_var[key[next(iter(key))]]),
+                unit=self,
+            )
 
     def _build_holdup(self, inlet_var, outlet_var, holdup: dict) -> None:
         """Build the level, its bounds and its balance in place of the flow balance.
@@ -635,6 +901,7 @@ class ResourceData(UnitModelBlockData):
                 "package with one phase.",
                 field="holdup",
             )
+        self._holdup_keys = {t: found[0] for t, found in keys.items()}
         flow_units = pyunits.get_units(inlet_var[keys[times[0]][0]])
         units = self._level_units(holdup, flow_units)
         self.level_units = units
@@ -666,7 +933,7 @@ class ResourceData(UnitModelBlockData):
         )
         tb.register_initial_state(self.level_init)
         self.level = pyo.Var(
-            times,
+            tb.time_index,
             bounds=(lower, None),
             initialize=initial,
             units=units,
@@ -674,7 +941,7 @@ class ResourceData(UnitModelBlockData):
         )
 
         @self.Constraint(
-            times,
+            tb.time_index,
             doc="level[t] == level[t-1] + dt*(in[t] - out[t]); the first step "
             "starts from level_init.",
         )
@@ -683,13 +950,14 @@ class ResourceData(UnitModelBlockData):
             previous = b.level[times[position - 1]] if position else b.level_init
             key = keys[t][0]
             change = pyunits.convert(
-                tb.dt * (inlet_var[key] - outlet_var[key]), to_units=units
+                tb.dt * (inlet_var[key] + b._external(key) - outlet_var[key]),
+                to_units=units,
             )
             return b.level[t] == previous + change
 
         if upper is not None:
 
-            @self.Constraint(times, doc="The level stays within the capacity.")
+            @self.Constraint(tb.time_index, doc="The level stays within the capacity.")
             def level_capacity(b, t):
                 return b.level[t] <= b.capacity
 
@@ -747,6 +1015,9 @@ class ResourceData(UnitModelBlockData):
         for name, value in self._holdup_levels.items():
             if value is not None:
                 fields[name] = _quantity(value, self.level_units, f"holdup {name}")
+        for name in ("holding_price", "throughput_price"):
+            if holdup[name] is not None:
+                fields[name] = holdup[name]
         return fields
 
 
@@ -774,20 +1045,27 @@ def _sides(node) -> tuple[bool, bool]:
 
     Returns:
         ``(has_supply, has_consumer)``. A material stream is supplied through its
-        inlet and taken through its outlet. A power utility's units all draw from
-        its outlet, so it also has a supply when one of them can supply power, and a
-        consumer when two units share it (a lone unit can't balance itself).
+        inlet and taken through its outlet. A utility's units all draw from its
+        outlet, and a meter that can import supplies it. A power utility also has a
+        supply when one of its units can supply power, and a consumer when two
+        units share it or a meter can export (a lone unit can't balance itself).
     """
     inlet_arcs = _live_port_arcs(node.inlet)
     outlet_arcs = _live_port_arcs(node.outlet)
     has_supply, has_consumer = bool(inlet_arcs), bool(outlet_arcs)
     utility = node.utility
-    if utility is not None and utility.kind is nm.UtilityKind.POWER:
+    if utility is None:
+        return has_supply, has_consumer
+    bounds = getattr(node, "_meter_bounds", None)
+    imports = bounds is not None and bounds["max_import"] != 0
+    exports = bounds is not None and bounds["max_export"] != 0
+    has_supply = has_supply or imports
+    if utility.kind is nm.UtilityKind.POWER:
         units = [arc.destination.parent_block() for arc in outlet_arcs]
         has_supply = has_supply or any(
             getattr(unit, "supplies_power", False) for unit in units
         )
-        has_consumer = bool(units) and (len(units) > 1 or bool(inlet_arcs))
+        has_consumer = bool(units) and (len(units) > 1 or imports or exports)
     return has_supply, has_consumer
 
 
@@ -831,7 +1109,9 @@ def _check_beside_grid(node) -> None:
             # TODO(#147): give GridConnection a utility port instead.
             raise FlexConfigError(
                 f"{block.name!r} is a GridConnection, which already holds this "
-                f"plant's power balance, so remove {node.name!r}.",
+                f"plant's power balance. Remove it and give {node.name!r} "
+                "meter=True, so the grid is the resource's meter, or remove "
+                f"{node.name!r}.",
                 field="property_package",
                 value=node.utility_name,
             )
@@ -861,10 +1141,17 @@ def _verify_node(node, error_type: ErrorType) -> None:
         if not has_supply
         else "Connect a Product or another unit to its outlet"
     )
+    if node.utility is not None:
+        hint = (
+            "Give it meter=True to import from outside the plant"
+            if not has_supply
+            else "Connect what draws it to its outlet"
+        )
     if node.utility is not None and node.utility.kind is nm.UtilityKind.POWER:
         hint = (
-            "Connect a unit that can supply power (a custom one sets "
-            "supplies_power = True) or a Feed of electricity, next to what draws it"
+            "Give it meter=True to trade with the grid, or connect a unit that can "
+            "supply power (a custom one sets supplies_power = True) next to what "
+            "draws it"
         )
     _report_one_sided(
         f"Resource {node.name!r} has {missing}, so its balance forces its flows to "
@@ -889,8 +1176,9 @@ def verify_resources(block, *, error_type: ErrorType | str = ErrorType.WARN) -> 
     Raises:
         FlexConfigError: If ``error_type`` is unknown, a resource's arc runs the wrong
             way, joins an incompatible package, another utility or a deactivated
-            unit, an electricity resource sits beside a ``GridConnection``, or, with
-            ``error_type`` ``"error"``, a balance is one-sided.
+            unit, an electricity resource sits beside a ``GridConnection``, a unit
+            draws a utility the model has a resource for without connecting to
+            it, or, with ``error_type`` ``"error"``, a balance is one-sided.
 
     Warns:
         FlexResourceWarning: If ``error_type`` is ``"warn"`` and a balance is
@@ -905,11 +1193,86 @@ def verify_resources(block, *, error_type: ErrorType | str = ErrorType.WARN) -> 
             value=error_type,
         ) from exc
     check_stream_arcs(block)
+    check_utility_draws_connected(block)
     for candidate in block.component_data_objects(
         pyo.Block, active=True, descend_into=True
     ):
         if isinstance(candidate, ResourceData):
             _verify_node(candidate, error_type)
+
+
+def utility_resources(block) -> dict[str, list]:
+    """Return the active utility resources under ``block``, by utility name.
+
+    Args:
+        block: A plant, network or the whole model.
+
+    Returns:
+        ``{utility name: [Resource, ...]}`` in model order.
+    """
+    found: dict[str, list] = {}
+    for candidate in block.component_data_objects(
+        pyo.Block, active=True, descend_into=True
+    ):
+        if isinstance(candidate, ResourceData) and candidate.utility is not None:
+            found.setdefault(candidate.utility_name, []).append(candidate)
+    return found
+
+
+def _fixed_at_zero(var) -> bool:
+    """Return whether every member of a draw variable is fixed at zero."""
+    members = var.values() if var.is_indexed() else (var,)
+    return all(member.fixed and member.value == 0 for member in members)
+
+
+def check_utility_draws_connected(block) -> None:
+    """Raise if a unit draws a utility the model has a resource for, unconnected.
+
+    Once a model has a resource for a utility, that resource is where the utility is
+    balanced and, through its meter, billed. A unit drawing it without an arc on its
+    ``utility_<name>`` port would sit outside both, so its draw would be neither
+    supplied nor billed. Only units that draw are checked: a tank, a splitter, or a
+    ``Task`` whose units draw nothing has no such port and needs no arc, and in a
+    ``Task`` each unit that draws connects its own port. A draw fixed at zero
+    needs no arc either.
+
+    Args:
+        block: Block whose model to check; the whole model is checked, since a
+            resource anywhere in it decides how the utility is billed.
+
+    Raises:
+        FlexConfigError: Listing every unit whose draw isn't connected.
+    """
+    model = block.model()
+    utilities = utility_resources(model)
+    if not utilities:
+        return
+    problems, units = [], []
+    for unit in model.component_data_objects(pyo.Block, active=True, descend_into=True):
+        registry = getattr(unit, "_io_registry", None)
+        if registry is None or isinstance(unit, ResourceData):
+            continue
+        if getattr(unit, "closes_power_balance", False):
+            continue  # a GridConnection is the meter it would connect to
+        for name, draws in getattr(registry, "utility_draws", {}).items():
+            if name not in utilities or all(_fixed_at_zero(var) for var in draws):
+                continue
+            port = unit.component(f"{nm.UTILITY_PORT_PREFIX}{name}")
+            if port is None or not _live_port_arcs(port):
+                nodes = ", ".join(repr(node.name) for node in utilities[name])
+                units.append(unit.name)
+                problems.append(
+                    f"{unit.name!r} draws {name!r} but its "
+                    f"'{nm.UTILITY_PORT_PREFIX}{name}' port has no arc; connect it "
+                    f"from the outlet of {nodes}."
+                )
+    if problems:
+        raise FlexConfigError(
+            "Every draw of a utility with a resource must be connected to it, or it "
+            "is neither supplied nor billed:\n- " + "\n- ".join(problems),
+            field="port",
+            value=sorted(set(units)),
+        )
 
 
 def _inside_one_task(first, second) -> bool:
@@ -963,7 +1326,9 @@ def resource_graph(block) -> ResourceGraph:
         under ``block``, wherever the resource sits. An Arc between tasks is a
         private two-edge ``ARC`` resource, an Arc inside a task isn't in the graph,
         and terms units register but no arc connects (electricity billed through a
-        tariff, say) are ``OPEN`` under their registered name.
+        tariff, say) are ``OPEN`` under their registered name. A metered utility
+        has two more edges, owned by the resource itself: ``meter_import``
+        supplying it and ``meter_export`` taking it.
     """
     nodes = [
         candidate
@@ -978,6 +1343,13 @@ def resource_graph(block) -> ResourceGraph:
         )
         for node in nodes
     }
+    for node in nodes:
+        if node.metered:
+            # the outside's side of the meter: import supplies, export takes
+            resources[node.name].edges += [
+                ResourceTerm(node.name, node.meter_import, 1.0, node),
+                ResourceTerm(node.name, node.meter_export, -1.0, node),
+            ]
     for name, terms in iter_resource_terms(block).items():
         conserved = {id(term) for term in _arc_conserved(block, terms)}
         rest = [term for term in terms if id(term) not in conserved]

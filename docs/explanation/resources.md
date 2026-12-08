@@ -59,7 +59,7 @@ A resource takes a property block, which sets its units and what can connect to 
 | Property block | Example | Connects to |
 | --- | --- | --- |
 | **Stream**, any package with a flow | {class}`~flexops.properties.simple_aqueous.SimpleAqueousFlow` | Units' material ports on the same package class |
-| **Utility**, a {class}`~flexops.properties.simple_utility.SimpleUtility` | electricity, natural gas | Units' `utility_<name>` ports, and a `Feed` or `Product` on the same utility |
+| **Utility**, a {class}`~flexops.properties.simple_utility.SimpleUtility` | electricity, natural gas | Units' `utility_<name>` ports; the outside through its meter |
 
 ```python
 m.properties = SimpleAqueousFlow()
@@ -142,15 +142,13 @@ Every unit gets a port for each utility it draws, built from what it registers:
 | `register_fuel_usage(var, fuel_name)` | `utility_<fuel_name>` | the burn, in m³/hr |
 
 The port carries the unit's draw converted to the fixed units, and several
-registered variables sum on one port. A unit that supplies power draws a negative
-amount. Every utility port connects from a utility resource's `outlet`, whichever
-way the power flows, so the resource's balance is supply in equals draws out:
+registered variables sum on one port. A unit that supplies power, like a CHP, solar
+or a discharging battery, draws a negative amount. Every utility port connects from
+a utility resource's `outlet`, whichever way the power flows, so the resource's
+balance is what the plant imports equals the sum of what its units draw:
 
 ```python
-m.site.grid = Feed(property_package=m.power)
-m.site.into_electricity = Arc(
-    source=m.site.grid.outlet_a, destination=m.site.electricity.inlet
-)
+m.site.electricity = Resource(property_package=m.power, meter=True)
 m.site.pump_power = Arc(
     source=m.site.electricity.outlet, destination=m.site.pump.utility_electricity
 )
@@ -163,8 +161,63 @@ In a spec, the connection is on the unit's port and names the resource:
 `{"port": "utility_electricity", "to": "site.electricity"}`.
 
 A utility port refuses an arc into a resource's `inlet`, an arc to another unit, and
-an arc to a material stream. A utility resource refuses a unit's material port and a
-utility port for another utility. Thermal power isn't mapped to a port, because a heat
+an arc to a material stream. A utility resource refuses a unit's material port, a
+utility port for another utility, and a `Feed` or `Product`: the grid and the gas
+main aren't tasks of the plant, they're what its meter reaches.
+
+Once a model has a resource for a utility, every unit that draws that utility has
+to connect its `utility_<name>` port to one. A draw left unconnected would be
+neither supplied by the resource nor billed at its meter, so `verify_resources`
+and `FlexCosting.cost_process` raise on it.
+
+Only units that draw are checked. A tank, a splitter, a `Feed` or a `Product`
+registers no draw, so it has no `utility_electricity` port and nothing to connect,
+and a draw fixed at zero is skipped too. In a `Task`, each unit that draws connects
+its own port and the rest don't, and a task whose units draw nothing needs no
+connection at all.
+
+### Meters: where a utility crosses the plant boundary
+
+`meter=True` connects a utility resource to the grid or gas main outside the plant.
+The balance gains `meter_import[t]` on the supply side and `meter_export[t]` on the
+consuming side:
+
+```
+meter_import[t] - meter_export[t] == Σ unit draws[t]
+                                     (blower + pumps + … − CHP − solar − battery)
+```
+
+`meter={"max_import": ..., "max_export": ...}` limits them, as quantities or plain
+numbers in the utility's units. `max_import` defaults to no limit, and
+`max_export` to 0, no export; `None` lifts the export limit. A fuel can't be
+exported. `max_import=0` makes an island, where on-site units cover every kW.
+
+A resource with no meter is internal: only units on site can supply it, like a
+microgrid of solar and a battery, or a gas bag with a holdup.
+
+### What the tariff bills
+
+{class}`~flexops.costing.FlexCosting` bills a tariff on totals, the energy over the
+horizon and the peak, so what matters is which total. With no utility resource in
+the model, it bills the sum of every unit's registered draw, as before. As soon as
+the model has a resource for a utility, it bills that utility's meters instead:
+`aggregate_power[t, "electrical"]` is the sum of `meter_net[t]` over every
+electricity resource, and `aggregate_fuel_usage[t, fuel]` the same for a fuel.
+Power made and used on site never reaches the tariff. An on-site plant is costed
+through its own inputs instead: a CHP on natural gas draws from a metered gas
+resource billed on the gas tariff, and a CHP on digester biogas, a material stream,
+has no tariff at all, only its O&M as a scalar cost. A fuel whose resources have no
+meter isn't billed and needs no price.
+
+| Hour | kW |
+| --- | --- |
+| blower | +300 |
+| pumps | +200 |
+| CHP on biogas | −350 |
+| **meter_import, billed** | **150** |
+
+A PPA or any other contract on the plant's grid exchange belongs in the tariff,
+since it prices the same metered total. Thermal power isn't mapped to a port, because a heat
 duty carries a temperature and summing heat at different temperatures needs its own
 treatment.
 
@@ -178,11 +231,16 @@ not at solve. Expanding raises `FlexConfigError` when:
 - An arc joins a deactivated unit.
 - A utility port's arc doesn't come from a utility resource's `outlet`, or the two
   ends carry different utilities.
+- A `Feed` or `Product` connects to a utility; give the resource a meter instead.
 - An electricity resource sits beside a `GridConnection`.
 - A port with several arcs carries no state summed over them.
 
+`verify_resources`, which `build_model` runs, and `FlexCosting.cost_process` also
+raise when a unit draws a utility that has a resource without connecting to it.
+
 A one-sided balance forces its flows to zero: a resource with arcs on one side only,
-or an electricity resource that has no unit that can supply power. That's normal while
+or an electricity resource with no meter that can import and no unit that can
+supply power. That's normal while
 a model is being put together, so expanding warns with
 {class}`~flexcore.exceptions.FlexResourceWarning`.
 {func}`~flexops.core.resources.verify_resources` checks the same things on demand;
@@ -200,19 +258,20 @@ expanded arcs raises, since the first expansion's equations can't take a new arc
 
 A model that only prices its power needs no electricity `Resource`. `FlexCosting`
 sums what units register across the model and bills that total, and an unconnected
-utility port is unconstrained.
+utility port is unconstrained. Adding an electricity `Resource` changes that: the
+tariff then bills its meters, and every unit drawing electricity has to connect.
 
 A {class}`~flexops.unit_models.grid_connection.GridConnection` constrains a plant's
 total. Its `eq_net_power` equation sets import minus export equal to the plant's net
 draw, which is already that plant's power balance. An electricity `Resource` beside
-one raises, because it would repeat the balance without the grid's terms. A `Feed`
-on electricity works as a grid with limits or a price but no tariff.
+one raises, because it would repeat the balance without the grid's terms; a metered
+resource replaces it.
 
 Whether an electricity resource has a supply can't be read from the arcs alone,
-since a battery and a pump both connect from the outlet. So it has a supply if a
-`Feed` reaches its inlet or a connected unit is marked `supplies_power`
-(`BatteryModel`, `GenericRenewables`, `Combustor`). A custom unit that can supply
-power sets the class attribute `supplies_power = True`.
+since a battery and a pump both connect from the outlet. So it has a supply if its
+meter can import or a connected unit is marked `supplies_power` (`BatteryModel`,
+`GenericRenewables`, `Combustor`). A custom unit that can supply power sets the class
+attribute `supplies_power = True`.
 
 ## Adding a candidate unit
 
@@ -298,13 +357,38 @@ The node then has:
 | `capacity` | Fixed `Var` at `upper`. `level_capacity[t]` keeps `level[t] <= capacity`. Unfix it to size the store. |
 | `level_end` | With `end="cyclic"`, the last level equals `level_init`; with `"at_least_initial"`, it is at least `level_init`. The default `"free"` adds nothing. |
 
+#### Charging a holdup
+
+A held level can be charged as operating cost, which a schedule weighs against
+everything else it can do with the store:
+
+```python
+m.site.pond = Resource(
+    property_package=m.properties,
+    holdup={"upper": 50 * pyunits.m**3, "holding_price": 0.02, "throughput_price": 0.3},
+    costing_package=m.costing,
+)
+```
+
+| Price | Charged on | Per |
+| --- | --- | --- |
+| `holding_price` | `Σ_t level[t] * dt` | level unit per hour, e.g. USD per m³·h |
+| `throughput_price` | `Σ_t (inflow[t] + meter import) * dt` | unit of flow times hours, e.g. USD per m³ |
+
+Both are scalar costs on the `costing_package`, in its currency, named
+`<node>_holding` and `<node>_throughput`. A holding price pushes the store to fill
+as late as it can, and a throughput price charges each unit that passes through,
+like pumping or handling. A price without a `costing_package` raises. The capacity
+can't be priced yet, because `FlexCosting`'s capital cost is still a placeholder.
+
 Levels are in flow units times time. The units of the first level you give with units
 are kept (`500 * pyunits.L` keeps litres); a plain number, or no level with units, is
 in flow units times hours, e.g. m³ for a flow in m³/hr, or kW·h for power. A holdup
 needs one flow value per step, so a package with several phases is refused. A node
 with a holdup may have only one side, as a store can fill with nothing taking from it,
 so it doesn't warn about a one-sided balance. In a spec, the element's `holdup` field
-takes the same keys, with `{"value": ..., "units": ...}` quantities.
+takes the same keys, with `{"value": ..., "units": ...}` quantities, and its
+`meter` and `costing_package` fields match the block's options.
 
 Plain inventory belongs on the node. A store with its own physics, like losses,
 efficiencies or a rate limit, stays a task: a

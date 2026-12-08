@@ -822,7 +822,28 @@ class FlexCostingData(FlowsheetCostingBlockData):
         loudly rejects any draw that is not a power. Also exposes the API-freeze
         ``aggregate_electrical_power`` (a Reference) and a temperature-blind
         ``aggregate_thermal_power`` total.
+
+        When the model has an electricity
+        :class:`~flexops.core.resources.Resource`, the electrical carrier is what
+        crosses the plant boundary instead: the sum of every electricity
+        resource's ``meter_net``, the net import from the grid. Power made and
+        used on site, by a CHP, solar or a battery, then never reaches the
+        tariff, and a node with no meter adds nothing. Every unit drawing
+        electricity has to be connected to a resource then, or its draw would be
+        neither supplied nor billed.
+
+        Raises:
+            FlexConfigError: If the model has a utility resource and a unit draws
+                that utility without connecting to it.
         """
+        from flexops.core.resources import (  # deferred: resources imports units
+            check_utility_draws_connected,
+            utility_resources,
+        )
+
+        check_utility_draws_connected(self.model())
+        self._utility_nodes = utility_resources(self.model())
+        electricity_nodes = self._utility_nodes.get(nm.ELECTRICITY_RESOURCE)
         vars_by_carrier: dict[str, list] = {}
         for _block, registry in iter_io_registry(self.model()):
             for rec in registry.power:
@@ -840,7 +861,10 @@ class FlexCostingData(FlowsheetCostingBlockData):
         )
 
         def _agg_rule(_b, t, carrier):
-            terms = vars_by_carrier.get(carrier, [])
+            if carrier == "electrical" and electricity_nodes:
+                terms = [n.meter_net for n in electricity_nodes if n.metered]
+            else:
+                terms = vars_by_carrier.get(carrier, [])
             return self.aggregate_power[t, carrier] == (
                 sum(pyunits.convert(v[t], pyunits.kW) for v in terms) + 0 * pyunits.kW
             )
@@ -880,11 +904,28 @@ class FlexCostingData(FlowsheetCostingBlockData):
         applied anywhere. ``pyunits.convert(v[t], m³/hr)`` loudly rejects a flow
         that is not a volumetric rate. Fuels are discovered here rather than
         declared, so a model with no fuel gets an empty Var and no gas leg.
+
+        A fuel the model has a :class:`~flexops.core.resources.Resource` for is
+        billed at its meters instead, on the sum of their ``meter_net``. A fuel
+        whose resources have no meter is made and used on site, so it isn't billed
+        and needs no price. Runs after :meth:`_build_power_aggregation`, which
+        finds the resources and checks every draw is connected.
         """
+        nodes_by_fuel = {
+            name: nodes
+            for name, nodes in getattr(self, "_utility_nodes", {}).items()
+            if name != nm.ELECTRICITY_RESOURCE
+        }
         vars_by_fuel: dict[str, list] = {}
         for _block, registry in iter_io_registry(self.model()):
             for rec in registry.fuel:
                 vars_by_fuel.setdefault(rec.fuel_name, []).append(rec.var)
+        for name, nodes in nodes_by_fuel.items():
+            meters = [node.meter_net for node in nodes if node.metered]
+            if meters:
+                vars_by_fuel[name] = meters
+            else:
+                vars_by_fuel.pop(name, None)  # internal: made and used on site
 
         self._fuel_names = sorted(vars_by_fuel)
         self.aggregate_fuel_usage = pyo.Var(

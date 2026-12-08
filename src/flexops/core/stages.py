@@ -420,10 +420,24 @@ def _resource(model, element):
             "lower": _limit(holdup.lower),
             "upper": None if holdup.upper is None else _limit(holdup.upper),
             "end": holdup.end,
+            "holding_price": holdup.holding_price,
+            "throughput_price": holdup.throughput_price,
         }
+    meter = element.meter
+    if meter is not None:
+        meter = {
+            name: None if value is None else _limit(value)
+            for name, value in (
+                ("max_import", meter.max_import),
+                ("max_export", meter.max_export),
+            )
+        }
+    costing = element.costing_package
     return Resource(
         property_package=model.find_component(element.property_package),
         holdup=holdup,
+        meter=meter,
+        costing_package=None if costing is None else model.find_component(costing),
     )
 
 

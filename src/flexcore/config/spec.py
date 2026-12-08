@@ -628,6 +628,33 @@ class HoldupSpec(_StrictModel):
         description="What the last level must be: anything ('free'), the initial "
         "level ('cyclic'), or at least it ('at_least_initial').",
     )
+    holding_price: float | None = Field(
+        default=None,
+        description="Operating cost of holding the level, in the costing currency "
+        "per level unit per hour (e.g. USD per m^3 per hour), charged on "
+        "sum_t level[t] * dt. Needs the resource's costing_package.",
+    )
+    throughput_price: float | None = Field(
+        default=None,
+        description="Operating cost of what enters the node, in the costing "
+        "currency per unit of flow times hours (e.g. USD per m^3), charged on "
+        "sum_t inflow[t] * dt. Needs the resource's costing_package.",
+    )
+
+
+class MeterSpec(_StrictModel):
+    """A utility resource's exchange with the grid or gas main outside the plant."""
+
+    max_import: float | Quantity | None = Field(
+        default=None,
+        description="Most the plant may import per step. A plain number is in the "
+        "utility's units (kW for power, m^3/hr for a fuel). Omit for no limit.",
+    )
+    max_export: float | Quantity | None = Field(
+        default=0.0,
+        description="Most the plant may export per step, in the same units. 0 (the "
+        "default) means no export, null no limit. A fuel can't be exported.",
+    )
 
 
 class ResourceElement(_StrictModel):
@@ -643,12 +670,24 @@ class ResourceElement(_StrictModel):
         description="Name of the property_package element that sets the resource's "
         "states and units. A SimpleUtility package makes it a utility (electricity "
         "or a fuel), any other a material stream. Both are reached by connections, "
-        "and what enters equals what leaves at every step."
+        "and what enters equals what leaves at every step, plus a utility's net "
+        "import when it has a meter."
     )
     holdup: HoldupSpec | None = Field(
         default=None,
         description="Give the node a level, between lower and upper, in place of "
         "the strict balance. Omit for a strict node.",
+    )
+    meter: MeterSpec | None = Field(
+        default=None,
+        description="Utilities only: connect the node to the grid or gas main "
+        "outside the plant. Its net import is what the costing's tariff bills, "
+        "summed over every metered node. Omit for a node only units on site supply.",
+    )
+    costing_package: str | None = Field(
+        default=None,
+        description="Name of the costing element that bills the holdup's "
+        "holding_price and throughput_price. A meter needs none.",
     )
 
 
@@ -909,6 +948,7 @@ class FlowsheetSpec(_StrictModel):
         for el in self.of_kind("resource"):
             label = f"resource {el.name!r}"
             self._check_package(label, el.property_package, "property_package")
+            self._check_package(label, el.costing_package, "costing")
         for el in self.of_kind("degradation"):
             label = f"degradation {el.name!r} on {el.unit!r}"
             self._check_package(label, el.costing_package, "costing")

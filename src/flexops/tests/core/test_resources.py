@@ -80,7 +80,7 @@ def _feeds(m, node, *tasks):
 
 
 def _powered_pump(n: int = 3):
-    """A Feed of water, a pump and a Product, the pump powered by a Feed of power."""
+    """A Feed of water, a pump and a Product, the pump on a metered grid."""
     m = _water_plant(n, through=False)
     p = m.plant
     pump = _pump(m, "pump")
@@ -88,9 +88,7 @@ def _powered_pump(n: int = 3):
     p.treated = Resource(property_package=m.properties)
     p.out_of_pump = Arc(source=pump.outlet, destination=p.treated.inlet)
     p.to_product = Arc(source=p.treated.outlet, destination=p.product.inlet_a)
-    p.grid = Feed(property_package=_utility(m, "electricity"))
-    p.power = Resource(property_package=_utility(m, "electricity"))
-    p.grid_in = Arc(source=p.grid.outlet_a, destination=p.power.inlet)
+    p.power = Resource(property_package=_utility(m, "electricity"), meter=True)
     _feeds(m, p.power, pump)
     return m
 
@@ -271,18 +269,18 @@ def test_two_power_variables_on_one_unit_sum_on_its_port():
 
 @pytest.mark.component
 @pytest.mark.needs_highs
-def test_a_pump_draws_what_it_uses_from_a_feed_of_power():
+def test_a_pump_imports_what_it_uses_through_the_meter():
     m = _powered_pump(3)
     _expand(m)
     p = m.plant
     steps = list(m.time_block.time_index)
     for t in steps:
         p.product.delivery[t].fix(10.0)
-    m.cost = pyo.Objective(expr=sum(p.grid.withdrawal[t] for t in steps))
+    m.cost = pyo.Objective(expr=sum(p.power.meter_import[t] for t in steps))
 
     _solve(m)
 
-    assert pyo.value(p.grid.withdrawal[0]) == pytest.approx(0.5 * 10.0)
+    assert pyo.value(p.power.meter_import[0]) == pytest.approx(0.5 * 10.0)
     assert_units_consistent(m)
 
 
@@ -326,24 +324,22 @@ def test_solar_and_a_battery_power_a_pump_with_no_grid():
 
 @pytest.mark.component
 @pytest.mark.needs_highs
-def test_a_gas_feed_supplies_exactly_what_a_burner_burns():
+def test_a_gas_meter_imports_exactly_what_a_burner_burns():
     burn = [float(5 + (t % 4)) for t in range(6)]
     m = dummy_time_block(6)
     p = m.plant = PlantBlock(time_block=m.time_block)
-    p.gas_feed = Feed(property_package=_utility(m, "natural_gas"))
     p.burner = GasBurner()
-    p.gas = Resource(property_package=_utility(m, "natural_gas"))
-    p.into = Arc(source=p.gas_feed.outlet_a, destination=p.gas.inlet)
+    p.gas = Resource(property_package=_utility(m, "natural_gas"), meter=True)
     _feeds(m, p.gas, p.burner)
     _expand(m)
     steps = list(m.time_block.time_index)
     for t in steps:
         p.burner.fuel_usage_natural_gas[t].fix(burn[t])
-    m.cost = pyo.Objective(expr=sum(p.gas_feed.withdrawal[t] for t in steps))
+    m.cost = pyo.Objective(expr=sum(p.gas.meter_import[t] for t in steps))
 
     _solve(m)
 
-    assert [pyo.value(p.gas_feed.withdrawal[t]) for t in steps] == pytest.approx(burn)
+    assert [pyo.value(p.gas.meter_import[t]) for t in steps] == pytest.approx(burn)
 
 
 @pytest.mark.unit
@@ -412,15 +408,26 @@ def test_a_port_for_another_utility_is_refused():
 
 
 @pytest.mark.unit
-def test_a_feed_of_another_utility_is_refused():
+@pytest.mark.parametrize("task", [Feed, Product])
+def test_a_feed_or_product_on_a_utility_is_refused(task):
+    """The grid and the gas main are outside the plant: a meter, not a task."""
     m = dummy_time_block(2)
     m.plant = PlantBlock(time_block=m.time_block)
-    m.plant.diesel = Feed(property_package=_utility(m, "diesel"))
-    m.plant.gas = Resource(property_package=_utility(m, "natural_gas"))
-    m.plant.wrong = Arc(source=m.plant.diesel.outlet_a, destination=m.plant.gas.inlet)
+    m.plant.grid = task(property_package=_utility(m, "electricity"))
+    m.plant.power = Resource(property_package=_utility(m, "electricity"))
+    if task is Feed:
+        m.plant.wrong = Arc(
+            source=m.plant.grid.outlet_a, destination=m.plant.power.inlet
+        )
+    else:
+        m.plant.wrong = Arc(
+            source=m.plant.power.outlet, destination=m.plant.grid.inlet_a
+        )
 
-    with pytest.raises(FlexConfigError, match="diesel"):
+    with pytest.raises(FlexConfigError, match="meter=True") as excinfo:
         verify_resources(m)
+
+    assert excinfo.value.field == "meter"
 
 
 @pytest.mark.unit
@@ -473,7 +480,8 @@ def test_graph_shows_utility_edges_from_arcs_and_unconnected_draws_as_open():
     power = graph.resources["plant.power"]
     assert power.kind is ResourceKind.UTILITY
     assert sorted((e.unit.name, e.coeff) for e in power.edges) == [
-        ("plant.grid", 1.0),
+        ("plant.power", -1.0),  # the meter's export
+        ("plant.power", 1.0),  # the meter's import
         ("plant.pump", -1.0),
     ]
     (open_draw,) = graph.resources["electricity"].edges
@@ -699,7 +707,11 @@ def test_a_spec_holdup_builds_and_emits_back():
     assert model.site.raw.level[0].lb == pytest.approx(0.5)
     assert pyo.value(model.site.raw.capacity) == pytest.approx(5.0)
     emitted = {e.name: e for e in emit_model(model).elements if e.kind == "resource"}
-    assert emitted["site.raw"].holdup.model_dump() == holdup
+    assert emitted["site.raw"].holdup.model_dump() == {
+        **holdup,
+        "holding_price": None,
+        "throughput_price": None,
+    }
     assert emitted["site.treated"].holdup is None
 
 
@@ -747,14 +759,11 @@ POWER = {
 def test_a_spec_connects_a_unit_to_a_utility_through_its_utility_port():
     spec = _process(
         POWER,
-        {"kind": "resource", "name": "site.power", "property_package": "power"},
         {
-            "kind": "unit",
-            "name": "site.grid",
-            "unit_model_class": "Feed",
+            "kind": "resource",
+            "name": "site.power",
             "property_package": "power",
-            "costing_package": None,
-            "connections": [{"port": "outlet_a", "to": "site.power"}],
+            "meter": {},
         },
     )
     pump = next(e for e in spec["elements"] if e.get("name") == "site.pump_a")
@@ -764,7 +773,8 @@ def test_a_spec_connects_a_unit_to_a_utility_through_its_utility_port():
 
     edges = resource_graph(model.site).resources["site.power"].edges
     assert sorted((e.unit.name, e.coeff) for e in edges) == [
-        ("site.grid", 1.0),
+        ("site.power", -1.0),  # the meter's export
+        ("site.power", 1.0),  # the meter's import
         ("site.pump_a", -1.0),
     ]
     assert model.site.pump_a_utility_electricity_to_power_expanded is not None

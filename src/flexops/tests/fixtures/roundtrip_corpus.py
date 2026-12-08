@@ -486,7 +486,8 @@ def counted_trains() -> pyo.ConcreteModel:
 def resource_balances() -> pyo.ConcreteModel:
     """A feed task, a pump and a product task joined through two resource nodes.
 
-    The pump draws its power from an electricity resource that a Feed supplies.
+    The pump draws its power from an electricity resource metered to the grid,
+    with an import limit and unlimited export.
     """
     m = pyo.ConcreteModel(name="resource_balances")
     m.time_block = fo.TimeBlock(
@@ -509,9 +510,10 @@ def resource_balances() -> pyo.ConcreteModel:
     m.site.a4 = Arc(
         source=m.site.treated_node.outlet, destination=m.site.supply.inlet_a
     )
-    m.site.grid = fo.Feed(property_package=m.power)
-    m.site.electricity = Resource(property_package=m.power)
-    m.site.a5 = Arc(source=m.site.grid.outlet_a, destination=m.site.electricity.inlet)
+    m.site.electricity = Resource(
+        property_package=m.power,
+        meter={"max_import": 500 * pyunits.kW, "max_export": None},
+    )
     m.site.a6 = Arc(
         source=m.site.electricity.outlet, destination=m.site.pump.utility_electricity
     )
@@ -552,7 +554,7 @@ def resource_on_an_indexed_unit() -> pyo.ConcreteModel:
 
 
 def resource_utility() -> pyo.ConcreteModel:
-    """A Feed of natural gas and a boiler that burns it, through a gas utility."""
+    """A boiler burning natural gas from a gas utility metered to the gas main."""
     m = pyo.ConcreteModel(name="resource_utility")
     m.time_block = fo.TimeBlock(
         start_date="2025-01-01", end_date="2025-01-01T08:00", time_step=1 * pyunits.hr
@@ -561,7 +563,6 @@ def resource_utility() -> pyo.ConcreteModel:
     m.steam = fo.SimpleGasFlow()
     m.fuel = fo.SimpleUtility(resource="natural_gas")
     m.site = fo.PlantBlock(time_block=m.time_block)
-    m.site.gas_feed = fo.Feed(property_package=m.fuel)
     m.site.boiler = fo.Boiler(
         feedwater_property_package=m.water,
         steam_property_package=m.steam,
@@ -569,8 +570,7 @@ def resource_utility() -> pyo.ConcreteModel:
         heating_values={"natural_gas": 10.5 * pyunits.kWh / pyunits.m**3},
         unit_commitment=UnitCommitmentConfig(status=False),
     )
-    m.site.gas = Resource(property_package=m.fuel)
-    m.site.a1 = Arc(source=m.site.gas_feed.outlet_a, destination=m.site.gas.inlet)
+    m.site.gas = Resource(property_package=m.fuel, meter=True)
     m.site.a2 = Arc(
         source=m.site.gas.outlet, destination=m.site.boiler.utility_natural_gas
     )
@@ -621,6 +621,56 @@ def resource_boundaries() -> pyo.ConcreteModel:
                 destination=m.site.component(name).utility_electricity,
             ),
         )
+    return m
+
+
+# --- resource_holdup_charges ---
+
+
+def resource_holdup_charges() -> pyo.ConcreteModel:
+    """A pond charged for holding and throughput, and a pump on a metered grid."""
+    m = pyo.ConcreteModel(name="resource_holdup_charges")
+    m.time_block = fo.TimeBlock(
+        start_date="2025-01-01", end_date="2025-01-01T04:00", time_step=1 * pyunits.hr
+    )
+    m.properties = fo.SimpleAqueousFlow()
+    m.power = fo.SimpleUtility(resource="electricity")
+    m.costing = fo.FlexCosting(
+        time_block=m.time_block,
+        energy_prices={"electrical": 0.1 * currency_units("USD") / pyunits.kWh},
+    )
+    m.site = fo.PlantBlock(time_block=m.time_block)
+    m.site.well = fo.Feed(property_package=m.properties)
+    m.site.pump = fo.Pump(
+        property_package=m.properties,
+        energy_intensity=0.5 * pyunits.kWh / pyunits.m**3,
+        costing_package=m.costing,
+    )
+    m.site.sink = fo.Product(property_package=m.properties)
+    m.site.raw = Resource(property_package=m.properties)
+    m.site.pond = Resource(
+        property_package=m.properties,
+        holdup={
+            "initial": 5 * pyunits.m**3,
+            "upper": 40 * pyunits.m**3,
+            "end": "cyclic",
+            "holding_price": 0.02,
+            "throughput_price": 0.3,
+        },
+        costing_package=m.costing,
+    )
+    m.site.electricity = Resource(
+        property_package=m.power, meter={"max_import": 200 * pyunits.kW}
+    )
+    m.site.a1 = Arc(source=m.site.well.outlet_a, destination=m.site.raw.inlet)
+    m.site.a2 = Arc(source=m.site.raw.outlet, destination=m.site.pump.inlet)
+    m.site.a3 = Arc(source=m.site.pump.outlet, destination=m.site.pond.inlet)
+    m.site.a4 = Arc(source=m.site.pond.outlet, destination=m.site.sink.inlet_a)
+    m.site.a5 = Arc(
+        source=m.site.electricity.outlet, destination=m.site.pump.utility_electricity
+    )
+    m.costing.cost_process()
+    m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
     return m
 
 
@@ -993,6 +1043,7 @@ CASES = {
     "resource_on_an_indexed_unit": (resource_on_an_indexed_unit, False, "unit"),
     "resource_utility": (resource_utility, False, "unit"),
     "resource_boundaries": (resource_boundaries, False, "unit"),
+    "resource_holdup_charges": (resource_holdup_charges, False, "unit"),
     "surrogate_and_dispatch": (surrogate_and_dispatch, False, "unit"),
     "two_property_packages": (two_property_packages, False, "unit"),
     "units_on_model": (units_on_model, True, "unit"),

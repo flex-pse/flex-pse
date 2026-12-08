@@ -827,6 +827,19 @@
           "title": "End",
           "type": "string"
         },
+        "holding_price": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Operating cost of holding the level, in the costing currency per level unit per hour (e.g. USD per m^3 per hour), charged on sum_t level[t] * dt. Needs the resource's costing_package.",
+          "title": "Holding Price"
+        },
         "initial": {
           "anyOf": [
             {
@@ -852,6 +865,19 @@
           "default": 0.0,
           "description": "Lowest level the node may hold.",
           "title": "Lower"
+        },
+        "throughput_price": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Operating cost of what enters the node, in the costing currency per unit of flow times hours (e.g. USD per m^3), charged on sum_t inflow[t] * dt. Needs the resource's costing_package.",
+          "title": "Throughput Price"
         },
         "upper": {
           "anyOf": [
@@ -922,6 +948,46 @@
         "units"
       ],
       "title": "IOVariableSpec",
+      "type": "object"
+    },
+    "MeterSpec": {
+      "additionalProperties": false,
+      "description": "A utility resource's exchange with the grid or gas main outside the plant.",
+      "properties": {
+        "max_export": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "$ref": "#/$defs/Quantity"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": 0.0,
+          "description": "Most the plant may export per step, in the same units. 0 (the default) means no export, null no limit. A fuel can't be exported.",
+          "title": "Max Export"
+        },
+        "max_import": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "$ref": "#/$defs/Quantity"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Most the plant may import per step. A plain number is in the utility's units (kW for power, m^3/hr for a fuel). Omit for no limit.",
+          "title": "Max Import"
+        }
+      },
+      "title": "MeterSpec",
       "type": "object"
     },
     "NetworkElement": {
@@ -1224,6 +1290,19 @@
       "additionalProperties": false,
       "description": "A resource node: what enters it equals what leaves it at every step. With a holdup, the node keeps a level instead, which changes by what enters minus what leaves.",
       "properties": {
+        "costing_package": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Name of the costing element that bills the holdup's holding_price and throughput_price. A meter needs none.",
+          "title": "Costing Package"
+        },
         "holdup": {
           "anyOf": [
             {
@@ -1241,13 +1320,25 @@
           "title": "Kind",
           "type": "string"
         },
+        "meter": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MeterSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Utilities only: connect the node to the grid or gas main outside the plant. Its net import is what the costing's tariff bills, summed over every metered node. Omit for a node only units on site supply."
+        },
         "name": {
           "description": "Dotted path of the resource's block.",
           "title": "Name",
           "type": "string"
         },
         "property_package": {
-          "description": "Name of the property_package element that sets the resource's states and units. A SimpleUtility package makes it a utility (electricity or a fuel), any other a material stream. Both are reached by connections, and what enters equals what leaves at every step.",
+          "description": "Name of the property_package element that sets the resource's states and units. A SimpleUtility package makes it a utility (electricity or a fuel), any other a material stream. Both are reached by connections, and what enters equals what leaves at every step, plus a utility's net import when it has a meter.",
           "title": "Property Package",
           "type": "string"
         }
