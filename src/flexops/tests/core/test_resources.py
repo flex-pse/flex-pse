@@ -297,7 +297,7 @@ def test_solar_and_a_battery_power_a_pump_with_no_grid():
     p.to_product = Arc(source=p.treated.outlet, destination=p.product.inlet_a)
     p.solar = GenericRenewables(capacity=10 * pyunits.kW, capacity_factor=[1, 0, 0])
     p.battery = BatteryModel(
-        capacity=20 * pyunits.kWh,
+        energy_capacity=20 * pyunits.kWh,
         power_charge_max=10 * pyunits.kW,
         power_discharge_max=10 * pyunits.kW,
         unit_commitment=UnitCommitmentConfig(status=False),
@@ -462,7 +462,8 @@ def test_a_pump_beside_a_battery_needs_no_feed(recwarn):
     m.plant = PlantBlock(time_block=m.time_block)
     pump = _pump(m, "pump")
     m.plant.battery = BatteryModel(
-        capacity=10 * pyunits.kWh, unit_commitment=UnitCommitmentConfig(status=False)
+        energy_capacity=10 * pyunits.kWh,
+        unit_commitment=UnitCommitmentConfig(status=False),
     )
     m.plant.power = Resource(property_package=_utility(m, "electricity"))
     _feeds(m, m.plant.power, pump, m.plant.battery)

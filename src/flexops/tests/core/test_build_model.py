@@ -1,6 +1,8 @@
 """build_model: the config-driven path equals the imperative one."""
 
+import gzip
 import json
+import warnings
 from pathlib import Path
 
 import pyomo.environ as pyo
@@ -10,9 +12,9 @@ from pyomo.network import Arc
 from pyomo.opt import assert_optimal_termination
 
 from flexcore.config.io import load_spec
-from flexcore.config.spec import DispatchElement, UnfixElement
-from flexcore.exceptions import FlexConfigError
-from flexcore.solvers import get_solver
+from flexcore.config.spec import SCHEMA_VERSION, DispatchElement, UnfixElement
+from flexcore.exceptions import FlexConfigError, FlexEmitWarning
+from flexcore.solvers import ProblemClass, classify, get_solver
 from flexops import (
     BatteryModel,
     ConstantEnergyIntensityModel,
@@ -23,9 +25,11 @@ from flexops import (
     Tank,
     TimeBlock,
     build_model,
+    emit_model,
 )
 from flexops.core import stages as stages_module
 from flexops.core.build import parse_quantity, parse_units
+from flexops.core.compare import assert_models_equivalent
 from flexops.core.fixing import apply_state
 from flexops.core.ops_block import OpsBlock
 from flexops.core.stages import BuildContext
@@ -57,7 +61,7 @@ def _hand_built() -> pyo.ConcreteModel:
         costing_package=m.costing,
     )
     m.demo.battery = BatteryModel(
-        capacity=10.0 * pyunits.kWh, costing_package=m.costing
+        energy_capacity=10.0 * pyunits.kWh, costing_package=m.costing
     )
     m.demo.arc_0 = Arc(source=m.demo.tank.outlet, destination=m.demo.surrogate.inlet)
     m.costing.cost_process()
@@ -380,3 +384,181 @@ def test_dispatch_source_resolves_against_config_dir(tmp_path, monkeypatch):
     model = build_model(path)
 
     assert model.demo.surrogate.power_electrical[0].fixed
+
+
+def _solar_spec(capacity_factor) -> dict:
+    """Return a one-day solar spec with the given capacity_factor option."""
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "name": "solar",
+        "elements": [
+            {
+                "kind": "time",
+                "start_date": "2025-07-01",
+                "end_date": "2025-07-02",
+                "time_step": "6 hr",
+            },
+            {
+                "kind": "costing",
+                "name": "costing",
+                "energy_prices": {"electrical": {"value": 0.1, "units": "USD/kWh"}},
+            },
+            {
+                "kind": "unit",
+                "name": "pv",
+                "unit_model_class": "GenericRenewables",
+                "property_package": None,
+                "construction_options": {
+                    "capacity": {"value": 10.0, "units": "kW"},
+                    "capacity_factor": capacity_factor,
+                },
+            },
+            {"kind": "objective"},
+        ],
+    }
+
+
+def _write_solar_files(tmp_path, values) -> Path:
+    """Write a capacity factor file and a spec referencing it, returning the spec."""
+    (tmp_path / "pv.json").write_text(json.dumps(values))
+    path = tmp_path / "spec.json"
+    path.write_text(json.dumps(_solar_spec({"$source": "pv.json"})))
+    return path
+
+
+@pytest.mark.unit
+def test_unit_option_loads_values_from_source_file(tmp_path):
+    """A $source in construction_options resolves relative to the spec file."""
+    m = build_model(_write_solar_files(tmp_path, [0.0, 0.5, 1.0, 0.25]))
+    assert pyo.value(m.pv._capacity_factor[2]) == pytest.approx(1.0)
+
+
+@pytest.mark.unit
+def test_unit_option_source_with_wrong_length_raises(tmp_path):
+    """A $source series that doesn't match the horizon raises."""
+    with pytest.raises(FlexConfigError, match="capacity_factor has 3 values"):
+        build_model(_write_solar_files(tmp_path, [0.0, 0.5, 1.0]))
+
+
+@pytest.mark.unit
+def test_unit_option_source_missing_file_raises(tmp_path):
+    """A $source naming a missing file raises."""
+    path = tmp_path / "spec.json"
+    path.write_text(json.dumps(_solar_spec({"$source": "missing.json"})))
+    with pytest.raises(FlexConfigError, match="missing.json"):
+        build_model(path)
+
+
+@pytest.mark.unit
+def test_unit_option_source_round_trips_through_emit(tmp_path):
+    """A model built from a $source option emits and rebuilds equivalently."""
+    m = build_model(_write_solar_files(tmp_path, [0.0, 0.5, 1.0, 0.25]))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", FlexEmitWarning)
+        rebuilt = build_model(emit_model(m, check=True))
+    assert_models_equivalent(m, rebuilt)
+
+
+@pytest.mark.unit
+def test_classify_treats_spec_built_native_prices_as_linear():
+    """Parsed price units don't make a spec-built linear model look nonlinear."""
+    m = build_model(_solar_spec([0.0, 0.5, 1.0, 0.25]))
+    assert classify(m) is ProblemClass.LP
+
+
+@pytest.mark.unit
+def test_classify_treats_a_spec_built_battery_as_linear_when_sizes_are_free():
+    """A battery's fixed efficiencies and time step leave its rows linear."""
+    spec = _solar_spec([0.0, 0.5, 1.0, 0.25])
+    spec["elements"].append(
+        {
+            "kind": "unit",
+            "name": "battery",
+            "unit_model_class": "BatteryModel",
+            "property_package": None,
+            "construction_options": {
+                "energy_capacity": {"value": 10.0, "units": "kWh"}
+            },
+        }
+    )
+    m = build_model(spec)
+    m.battery.energy_capacity.unfix()
+    m.battery.power_capacity.unfix()
+    assert classify(m) is ProblemClass.LP
+
+
+def _solar_document(values=(0.0, 0.5, 1.0, 0.25), **time) -> dict:
+    """Return a time series document dated as ``_solar_spec`` unless overridden."""
+    spec_time = next(
+        el for el in _solar_spec([0.0] * 4)["elements"] if el["kind"] == "time"
+    )
+    dated = {k: v for k, v in spec_time.items() if k != "kind"}
+    return {
+        "time": {**dated, **time},
+        "values": list(values),
+        "meta": {"origin": "made up"},
+    }
+
+
+@pytest.mark.unit
+def test_dated_series_builds_the_same_model_as_a_plain_list(tmp_path):
+    """A document dated for the model's time points is replaced by its values."""
+    plain, dated = tmp_path / "plain", tmp_path / "dated"
+    plain.mkdir()
+    dated.mkdir()
+    a = build_model(_write_solar_files(plain, [0.0, 0.5, 1.0, 0.25]))
+    b = build_model(_write_solar_files(dated, _solar_document()))
+    assert_models_equivalent(a, b)
+
+
+@pytest.mark.unit
+def test_dated_series_accepts_equivalent_spellings(tmp_path):
+    """Grids are compared, not text: a date with a time and another time unit match."""
+    document = _solar_document()
+    start = document["time"]["start_date"]
+    minutes = 60 * float(document["time"]["time_step"].split()[0])
+    document["time"].update(start_date=f"{start}T00:00", time_step=f"{minutes:g} min")
+    m = build_model(_write_solar_files(tmp_path, document))
+    assert pyo.value(m.pv._capacity_factor[2]) == pytest.approx(1.0)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "time",
+    [
+        {"start_date": "2025-06-01", "end_date": "2025-06-02"},
+        {"time_step": "15 min"},
+    ],
+)
+def test_dated_series_for_other_time_points_raises(tmp_path, time):
+    """A series of the right length but the wrong dates or step is refused."""
+    path = _write_solar_files(tmp_path, _solar_document(**time))
+    with pytest.raises(FlexConfigError, match="pv.json.*Regenerate"):
+        build_model(path)
+
+
+@pytest.mark.unit
+def test_dated_series_with_a_bad_time_raises(tmp_path):
+    """A document whose time misses a field names the file and the field."""
+    document = _solar_document()
+    del document["time"]["time_step"]
+    with pytest.raises(FlexConfigError, match="(?s)pv.json.*time_step"):
+        build_model(_write_solar_files(tmp_path, document))
+
+
+@pytest.mark.unit
+def test_gzipped_dated_series_is_checked(tmp_path):
+    """The .json.gz form is unwrapped and checked too."""
+    path = tmp_path / "spec.json"
+    path.write_text(json.dumps(_solar_spec({"$source": "pv.json.gz"})))
+    for document, ok in (
+        (_solar_document(), True),
+        (_solar_document(start_date="2025-06-01", end_date="2025-06-02"), False),
+    ):
+        data = gzip.compress(json.dumps(document).encode())
+        (tmp_path / "pv.json.gz").write_bytes(data)
+        if ok:
+            build_model(path)
+        else:
+            with pytest.raises(FlexConfigError, match="Regenerate"):
+                build_model(path)

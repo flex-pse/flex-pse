@@ -6,6 +6,14 @@ pytest_plugins = ["pytester"]
 
 TIER_MARKERS = {"unit", "component", "integration"}
 
+# Solvers the test suite requires, mapped to the command that installs each.
+SOLVER_INSTALL = {
+    "highs": 'pip install -e ".[solvers]"',
+    "pounce": 'pip install -e ".[solvers]"',
+    "scip": "conda env update -f environment.yml",
+    "ipopt": "idaes get-extensions",
+}
+
 
 def _solver_availability():
     """Probe installed solvers once per session via the M05 registry.
@@ -21,12 +29,12 @@ def _solver_availability():
 
 
 def pytest_collection_modifyitems(config, items):
-    """Enforce tier markers and skip tests whose required solver is absent.
+    """Enforce tier markers and skip tests needing an optional solver that is absent.
 
     Fails collection if any test carries zero or more than one tier marker.
-    For each ``needs_<name>`` marker, consults the solver registry once per
-    session and attaches a ``skip`` (never a failure) when that solver is not
-    installed.
+    For each ``needs_<name>`` marker naming a solver outside ``SOLVER_INSTALL``,
+    consults the solver registry once per session and attaches a ``skip`` when
+    that solver is not installed.
     """
     errors = []
     for item in items:
@@ -52,10 +60,22 @@ def pytest_collection_modifyitems(config, items):
         for marker in item.iter_markers():
             if marker.name.startswith("needs_"):
                 name = marker.name[len("needs_") :]
-                if name not in available:
+                if name not in available and name not in SOLVER_INSTALL:
                     item.add_marker(
                         pytest.mark.skip(reason=f"solver {name} not installed")
                     )
+
+
+def pytest_runtest_setup(item):
+    """Fail a test that needs a solver in ``SOLVER_INSTALL`` that is not installed."""
+    for marker in item.iter_markers():
+        name = marker.name.removeprefix("needs_")
+        if name in SOLVER_INSTALL and name not in _solver_availability():
+            pytest.fail(
+                f"solver {name} is not installed; install it with: "
+                f"{SOLVER_INSTALL[name]}",
+                pytrace=False,
+            )
 
 
 @pytest.fixture(autouse=True)

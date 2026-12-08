@@ -9,14 +9,18 @@ versions step through :data:`MIGRATIONS`), then validates against
 path.
 """
 
+import copy
 import gzip
 import json
 import re
+import warnings
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from pydantic import ValidationError
 
+from flexcore.config.layout import ConfigLayout, spec_file
+from flexcore.config.schema import TimeConfig
 from flexcore.config.spec import (
     KINDS,
     SCHEMA_VERSION,
@@ -25,14 +29,117 @@ from flexcore.config.spec import (
     SourceRef,
     element_target,
 )
-from flexcore.exceptions import FlexConfigError
+from flexcore.config.surrogate_migration import (
+    is_legacy_surrogate,
+    migrate_surrogate_spec,
+)
+from flexcore.exceptions import FlexConfigError, FlexMigrationWarning
+
+
+def _migrate_0_1_0(data: dict) -> dict:
+    """Rename BatteryModel's ``capacity`` option and Var to ``energy_capacity``.
+
+    Args:
+        data: A parsed 0.1.0 spec; left unchanged.
+
+    Returns:
+        A copy of the spec at version 0.1.1.
+    """
+
+    migrated = copy.deepcopy(data)
+    raw = migrated.get("elements")
+    elements = (
+        [el for el in raw if isinstance(el, dict)] if isinstance(raw, list) else []
+    )
+
+    batteries = set()
+    for el in elements:
+        if el.get("kind") == "unit" and el.get("unit_model_class") == "BatteryModel":
+            batteries.add(el.get("name"))
+            options = el.get("construction_options")
+            if isinstance(options, dict) and "capacity" in options:
+                options["energy_capacity"] = options.pop("capacity")
+
+    for el in elements:
+        variable = el.get("variable")
+        if el.get("kind") in ("fix", "unfix") and isinstance(variable, str):
+            owner, dot, leaf = variable.rpartition(".")
+            if leaf == "capacity" and re.sub(r"\[.*?\]", "", owner) in batteries:
+                el["variable"] = f"{owner}{dot}energy_capacity"
+
+    warnings.warn(
+        "The spec was migrated from schema_version 0.1.0 to 0.1.1. The "
+        "BatteryModel option and variable 'capacity' were renamed to "
+        "'energy_capacity'. Please update your config files accordingly.",
+        FlexMigrationWarning,
+        stacklevel=3,
+    )
+
+    return {**migrated, "schema_version": "0.1.1"}
+
+
+def _migrate_0_1_1(data: dict) -> dict:
+    """Split every surrogate element's ``data`` into ``config`` and ``parameters``.
+
+    See :func:`~flexcore.config.surrogate_migration.migrate_surrogate_spec` for
+    the per-type translation. The migrated spec builds the same model as
+    before, with every coefficient fixed.
+
+    Args:
+        data: A parsed 0.1.1 spec; left unchanged.
+
+    Returns:
+        A copy of the spec at version 0.2.0.
+
+    Raises:
+        FlexConfigError: If a surrogate element cannot be translated
+            faithfully; the message names the element.
+    """
+    migrated = copy.deepcopy(data)
+    raw = migrated.get("elements")
+    elements = raw if isinstance(raw, list) else []
+    count = 0
+    for position, el in enumerate(elements):
+        if not (isinstance(el, dict) and el.get("kind") == "surrogate"):
+            continue
+        if not is_legacy_surrogate(el):
+            continue
+        try:
+            elements[position] = migrate_surrogate_spec(el)
+        except FlexConfigError as exc:
+            target = (
+                f"{el.get('unit')}.{el.get('relation', 'power_electrical_relation')}"
+            )
+            raise FlexConfigError(
+                f"Cannot migrate the surrogate element on {target} to schema_version "
+                f"0.2.0: {exc}",
+                field=f"elements.{position}.{exc.field}" if exc.field else None,
+                value=exc.value,
+            ) from exc
+        count += 1
+
+    if count:
+        warnings.warn(
+            f"The spec was migrated from schema_version 0.1.1 to 0.2.0. {count} "
+            "surrogate element(s) had their 'data' split into 'config' and "
+            "'parameters' (each parameter now records its value and whether it "
+            "is fixed). Please re-export your config files.",
+            FlexMigrationWarning,
+            stacklevel=3,
+        )
+
+    return {**migrated, "schema_version": "0.2.0"}
+
 
 MIGRATIONS: dict[str, Callable[[dict], dict]] = {
-    # 0.1.1 only adds to 0.1.0, so a 0.1.0 spec is already valid
-    "0.1.0": lambda data: {**data, "schema_version": "0.1.1"},
+    "0.1.0": _migrate_0_1_0,
+    "0.1.1": _migrate_0_1_1,
 }
 """Source version -> upgrade hook, applied in sequence on load. Each hook must
 set the new ``schema_version`` on the dict it returns."""
+
+TimeCheck = Callable[[TimeConfig, str], None]
+"""Refuses (raises for) a series made for other time points than the model's."""
 
 _SEMVER = re.compile(r"^\d+\.\d+\.\d+$")
 
@@ -149,28 +256,71 @@ def read_source(source: str, base_dir):
     return json.loads(gzip.decompress(raw) if path.suffix.lower() == ".gz" else raw)
 
 
-def resolve_sources(value, base_dir):
+def _series_values(data, source: str, check_time: TimeCheck | None):
+    """Return the values of a time series document, or other data unchanged.
+
+    Args:
+        data: The parsed JSON data of a ``$source`` file.
+        source: The file's path as written, for error messages.
+        check_time: Called with a document's time and ``source``, or None.
+
+    Raises:
+        FlexConfigError: If a document's ``time`` is not a valid time
+            definition, or ``check_time`` refuses it.
+    """
+    if not (
+        isinstance(data, dict)
+        and {"time", "values"} <= set(data)
+        and isinstance(data["time"], dict)
+    ):
+        return data
+    try:
+        time = TimeConfig.model_validate(data["time"])
+    except ValidationError as exc:
+        raise FlexConfigError(
+            f"The 'time' of $source file {source!r} is not a time definition. "
+            f"{_format_validation_error(exc)}",
+            field="$source",
+            value=source,
+        ) from exc
+    if check_time is not None:
+        check_time(time, source)
+    return data["values"]
+
+
+def resolve_sources(value, base_dir, check_time: TimeCheck | None = None):
     """Replace every ``$source`` reference in ``value`` with the data it names.
+
+    A file may hold a time series document, ``{"time": {...}, "values": [...]}``,
+    whose ``time`` has the fields of a spec's time element. It is replaced by its
+    ``values``; other keys, such as notes on where the data came from, are ignored.
 
     Args:
         value: A :class:`~flexcore.config.spec.SourceRef`, a
             ``{"$source": path}`` mapping, or any JSON data containing them.
         base_dir: Directory a relative path resolves against, or None.
+        check_time: Called with each document's time and path, to refuse a series
+            made for other time points. None skips the check.
 
     Returns:
         ``value`` with each reference replaced; the input is not mutated.
 
     Raises:
-        FlexConfigError: If a referenced file cannot be read.
+        FlexConfigError: If a referenced file cannot be read, or a document's
+            ``time`` is invalid or refused.
     """
     if isinstance(value, SourceRef):
-        return read_source(value.source, base_dir)
+        value = {"$source": value.source}
     if isinstance(value, dict):
         if set(value) == {"$source"}:
-            return read_source(value["$source"], base_dir)
-        return {key: resolve_sources(item, base_dir) for key, item in value.items()}
+            source = value["$source"]
+            return _series_values(read_source(source, base_dir), source, check_time)
+        return {
+            key: resolve_sources(item, base_dir, check_time)
+            for key, item in value.items()
+        }
     if isinstance(value, list):
-        return [resolve_sources(item, base_dir) for item in value]
+        return [resolve_sources(item, base_dir, check_time) for item in value]
     return value
 
 
@@ -178,8 +328,10 @@ def load_spec(source) -> FlowsheetSpec:
     """Load and validate a flat spec.
 
     Args:
-        source: A ``.json`` path, a parsed mapping (not mutated), or a
-            :class:`~flexcore.config.spec.FlowsheetSpec` (returned as is).
+        source: A ``.json`` path, a config folder holding ``config.json``
+            (see :mod:`flexcore.config.layout`), a parsed mapping (not
+            mutated), or a :class:`~flexcore.config.spec.FlowsheetSpec`
+            (returned as is).
 
     Returns:
         The validated spec, with its base directory set for relative paths.
@@ -195,6 +347,8 @@ def load_spec(source) -> FlowsheetSpec:
         data, name, base_dir = dict(source), "the config dict", None
     else:
         path = Path(source)
+        if path.is_dir():
+            path = spec_file(path)
         data, name, base_dir = _read(path), str(path), path.parent
 
     version = data.get("schema_version")
@@ -234,26 +388,18 @@ def load_spec(source) -> FlowsheetSpec:
     return spec
 
 
-def dump_spec(spec: FlowsheetSpec, path) -> None:
-    """Write a flat spec to disk as indented JSON, elements in canonical order.
+def dumps_spec(spec: FlowsheetSpec) -> str:
+    """Return a flat spec as indented JSON, elements in canonical order.
 
     Elements are sorted by build stage, kind and name so files diff cleanly;
     defaults are left out.
 
     Args:
         spec: The spec to serialize; it is not reordered.
-        path: Destination path ending in ``.json``.
 
-    Raises:
-        FlexConfigError: For any other suffix.
+    Returns:
+        The text :func:`dump_spec` writes.
     """
-    path = Path(path)
-    if path.suffix.lower() != ".json":
-        raise FlexConfigError(
-            f"Unsupported config format {path.suffix!r} for {path}. Use a "
-            ".json file.",
-            value=str(path),
-        )
     ordered = sorted(
         spec.elements,
         key=lambda el: (
@@ -263,10 +409,37 @@ def dump_spec(spec: FlowsheetSpec, path) -> None:
             element_target(el),
         ),
     )
-    text = spec.model_copy(update={"elements": ordered}).model_dump_json(
+    return spec.model_copy(update={"elements": ordered}).model_dump_json(
         indent=2, by_alias=True, exclude_defaults=True
     )
-    path.write_text(text)
+
+
+def dump_spec(spec: FlowsheetSpec, path) -> None:
+    """Write a flat spec to disk in the form :func:`dumps_spec` returns.
+
+    Args:
+        spec: The spec to serialize; it is not reordered.
+        path: Destination path ending in ``.json``, or a config folder (a path
+            with no suffix), which gets the spec as ``config.json`` and a
+            ``README.md`` describing its layout, and is created if missing. A
+            README edited by hand is kept (see
+            :meth:`~flexcore.config.layout.ConfigLayout.write_readme`).
+
+    Raises:
+        FlexConfigError: For any other suffix.
+    """
+    folder = Path(path).is_dir() or not Path(path).suffix
+    path = spec_file(path)
+    if path.suffix.lower() != ".json":
+        raise FlexConfigError(
+            f"Unsupported config format {path.suffix!r} for {path}. Use a "
+            ".json file.",
+            value=str(path),
+        )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(dumps_spec(spec))
+    if folder:
+        ConfigLayout(path.parent).write_readme()
 
 
 def _plain_descriptions(node) -> None:

@@ -22,7 +22,6 @@ from flexops.logic._records import record
 from flexops.logic.status import (
     RollingStateKind,
     _register_rolling_state,
-    _track_binary,
     count_domains,
     status_max_count,
 )
@@ -62,6 +61,14 @@ def add_startup_shutdown(
     ``t = 0`` is left unconstrained in v0: there is no initial-status Param to
     reference a transition *into* the horizon's first point.
 
+    ``startup``/``shutdown`` are continuous on ``[0, 1]``, not Binary: once
+    ``status_var`` is integral, ``transition[t]`` together with the
+    ``min_uptime[t]``/``min_downtime[t]`` rows (whose windows always contain
+    ``t``) admit exactly one solution, ``startup[t] = max(0, delta)`` and
+    ``shutdown[t] = max(0, -delta)`` for ``delta = status_var[t] -
+    status_var[t-1]``. Declaring them Binary would only add branching
+    candidates. They are therefore not tracked for ``relax``/``unrelax``.
+
     Args:
         unit: The unit block to attach the transition structure to.
         status_var: The unit's time-indexed ``status`` Var from
@@ -74,9 +81,10 @@ def add_startup_shutdown(
             shutdown. Must be ``>= 1``, with the same "no-op at 1" meaning.
 
     Returns:
-        The attached ``(startup, shutdown)`` Vars, each indexed over
-        ``t >= 1``. Binary, or the number of trains started or stopped (an
-        integer in ``[0, max_count]``) for a counted unit.
+        The attached ``(startup, shutdown)`` Vars, each indexed over ``t >= 1``:
+        continuous on ``[0, 1]``, or on ``[0, max_count]`` (the number of trains
+        started or stopped) for a counted unit. They are integral whenever
+        ``status_var`` is.
 
     Raises:
         FlexConfigError: If ``min_uptime`` or ``min_downtime`` is ``< 1``.
@@ -101,15 +109,17 @@ def add_startup_shutdown(
 
     unit.startup = pyo.Var(
         active_index,
-        domain=count_domains(unit)[0],
+        domain=count_domains(unit)[1],
         bounds=(0, train_count),
-        doc="Trains started at t: 1 at a 0->1 edge for a single train.",
+        doc="Trains started at t: 1 at a 0->1 edge for a single train "
+        "(integral when status is).",
     )
     unit.shutdown = pyo.Var(
         active_index,
-        domain=count_domains(unit)[0],
+        domain=count_domains(unit)[1],
         bounds=(0, train_count),
-        doc="Trains stopped at t: 1 at a 1->0 edge for a single train.",
+        doc="Trains stopped at t: 1 at a 1->0 edge for a single train "
+        "(integral when status is).",
     )
     startup, shutdown = unit.startup, unit.shutdown
 
@@ -145,9 +155,6 @@ def add_startup_shutdown(
     def min_downtime(_b, t):
         window = range(max(1, t - downtime_window_size + 1), t + 1)
         return sum(shutdown[i] for i in window) <= train_count - status_var[t]
-
-    _track_binary(unit, startup)
-    _track_binary(unit, shutdown)
 
     if uptime_window_size > 1:
         _register_rolling_state(

@@ -14,7 +14,7 @@ from flexops.surrogates import MultilinearSurrogate
 from flexops.testing import UnitModelTestHarness, dummy_time_block
 from flexops.testing.harness import _solve_with_inputs_fixed
 from flexops.unit_models import CO2Electrolyzer, Electrolyzer, WaterElectrolyzer
-from flexops.unit_models.electrolyzer import (
+from flexops.unit_models.watertreatment.electrolyzer import (
     OXYGEN,
     ElectrochemicalProduct,
     ElectrolyzerTechnology,
@@ -336,14 +336,19 @@ def test_liquid_holdup_tracks_make_up_minus_consumption():
     dt = 0.25  # hr
     make_up = 0.02  # m^3/hr
     consumed = ELECTRONS / 2 * WATER_VOLUME
-    volume = 5.0
+    # The balance starts from initial_liquid_volume, so step 0's make-up and
+    # consumption count too.
+    volume = pyo.value(unit.initial_liquid_volume)
     for t in m.time_block.time_index:
         unit.production_H2[t].set_value(ELECTRONS / 2)
         unit.inlet_water_state.flow_vol_phase[t, "Liq"].set_value(make_up)
-        if t > 0:
-            volume += dt * (make_up - consumed)
+        volume += dt * (make_up - consumed)
         unit.liquid_volume[t].set_value(volume)
-    assert len(unit.liquid_holdup) == 3
+    assert len(unit.liquid_holdup) == 4
+    assert not hasattr(unit, "initial_liquid_volume_eq")
+    assert isinstance(unit.initial_liquid_volume, pyo.Var)
+    assert unit.initial_liquid_volume.fixed
+    assert unit.initial_liquid_volume in m.time_block.initial_state_params
     _assert_satisfied(unit.liquid_holdup)
 
 
@@ -489,7 +494,9 @@ def test_ohmic_loss_adds_asr_times_current_density_to_cell_voltage():
 
 @pytest.mark.unit
 def test_ohmic_loss_warns_about_solve_complexity(caplog):
-    with caplog.at_level(logging.WARNING, logger="flexops.unit_models.electrolyzer"):
+    with caplog.at_level(
+        logging.WARNING, logger="flexops.unit_models.watertreatment.electrolyzer"
+    ):
         _water(ohmic_loss=True)
     assert "quadratic" in caplog.text.lower()
 
@@ -746,11 +753,13 @@ def test_power_relation_swaps_to_a_fitted_polarization_surrogate():
     unit.swap_relation(
         "power_electrical_relation",
         MultilinearSurrogate(
-            {
-                "input_variables": {"current": "A"},
-                "output_variables": {"power_electrical": "kW"},
-                "coefficients": {"intercept": 1.0, "current": 0.02},
-            }
+            MultilinearSurrogate.make_spec(
+                **{
+                    "input_variables": {"current": "A"},
+                    "output_variables": {"power_electrical": "kW"},
+                    "coefficients": {"intercept": 1.0, "current": 0.02},
+                }
+            )
         ),
     )
     _solve_with_inputs_fixed(m, unit)
@@ -765,11 +774,13 @@ def test_swapped_faradaic_relation_leaves_the_remaining_charge_to_hydrogen():
     unit.swap_relation(
         "faradaic_relation_CO",
         MultilinearSurrogate(
-            {
-                "input_variables": {"current": "A"},
-                "output_variables": {"production_CO": "mol/s"},
-                "coefficients": {"intercept": 0.0, "current": co / CURRENT},
-            }
+            MultilinearSurrogate.make_spec(
+                **{
+                    "input_variables": {"current": "A"},
+                    "output_variables": {"production_CO": "mol/s"},
+                    "coefficients": {"intercept": 0.0, "current": co / CURRENT},
+                }
+            )
         ),
     )
     _solve_with_inputs_fixed(m, unit)

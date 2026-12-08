@@ -183,11 +183,11 @@ def _multilinear_power(intercept: float):
     from flexops.surrogates.multilinear import MultilinearSurrogate
 
     return MultilinearSurrogate(
-        {
-            "input_variables": {"flow_out": "m^3/hr"},
-            "output_variables": {"power_electrical": "kW"},
-            "coefficients": {"flow_out": 0.4, "intercept": intercept},
-        }
+        MultilinearSurrogate.make_spec(
+            input_variables={"flow_out": "m^3/hr"},
+            output_variables={"power_electrical": "kW"},
+            coefficients={"flow_out": 0.4, "intercept": intercept},
+        )
     )
 
 

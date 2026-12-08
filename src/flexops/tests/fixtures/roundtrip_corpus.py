@@ -42,7 +42,7 @@ def api_freeze_like() -> pyo.ConcreteModel:
         source=m.waterfacility.tank.outlet, destination=m.waterfacility.plant.inlet
     )
     m.waterfacility.battery = fo.BatteryModel(
-        capacity=1 * pyunits.kWh, costing_package=m.costing
+        energy_capacity=1 * pyunits.kWh, costing_package=m.costing
     )
     m.costing.cost_process()
     m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
@@ -65,13 +65,58 @@ def battery_status() -> pyo.ConcreteModel:
     )
     m.site = fo.PlantBlock(time_block=m.time_block)
     m.site.battery = fo.BatteryModel(
-        capacity=10 * pyunits.kWh,
+        energy_capacity=10 * pyunits.kWh,
         power_charge_max=5 * pyunits.kW,
         power_discharge_max=5 * pyunits.kW,
         unit_commitment=UnitCommitmentConfig(status=True),
         costing_package=m.costing,
     )
     logic.add_startup_shutdown(m.site.battery, m.site.battery.status)
+    m.costing.cost_process()
+    m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
+    return m
+
+
+# --- datacenter ---
+
+
+def datacenter() -> pyo.ConcreteModel:
+    """Two servers, one with its own status, plus costed space cooling and chiller."""
+    m = pyo.ConcreteModel(name="datacenter")
+    m.time_block = fo.TimeBlock(
+        start_date="2025-07-01", end_date="2025-07-01T01:00", time_step=15 * pyunits.min
+    )
+    m.costing = fo.FlexCosting(
+        time_block=m.time_block,
+        energy_prices={"electrical": 0.1 * currency_units("USD") / pyunits.kWh},
+    )
+    m.site = fo.PlantBlock(time_block=m.time_block)
+    m.site.r1 = fo.Server(
+        utilization=[0.4, 0.6, 0.8, 0.5],
+        utilization_exponent=1.4,
+        idle_power=4 * pyunits.kW,
+        peak_power=12 * pyunits.kW,
+        fan_rated_power=0.3 * pyunits.kW,
+        rated_airflow=1.0 * pyunits.kg / pyunits.s,
+        airflow=[0.9, 0.9, 1.0, 0.9],
+        costing_package=m.costing,
+    )
+    m.site.r2 = fo.Server(
+        utilization=[0.7, 0.7, 0.7, 0.7],
+        idle_power=5 * pyunits.kW,
+        peak_power=15 * pyunits.kW,
+        liquid_fraction=0.5,
+        pdu_loss_fraction=0.03,
+        unit_commitment=UnitCommitmentConfig(status=True),
+        rated_power=20 * pyunits.kW,
+        costing_package=m.costing,
+    )
+    m.site.crah = fo.SpaceCooling(
+        cop=4.0, ancillary_intensity=0.08, costing_package=m.costing
+    )
+    m.site.chiller = fo.SpaceCooling(cop=5.5, costing_package=m.costing)
+    m.site.crah.cooling_load.fix(25.0)
+    m.site.chiller.cooling_load.fix(32.0)
     m.costing.cost_process()
     m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
     return m
@@ -606,7 +651,7 @@ def resource_boundaries() -> pyo.ConcreteModel:
     m.site.a3 = Arc(source=m.site.pump.outlet, destination=m.site.treated.inlet)
     m.site.a4 = Arc(source=m.site.treated.outlet, destination=m.site.sink.inlet_a)
     m.site.battery = fo.BatteryModel(
-        capacity=10 * pyunits.kWh,
+        energy_capacity=10 * pyunits.kWh,
         unit_commitment=UnitCommitmentConfig(status=False),
     )
     m.site.solar = fo.GenericRenewables(
@@ -829,7 +874,7 @@ def pump_scheduling() -> pyo.ConcreteModel:
 
     rate = 30 * pyunits.kW
     m.battery = fo.BatteryModel(
-        capacity=rate * 4 * pyunits.hr,
+        energy_capacity=rate * 4 * pyunits.hr,
         power_charge_max=rate,
         power_discharge_max=rate,
         eta_charge=0.95,
@@ -917,10 +962,15 @@ SURROGATE = {
     "unit": "site.pump",
     "relation": "power_electrical_relation",
     "surrogate_type": "multilinear",
-    "data": {
+    "config_version": 1,
+    "config": {
         "input_variables": {"flow_out": "m^3/hr"},
         "output_variables": {"power_electrical": "kW"},
-        "coefficients": {"flow_out": 0.8, "intercept": 1.5},
+        "terms": ["flow_out"],
+    },
+    "parameters": {
+        "intercept": {"value": 1.5, "fixed": True},
+        "flow_out": {"value": 0.8, "fixed": True},
     },
     "provenance": {"source": "datasheet"},
 }
@@ -940,7 +990,7 @@ def surrogate_and_dispatch() -> pyo.ConcreteModel:
     m.site = fo.PlantBlock(time_block=m.time_block)
     m.site.pump = fo.Pump(property_package=m.properties, costing_package=m.costing)
     m.site.battery = fo.BatteryModel(
-        capacity=10 * pyunits.kWh, costing_package=m.costing
+        energy_capacity=10 * pyunits.kWh, costing_package=m.costing
     )
     fo.apply_spec(m, [SURROGATE])
     charge = [0.0, 1.0, 2.0, 2.0, 0.5, 0.0]
@@ -1013,7 +1063,7 @@ def units_on_model() -> pyo.ConcreteModel:
     m.feed_to_tank = Arc(source=m.feed_pump.outlet, destination=m.tank.inlet)
     m.tank_to_product = Arc(source=m.tank.outlet, destination=m.product_pump.inlet)
     m.battery = fo.BatteryModel(
-        capacity=40.0 * pyunits.kWh,
+        energy_capacity=40.0 * pyunits.kWh,
         power_charge_max=10.0 * pyunits.kW,
         costing_package=m.costing,
     )
@@ -1028,6 +1078,7 @@ CASES = {
     "api_freeze_like": (api_freeze_like, True, "unit"),
     "battery_status": (battery_status, False, "unit"),
     "counted_trains": (counted_trains, False, "unit"),
+    "datacenter": (datacenter, False, "unit"),
     "degradation": (degradation, False, "unit"),
     "desalination": (desalination, True, "component"),
     "extension_constraint_objective": (extension_constraint_objective, True, "unit"),

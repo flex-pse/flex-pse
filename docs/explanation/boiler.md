@@ -25,7 +25,7 @@ can be reduced to boiler parameters directly (see the mapping table below).
 | `inlet_feedwater` | feedwater | `feedwater_property_package` (liquid) |
 | `outlet_steam` | steam | `steam_property_package` (gas) |
 
-Fuels can enter through inlet ports, for example biogas from a `Digestor`.
+Fuels can enter through inlet ports, for example biogas from a `Digester`.
 They can also come from utilities (`utility_fuel_source`), for example
 natural gas billed through the tariff. A boiler can use both kinds at once.
 Every fuel needs an entry in `heating_values`. A fired boiler needs at least
@@ -75,7 +75,7 @@ Without it a fast ramp-down or shutdown would be infeasible, because the
 stored heat has to go somewhere and firing can't go negative. An unfired HRSG
 also uses it to dump recovered heat while it's off. The term has no price,
 since it only wastes heat that was already paid for. `initial_heat_output` is
-a mutable `Param` registered as the rolling-horizon initial state.
+a fixed scalar `Var` registered as the rolling-horizon initial state.
 
 **Steam and feedwater.**
 

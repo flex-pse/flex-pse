@@ -27,7 +27,7 @@ Rules:
   Always use the `flexcore.nomenclature` constants. A literal name string
   anywhere else blocks review.
 - Storage units (for example
-  {class}`~flexops.unit_models.storage.battery.BatteryModel`) sign
+  {class}`~flexops.unit_models.general.battery.BatteryModel`) sign
   `POWER_ELECTRICAL` from the storage device's own frame. **Charging is
   positive, discharging is negative** (an export). This matches the
   general draw convention above. Charging is a draw, discharging offsets
@@ -52,6 +52,16 @@ Rules:
   **magnitude space**, positive, the way generation data is normally
   logged. That's why `power_generated`, not `power_electrical`, is the
   unit's registered IO output.
+- **Curtailment sits between the magnitude and the sign.**
+  `GenericRenewables` treats `power_generated` as *available* output. An
+  unregistered `curtailment_balance[t]` subtracts the non-negative
+  `power_curtailed[t]` to give `power_delivered[t]`, and the sign constraint
+  negates that. A surrogate swap therefore can't remove curtailment, and the
+  fitted relationship should be trained on availability data (irradiance,
+  wind speed), not metered output that was already curtailed. Curtailment
+  carries no cost, so when the marginal price of export is exactly zero, how
+  much gets curtailed is arbitrary. The optimizer is indifferent between
+  exporting and spilling.
 
 ## Fuel is a volume, not a power
 

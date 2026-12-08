@@ -418,3 +418,8 @@ around it.
 
 A resource only adds a block, its constraints and, for a stream, the state and arc
 variables it needs. It never changes a unit's equations.
+
+A `GridConnection` on a plant whose units all draw through an electricity resource
+sees the same net import as the resource's meter, since every draw reaches the
+resource. Put import and export limits on one of them, the meter's `max_import` and
+`max_export` or the `GridConnection`'s limits, not both.

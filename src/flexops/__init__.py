@@ -31,7 +31,7 @@ from flexops.unit_models import (
     Combustor,
     ConstantEnergyIntensityModel,
     DIDOBlock,
-    Digestor,
+    Digester,
     Electrolyzer,
     Exchanger,
     Feed,
@@ -41,16 +41,21 @@ from flexops.unit_models import (
     Product,
     Pump,
     ReverseOsmosis,
+    Server,
     SIDOBlock,
     SISOBlock,
+    SpaceCooling,
     Splitter,
     Tank,
     WaterElectrolyzer,
 )
-from flexops.unit_models.electrolyzer import ElectrolyzerTechnology, ProductPhase
-from flexops.unit_models.mixer import MixerTemperatureRule
+from flexops.unit_models.base.mixer import MixerTemperatureRule
 from flexops.unit_models.powergeneration.boiler import BoilerType
 from flexops.unit_models.powergeneration.combustor import CombustorPowerRelation
+from flexops.unit_models.watertreatment.electrolyzer import (
+    ElectrolyzerTechnology,
+    ProductPhase,
+)
 
 __version__ = _dist_version("flex-pse")
 
@@ -64,7 +69,7 @@ __all__ = [
     "CombustorPowerRelation",
     "ConstantEnergyIntensityModel",
     "DIDOBlock",
-    "Digestor",
+    "Digester",
     "Electrolyzer",
     "ElectrolyzerTechnology",
     "Exchanger",
@@ -91,6 +96,8 @@ __all__ = [
     "ReverseOsmosis",
     "SIDOBlock",
     "SISOBlock",
+    "Server",
+    "SpaceCooling",
     "SimpleAqueousFlow",
     "SimpleGasFlow",
     "SimpleUtility",
@@ -105,3 +112,21 @@ __all__ = [
     "emit_model",
     "extension",
 ]
+
+
+def __getattr__(name: str):
+    """Resolve a renamed unit-model class (``Digestor``) through ``unit_models``."""
+    from flexops import unit_models
+
+    if name in unit_models._RENAMED:
+        import warnings
+
+        new = unit_models._RENAMED[name]
+        warnings.warn(
+            f"flexops.{name} is renamed {new}; the old name will be removed in "
+            "the next release.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return getattr(unit_models, new)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

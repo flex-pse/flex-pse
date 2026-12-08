@@ -12,6 +12,7 @@ import pyomo.environ as pyo
 import pytest
 from idaes.core import declare_process_block_class
 from idaes.core.util.model_statistics import degrees_of_freedom
+from pydantic import BaseModel, ConfigDict
 from pyomo.environ import units as pyunits
 from pyomo.network import Port
 from pyomo.util.check_units import assert_units_consistent
@@ -19,7 +20,6 @@ from pyomo.util.check_units import assert_units_consistent
 from flexcore import nomenclature as nm
 from flexcore.config.schema import (
     ExternalDispatchSpec,
-    SurrogateSpec,
     SurrogateType,
     UnitConfig,
 )
@@ -48,7 +48,7 @@ def _multilinear(coefficients, input_variables=None, output_variables=None):
     """A MultilinearSurrogate over ``coefficients``, with sensible defaults.
 
     Args:
-        coefficients: The ``data['coefficients']`` mapping.
+        coefficients: The intercept and term values, by name.
         input_variables: ``{name: units}``; defaults to every non-intercept
             factor named in ``coefficients``, in m^3/hr.
         output_variables: ``{name: units}``; defaults to
@@ -63,12 +63,39 @@ def _multilinear(coefficients, input_variables=None, output_variables=None):
         }
         input_variables = {name: "m^3/hr" for name in names or {"flow_out"}}
     return MultilinearSurrogate(
-        {
-            "input_variables": input_variables,
-            "output_variables": output_variables or {"power_electrical": "kW"},
-            "coefficients": coefficients,
-        }
+        MultilinearSurrogate.make_spec(
+            input_variables=input_variables,
+            output_variables=output_variables or {"power_electrical": "kW"},
+            coefficients=coefficients,
+        )
     )
+
+
+class _AnyConfig(BaseModel):
+    """Accepts any config, for the hand-written test surrogates below."""
+
+    model_config = ConfigDict(extra="allow", frozen=True)
+
+
+class _CustomSurrogate(Surrogate):
+    """Base of the hand-written, unregistered surrogates these tests swap in.
+
+    A custom surrogate still implements the contract: a config model and its
+    parameters (none here). Its ``config`` is the dict it is constructed with.
+    """
+
+    surrogate_type = SurrogateType.MULTILINEAR
+    config_model = _AnyConfig
+
+    def __init__(self, config=None):
+        super().__init__({"config": dict(config or {})})
+
+    @classmethod
+    def parameter_shapes(cls, config):
+        return {}
+
+    def _build(self, unit, target):
+        raise NotImplementedError
 
 
 @declare_process_block_class("DummyOps")
@@ -393,8 +420,14 @@ def test_update_parameters_surrogate_coefficients_isolation():
         name: pyo.value(var) for name, var in block_deactivated.coefficients.items()
     }
 
-    # Update parameters on the active surrogate.
-    unit.update_parameters({"intercept": 5.0, "flow_out": 0.5})
+    # Both active surrogates name an intercept, so the bare name is ambiguous.
+    with pytest.raises(FlexConfigError, match="several relations"):
+        unit.update_parameters({"intercept": 5.0})
+
+    # Update parameters on one active surrogate, naming its relation.
+    unit.update_surrogate_parameters(
+        {"intercept": 5.0, "flow_out": 0.5}, relation_name="flow_relation"
+    )
 
     # Active surrogate's coefficients changed.
     assert pyo.value(unit.surrogate_flow.coefficients["intercept"]) == pytest.approx(
@@ -456,8 +489,8 @@ def test_register_surrogate_coefficients_preserves_other_relation_params():
     for p in unit._io_registry.parameters:
         by_relation.setdefault(p.relation_name or "<unit>", []).append(p.name)
 
-    assert by_relation["flow_relation"] == ["flow_out", "intercept"]
-    assert by_relation["secondary_flow_relation"] == ["flow_out", "intercept"]
+    assert by_relation["flow_relation"] == ["intercept", "flow_out"]
+    assert by_relation["secondary_flow_relation"] == ["intercept", "flow_out"]
 
     coef_map = {p.name: p for p in unit._io_registry.parameters}
     secondary = unit.surrogate_secondary_flow.coefficients
@@ -1106,9 +1139,7 @@ def test_swap_relation_accepts_a_non_multilinear_surrogate():
     pass, verified against a hand computation.
     """
 
-    class _SoftplusSurrogate(Surrogate):
-        def _validate(self):
-            pass
+    class _SoftplusSurrogate(_CustomSurrogate):
 
         @property
         def input_variables(self):
@@ -1120,7 +1151,7 @@ def test_swap_relation_accepts_a_non_multilinear_surrogate():
 
         def build(self, unit, target) -> tuple[None, Any]:
             q = unit.resolve_variable("flow_out", field="input_variables")
-            c = self.data
+            c = self.spec.config
 
             def body(t):
                 x = q[t] / pyunits.get_units(q[t])
@@ -1144,11 +1175,8 @@ def test_swap_relation_accepts_a_non_multilinear_surrogate():
     )
 
 
-class _LaggedSurrogate(Surrogate):
+class _LaggedSurrogate(_CustomSurrogate):
     """A surrogate whose body skips the horizon point where its lag is undefined."""
-
-    def _validate(self):
-        pass
 
     @property
     def input_variables(self):
@@ -1163,6 +1191,19 @@ class _LaggedSurrogate(Surrogate):
             return pyo.Constraint.Skip if t < 1 else 2.0 * pyunits.get_units(target[t])
 
         return None, body
+
+
+@pytest.mark.unit
+def test_blockless_swap_clears_previous_surrogate_instance():
+    """A surrogate that builds no block leaves no stale instance behind."""
+    _, unit = _unit_with_relation()
+    unit.swap_relation("power_electrical_relation", _DispatchSurrogate(spec=True))
+
+    unit.swap_relation("power_electrical_relation", _LaggedSurrogate({}))
+
+    record = unit._relation_record("power_electrical_relation")
+    assert record.surrogate_block is None
+    assert record.surrogate_instance is None
 
 
 @pytest.mark.unit
@@ -1189,9 +1230,7 @@ def test_reswapping_deactivates_a_builders_auxiliary_constraints():
     equality would stay active alongside the new one, double-counting.
     """
 
-    class _AuxSurrogate(Surrogate):
-        def _validate(self):
-            pass
+    class _AuxSurrogate(_CustomSurrogate):
 
         @property
         def input_variables(self):
@@ -1202,7 +1241,7 @@ def test_reswapping_deactivates_a_builders_auxiliary_constraints():
             return {"power_electrical": "kW"}
 
         def build(self, unit, target) -> tuple[None, Any]:
-            tag = self.data["tag"]
+            tag = self.spec.config["tag"]
             tb = unit.model().time_block
             suffix = f"_{tag:.0f}"
             unit.add_component(f"aux_z{suffix}", pyo.Var(tb.time_index, initialize=0.0))
@@ -1271,13 +1310,10 @@ def test_add_constant_intensity_relation_auto_swaps_from_surrogate():
     m = _model(4)
     cfg = UnitConfig(
         unit_model_class="OpsBlock",
-        surrogate=SurrogateSpec(
-            surrogate_type=SurrogateType.MULTILINEAR,
-            data={
-                "input_variables": {"power_electrical": "kW"},
-                "output_variables": {"power_electrical": "kW"},
-                "coefficients": {"power_electrical": 1.0},
-            },
+        surrogate=MultilinearSurrogate.make_spec(
+            input_variables={"power_electrical": "kW"},
+            output_variables={"power_electrical": "kW"},
+            coefficients={"power_electrical": 1.0},
         ),
     )
     m.unit = OpsBlock(property_package=m.props, flexops_config=cfg)
@@ -1620,13 +1656,10 @@ def test_fix_surrogate_coefficients_unknown_relation_raises():
         unit.fix_surrogate_coefficients("nope")
 
 
-class _NoCoefficientsSurrogate(Surrogate):
+class _NoCoefficientsSurrogate(_CustomSurrogate):
     """A surrogate whose block carries no ``coefficients`` attribute."""
 
     surrogate_type = SurrogateType.MULTILINEAR
-
-    def _validate(self):
-        pass
 
     @property
     def input_variables(self):
@@ -1640,6 +1673,135 @@ class _NoCoefficientsSurrogate(Surrogate):
         block = pyo.Block(concrete=True)
         output_units = pyunits.get_units(target[0])
         return block, lambda t: 1.0 * output_units
+
+
+class _DispatchSurrogate(_CustomSurrogate):
+    """Surrogate double exposing configurable OpsBlock dispatch helpers."""
+
+    surrogate_type = SurrogateType.MULTILINEAR
+
+    @property
+    def input_variables(self):
+        return {}
+
+    @property
+    def output_variables(self):
+        # Swapped onto several relations, so it names no output to check.
+        return {}
+
+    def __init__(self, *, spec=False, objective=None):
+        super().__init__({})
+        self._has_spec = spec
+        self._objective = objective
+
+    def build(self, unit, target):
+        block = pyo.Block(concrete=True)
+        output_units = pyunits.get_units(target[0])
+        if self._objective == "regression":
+            block.get_regression_objective = lambda **kwargs: kwargs.get("value", 1.0)
+        elif self._objective == "fallback":
+            block.get_objective = lambda **kwargs: kwargs.get("value", 2.0)
+        if self._has_spec:
+            self.read_spec = lambda block, target: {
+                "block": block,
+                "target": target,
+            }
+        return block, lambda t: 1.0 * output_units
+
+
+@pytest.mark.unit
+def test_get_surrogate_spec_dispatches_named_and_default_relation():
+    """get_surrogate_spec delegates for an explicit or the only active relation."""
+    _, unit = _flow_relation_unit()
+    unit.swap_relation("flow_relation", _DispatchSurrogate(spec=True))
+
+    named = unit.get_surrogate_spec("flow_relation")
+    default = unit.get_surrogate_spec()
+
+    assert named["target"] is unit.flow_out
+    assert set(named) == {"block", "target"}
+    assert default["target"] is unit.flow_out
+
+
+@pytest.mark.unit
+def test_get_surrogate_spec_rejects_invalid_or_unsupported_relations():
+    """get_surrogate_spec reports lookup, activation, and capability errors."""
+    _, unit = _flow_relation_unit()
+    with pytest.raises(FlexConfigError, match="not_registered"):
+        unit.get_surrogate_spec("not_registered")
+    with pytest.raises(FlexConfigError, match="no active surrogate blocks"):
+        unit.get_surrogate_spec()
+
+    unit.swap_relation("flow_relation", _NoCoefficientsSurrogate({}))
+    spec = unit.get_surrogate_spec()
+    assert spec.parameters == {} and spec.surrogate_type is SurrogateType.MULTILINEAR
+
+    record = unit._relation_record("flow_relation")
+    record.surrogate_instance = object()
+    with pytest.raises(FlexConfigError, match="does not implement read_spec"):
+        unit.get_surrogate_spec()
+
+
+@pytest.mark.unit
+def test_get_surrogate_spec_rejects_registered_relation_without_surrogate():
+    """An explicitly selected registered relation must have an active surrogate."""
+    _, unit = _flow_relation_unit()
+    with pytest.raises(FlexConfigError, match="has no active surrogate block"):
+        unit.get_surrogate_spec("flow_relation")
+
+
+@pytest.mark.unit
+def test_get_surrogate_objective_dispatches_helpers_and_default_relation():
+    """get_surrogate_objective prefers regression then fallback helpers."""
+    _, unit = _flow_relation_unit()
+    unit.swap_relation("flow_relation", _DispatchSurrogate(objective="regression"))
+    assert unit.get_surrogate_objective(value=3.0) == pytest.approx(3.0)
+
+    _, fallback_unit = _flow_relation_unit()
+    fallback_unit.swap_relation(
+        "flow_relation", _DispatchSurrogate(objective="fallback")
+    )
+    assert fallback_unit.get_surrogate_objective(value=4.0) == pytest.approx(4.0)
+
+
+@pytest.mark.unit
+def test_get_surrogate_objective_rejects_invalid_or_unsupported_relations():
+    """get_surrogate_objective reports lookup, activation, and capability errors."""
+    _, unit = _flow_relation_unit()
+    with pytest.raises(FlexConfigError, match="not_registered"):
+        unit.get_surrogate_objective("not_registered")
+    with pytest.raises(FlexConfigError, match="no active surrogate blocks"):
+        unit.get_surrogate_objective()
+    with pytest.raises(FlexConfigError, match="has no active surrogate block"):
+        unit.get_surrogate_objective("flow_relation")
+
+    unit.swap_relation("flow_relation", _NoCoefficientsSurrogate({}))
+    with pytest.raises(FlexConfigError, match="does not expose a usable objective"):
+        unit.get_surrogate_objective()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("method", ["get_surrogate_spec", "get_surrogate_objective"])
+def test_single_surrogate_queries_require_relation_name_when_ambiguous(method):
+    """With several active surrogates, a default query names them and refuses."""
+    _, unit = _two_flow_relation_unit()
+    unit.swap_relation(
+        "flow_relation", _DispatchSurrogate(spec=True, objective="regression")
+    )
+    unit.swap_relation(
+        "secondary_flow_relation",
+        _DispatchSurrogate(spec=True, objective="regression"),
+    )
+
+    with pytest.raises(
+        FlexConfigError,
+        match=r"2 active surrogate blocks \('flow_relation', "
+        r"'secondary_flow_relation'\); pass relation_name",
+    ):
+        getattr(unit, method)()
+
+    # An explicit name still resolves unambiguously.
+    getattr(unit, method)("secondary_flow_relation")
 
 
 @pytest.mark.unit

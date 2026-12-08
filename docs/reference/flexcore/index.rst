@@ -10,7 +10,7 @@ Solvers
 .. currentmodule:: flexcore.solvers
 
 The solver layer classifies a model, detects which solvers are installed, and
-selects one. It errors loudly rather than transforming the model (see
+selects one. It errors or warns rather than transforming a model silently (see
 :doc:`../../explanation/relaxation_policies`).
 
 .. autofunction:: get_solver
@@ -42,19 +42,24 @@ calling :func:`get_solver`.
      - LP, MILP
    * - ``cbc``
      - LP, MILP
+   * - ``pounce``
+     - NLP, QP (preferred over IPOPT when installed)
    * - ``ipopt``
-     - NLP (built from idaes with HSL ``ma27`` when available, else stock IPOPT)
+     - NLP, QP (built from idaes with HSL ``ma57`` when available, else stock IPOPT)
    * - ``scip``
      - MILP, MINLP (preferred over HiGHS for MILP, the default open source MINLP solver)
    * - ``gurobi``
      - LP, QP, MILP
 
+IPOPT's ``ma57`` linear solver is from HSL, a collection of Fortran codes for
+large-scale scientific computation. See http://www.hsl.rl.ac.uk.
+
 Solve strategies
 ~~~~~~~~~~~~~~~~
 
 A facade's strategy decides how one ``solve`` call becomes solver calls. The
-default, :class:`Direct`, solves once. :class:`RelaxAndFix` is an opt-in MIP
-heuristic (see :doc:`../../explanation/solve_strategies`). Every ``solve``
+default, :class:`Direct`, solves once. :class:`RelaxAndFix` is a MIP heuristic,
+opt-in except for a MINLP when no MINLP solver is installed (see :doc:`../../explanation/solve_strategies`). Every ``solve``
 leaves a :class:`SolveReport` on ``SolverFacade.last_report``.
 
 .. code-block:: python
@@ -205,6 +210,7 @@ Shared building blocks
    IOVariableSpec
    SurrogateSpec
    SurrogateType
+   ParameterState
    ExternalDispatchSpec
    UnitCommitmentConfig
    DegradationSpec
@@ -224,6 +230,8 @@ Config I/O
 
 .. autofunction:: dump_spec
 
+.. autofunction:: dumps_spec
+
 .. autofunction:: read_source
 
 .. autofunction:: resolve_sources
@@ -231,6 +239,42 @@ Config I/O
 .. autodata:: MIGRATIONS
 
 .. autofunction:: export_json_schemas
+
+Config folder layout
+~~~~~~~~~~~~~~~~~~~~
+
+.. automodule:: flexcore.config.layout
+   :no-members:
+
+.. currentmodule:: flexcore.config.layout
+
+.. autoclass:: ConfigLayout
+   :members:
+
+.. autofunction:: register_data_category
+
+.. autofunction:: spec_file
+
+.. autofunction:: readme_text
+
+.. autodata:: README_FILE
+
+.. autodata:: SPEC_FILE
+
+.. autodata:: DATA_CATEGORIES
+   :no-value:
+
+.. autodata:: EMIT_CATEGORIES
+   :no-value:
+
+Surrogate migration
+~~~~~~~~~~~~~~~~~~~
+
+.. currentmodule:: flexcore.config.surrogate_migration
+
+.. autofunction:: migrate_surrogate_spec
+
+.. autofunction:: is_legacy_surrogate
 
 Nomenclature
 ------------

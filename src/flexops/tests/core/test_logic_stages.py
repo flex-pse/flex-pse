@@ -12,8 +12,8 @@ from flexops import apply_spec, build_model
 from flexops.core.compare import model_differences
 from flexops.core.ops_block import OpsBlockData
 from flexops.core.stages import LOGIC_ORDER
-from flexops.unit_models.storage.battery import BatteryModelData
-from flexops.unit_models.storage.tank import TankData
+from flexops.unit_models.general.battery import BatteryModelData
+from flexops.unit_models.general.tank import TankData
 
 KW = {"value": 0.0, "units": "kW"}
 KW_MAX = {"value": 10.0, "units": "kW"}
@@ -273,7 +273,7 @@ def battery(name="p.b", **fields):
         "name": name,
         "unit_model_class": "BatteryModel",
         "property_package": None,
-        "construction_options": {"capacity": {"value": 1.0, "units": "kWh"}},
+        "construction_options": {"energy_capacity": {"value": 1.0, "units": "kWh"}},
         **fields,
     }
 

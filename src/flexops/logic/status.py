@@ -213,8 +213,10 @@ def add_status(
             value=max_count,
         )
     for relation in unit._io_registry.relations:
-        if relation.surrogate is not None:
-            require_no_intercept(unit, relation.name, relation.surrogate, max_count)
+        if relation.surrogate_instance is not None:
+            require_no_intercept(
+                unit, relation.name, relation.surrogate_instance, max_count
+            )
     record(
         unit,
         "status",
