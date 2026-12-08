@@ -238,6 +238,27 @@ class CoefficientRegistry:
                 entry.fix()
 
 
+class RelaxDirection(enum.StrEnum):
+    """Which way a relation's target may move off the relation when relaxed.
+
+    Declared by a unit on :meth:`~flexops.core.ops_block.OpsBlockData.register_relation`
+    when the optimizer is normally pushed to keep the target on the relation,
+    so relaxing the equality to an inequality changes nothing at the optimum:
+
+    * ``GE``: the target may exceed the relation (``target >= f(x)``). Use it
+      for a quantity that costs more as it grows, such as a power draw.
+    * ``LE``: the target may fall short of the relation (``target <= f(x)``).
+      Use it for a quantity that is worth more as it grows, such as an output.
+
+    The reformulator only relaxes a relation when ``f`` has the matching
+    curvature (convex for ``GE``, concave for ``LE``), and checks after the
+    solve that the target stayed on the relation.
+    """
+
+    GE = "ge"
+    LE = "le"
+
+
 class BoundaryKind(enum.StrEnum):
     """Which side of a facility boundary a registered flow crosses."""
 
@@ -361,6 +382,8 @@ class RelationRecord:
             :meth:`~flexops.core.ops_block.OpsBlockData.get_surrogate_spec`
             to read its spec back (``read_spec``) without depending on block
             attributes; it is the one source of the relation's spec.
+        relax: The direction the reformulator may relax this relation in, or
+            ``None`` if it may not (see :class:`RelaxDirection`).
     """
 
     constraint: Any
@@ -374,6 +397,7 @@ class RelationRecord:
     surrogate_blocks: list = field(default_factory=list)
     surrogate_instances: list = field(default_factory=list)
     surrogate_instance: Any = None
+    relax: RelaxDirection | None = None
 
 
 @dataclass
