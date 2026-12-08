@@ -11,13 +11,14 @@ from pyomo.network import Arc, Port
 
 from flexcore import nomenclature as nm
 from flexcore.config.io import resolve_source_path, resolve_sources
-from flexcore.config.schema import SurrogateSpec, UnitConfig
+from flexcore.config.schema import SurrogateSpec, TariffData, UnitConfig
 from flexcore.config.spec import (
     AUTO,
     KINDS,
     PACKAGE_REF,
     Connection,
     CostingElement,
+    DRFileRef,
     Element,
     FlowsheetSpec,
     SurrogateElement,
@@ -519,12 +520,16 @@ def _resolve_source(source, base_dir):
     """Resolve every file path in a source of any shape, passing tags through.
 
     Args:
-        source: A path or tag, a list of them, a mapping of utility to one, or None.
+        source: A path, tag or inline tariff, a list of them, a mapping of utility
+            to one, or None.
         base_dir: The config file's directory, or None.
 
     Returns:
-        ``source`` with the same shape and each ``.json``/``.csv`` path resolved.
+        ``source`` with the same shape, each ``.json``/``.csv`` path resolved and
+        each inline tariff as plain data.
     """
+    if isinstance(source, TariffData):
+        return source.model_dump()
     if isinstance(source, list):
         return [_resolve_source(item, base_dir) for item in source]
     if isinstance(source, dict):
@@ -533,6 +538,39 @@ def _resolve_source(source, base_dir):
     if source is None or not source.lower().endswith((".json", ".csv")):
         return source
     return str(resolve_source_path(source, base_dir))
+
+
+def _has_inline_tariff(source) -> bool:
+    """Whether a tariff source of any shape writes a tariff's data inline."""
+    if isinstance(source, TariffData):
+        return True
+    if isinstance(source, list):
+        return any(_has_inline_tariff(item) for item in source)
+    if isinstance(source, dict):
+        return any(_has_inline_tariff(item) for item in source.values())
+    return False
+
+
+def _absolute_sources(value, base_dir):
+    """Return ``value`` with every ``$source`` path resolved against ``base_dir``.
+
+    The files are not read: the data keeps its references, now independent of
+    the spec's directory, for whatever resolves them later.
+
+    Args:
+        value: JSON data that may contain ``{"$source": path}`` mappings.
+        base_dir: The config file's directory, or None.
+
+    Returns:
+        A copy of ``value`` with absolute ``$source`` paths.
+    """
+    if isinstance(value, dict):
+        if set(value) == {"$source"}:
+            return {"$source": str(resolve_source_path(value["$source"], base_dir))}
+        return {key: _absolute_sources(item, base_dir) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_absolute_sources(item, base_dir) for item in value]
+    return value
 
 
 def _build_costing(model, element: CostingElement, ctx: BuildContext):
@@ -560,16 +598,32 @@ def _build_costing(model, element: CostingElement, ctx: BuildContext):
 
     import_prices = quantities(element.energy_prices)
     export_prices = quantities(element.export_prices)
+    # A program split across a DR file and the spec goes to FlexCosting as both
+    # parts, so emit_model writes the split back. Paths written in the spec are
+    # made absolute; paths inside the DR file resolve against that file.
+    dr_file = demand_response = None
+    if isinstance(element.dr, DRFileRef):
+        dr_file = str(resolve_source_path(element.dr.source, ctx.base_dir))
+        inline = element.dr.model_dump(
+            by_alias=True, exclude_unset=True, exclude={"source"}
+        )
+        demand_response = _absolute_sources(inline, ctx.base_dir) or None
+    elif element.dr is not None:
+        demand_response = _absolute_sources(
+            element.dr.model_dump(by_alias=True), ctx.base_dir
+        )
+    tariff = _resolve_source(element.tariff_source, ctx.base_dir)
+    inline_tariff = _has_inline_tariff(element.tariff_source)
     return FlexCosting(
         time_block=model.time_block,
-        tariff_file=_resolve_source(element.tariff_source, ctx.base_dir),
+        tariff_file=None if inline_tariff else tariff,
+        tariff=tariff if inline_tariff else None,
+        dr_file=dr_file,
         energy_prices=import_prices or None,
         export_prices=export_prices or None,
         decomposition_type=element.decomposition_type,
         currency=element.currency,
-        dr_event_file=_resolve_source(
-            None if element.dr is None else element.dr.events_source, ctx.base_dir
-        ),
+        demand_response=demand_response,
         consumption_estimate=element.consumption_estimate,
         fixed_operating_cost=element.fixed_operating_cost,
         prorate_monthly_charges=element.prorate_monthly_charges,

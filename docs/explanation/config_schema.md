@@ -39,7 +39,7 @@ inside it:
 
 ```json
 {
-  "schema_version": "0.1.1",
+  "schema_version": "0.2.1",
   "name": "waterfacility",
   "elements": [
     {"kind": "unit", "name": "waterfacility.plant",
@@ -48,8 +48,7 @@ inside it:
     {"kind": "objective", "name": "objective", "expression": "cost"},
     {"kind": "unit", "name": "waterfacility.tank", "unit_model_class": "Tank",
      "connections": [{"port": "outlet", "to": "waterfacility.plant.inlet"}]},
-    {"kind": "costing", "name": "costing", "tariff_source": "tariff.json",
-     "dr": {"events_source": "dr_events.json"}},
+    {"kind": "costing", "name": "costing", "tariff_source": "tariff.json"},
     {"kind": "plant", "name": "waterfacility"},
     {"kind": "time", "start_date": "2025-01-01", "end_date": "2025-01-30",
      "time_step": "15 min"},
@@ -129,9 +128,9 @@ or a fixed demand profile, can live beside the spec:
  "value": {"$source": "data/demand.json.gz"}}
 ```
 
-A `$source` also works anywhere in a unit's `construction_options`. A `$source` path is relative to the spec file and names a `.json` or gzipped
-`.json.gz` file. A time series can carry the time points it was made for, with
-the fields of the `time` element:
+A `$source` also works anywhere in a unit's `construction_options`. A `$source` path is relative to the spec file and names a `.json`, gzipped
+`.json.gz` or `.csv` file. A time series can carry the time points it was made
+for, with the fields of the `time` element:
 
 ```json
 {"time": {"start_date": "2025-06-01", "end_date": "2025-06-15", "time_step": "15 min"},
@@ -140,6 +139,61 @@ the fields of the `time` element:
 
 Building then refuses a series made for other dates or another step. A plain list
 is only checked for length.
+
+A CSV holds one column of numbers, which is read as a plain list, or
+`timestamp,value` rows, which are read as a dated series like the one above.
+Either may start with a header row. Timestamps are naive local ISO-8601 times,
+evenly spaced:
+
+```text
+timestamp,kW
+2025-06-16T00:00,812.5
+2025-06-16T01:00,790.0
+```
+
+`load_spec` checks that tariff files exist, including those in lists and utility
+mappings. It reads price and DR `$source` files to check file existence, CSV
+shape and the combined program's `DRConfig` validity. A field given in both a
+DR file and the spec is an error. Errors name the spec field and the source
+file. Time alignment, including dated meter history against
+`historical_power.start` and `time_step_minutes`, stays a build-time check.
+Tariff contents are also checked at build time by EECO; inline tariffs get only
+a structural check when loaded.
+
+### Everything in one file, or split across files
+
+A spec can carry all of its data, or point to files that hold some of it. The
+tariff and the demand-response program each work both ways.
+
+`tariff_source` names a tariff file (`.json` or `.csv`), or holds the tariff's
+data inline, in the form a tariff JSON file has:
+
+```json
+{"kind": "costing", "name": "costing",
+ "tariff_source": {"tariff_data": [{"utility": "electric", "type": "energy",
+   "name": "flat", "month_start": 1, "month_end": 12,
+   "weekday_start": 0, "weekday_end": 6, "hour_start": 0, "hour_end": 24,
+   "charge (metric)": 0.12, "units": "$/kWh"}]}}
+```
+
+A list of tariffs to merge, or a mapping of utility to tariff, can mix files and
+inline tariffs. `emit_model` writes a tariff passed to `FlexCosting(tariff=...)`
+as data inline; a loaded rate_data `DataFrame` has no spec form.
+
+`costing.dr` holds the program inline, or names a DR JSON file with `$source`. The
+file holds the whole program or only some of its fields (a JSON list in the file
+is its events), and the fields it leaves out are written beside `$source`:
+
+```json
+"dr": {"$source": "price/dr_events.json",
+       "historical_power": {"start": "2025-06-16T00:00", "time_step_minutes": 60,
+                            "values_kW": {"$source": "price/meter.csv"}},
+       "baseline": {"method": "fixed_level", "firm_level_kW": 150},
+       "payment": {"kind": "capacity"}}
+```
+
+A field given in both places is an error. A `$source` inside the DR file
+resolves against the file's own folder. See {doc}`demand_response`.
 
 `emit_model(sources={"plant.pv.capacity_factor": "raw/solar.json"})` references
 the file an option was read from instead of copying its values into the spec.
@@ -169,6 +223,27 @@ and surrogate data to `surrogate/`. Kinds with no subfolder keep their values in
 `config/README.md` that describes each subfolder, and `load_spec("config")` and
 `build_model("config")` read it. Delete the README's first line to keep your own
 edits to it; otherwise it is rewritten each time the spec is saved.
+
+`load_spec("model.zip")` and `build_model("model.zip")` accept a ZIP containing
+`config.json` at its root or inside a single top-level folder. ZIP loading
+rejects unsafe entry paths, symlinks and duplicate names. Archives are limited
+to 10,000 entries and 256 MiB unpacked, with the byte limit also enforced while
+extracting. File references, including nested `$source` references, must resolve
+inside the unpacked archive.
+
+The temporary folder stays attached to the loaded spec, which a built model
+also retains, and is cleaned up when its last owner is released. References
+remain references, preserving the file/inline split. To save a ZIP-loaded model
+as a normal config folder:
+
+```python
+from flexcore.config.io import dump_spec
+from flexops import build_model, emit_model
+
+model = build_model("model.zip")
+spec = emit_model(model, config_dir="saved")
+dump_spec(spec, "saved")
+```
 
 `sweep/` and `opsdata/` hold the data surrogates are fitted to: sweep results
 and measured plant data. `surrogate/` holds the fit configs, each a
@@ -430,7 +505,11 @@ so schema changes show up in review and other tools can validate against it.
 Changing the default fix policy is a breaking change and needs a new version.
 Version 0.1.1 renames the `BatteryModel` `capacity` option and Var to
 `energy_capacity`; a 0.1.0 spec is rewritten on load, except for extension
-functions, which are user code.
+functions, which are user code. Version 0.2.1 replaces the `costing.dr`
+placeholder `{"events_source": ...}` with a full demand-response program (see
+{doc}`demand_response`). An empty placeholder is dropped on load, but one that
+names an events file cannot be translated, so loading it raises a
+`FlexConfigError` that says to write the program.
 
 ## The FlexParameterize and FlexOps seam
 
