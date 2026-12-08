@@ -8,9 +8,9 @@ import math
 
 import pandas as pd
 
-# One of two EECO imports in the whole codebase (the other being in ``opex.py``). 
-# Soft import: this module imports without EECO's demand-response module 
-# (available from v0.5.0), and the first use raises a ``FlexConfigError``. 
+# One of two EECO imports in the whole codebase (the other being in ``opex.py``).
+# Soft import: this module imports without EECO's demand-response module
+# (available from v0.5.0), and the first use raises a ``FlexConfigError``.
 # The ``ImportError`` is kept, not dropped, so a failure inside
 # ``eeco.demandresponse`` (not only its absence) reaches the user with its cause.
 # Every function that reaches into eeco calls _require_eeco_dr() first.

@@ -30,11 +30,19 @@ SPEC = {
 
 
 def _zip(tmp_path, entries):
+    """Write a ZIP whose entry names are stored exactly as given, on any OS."""
     path = tmp_path / "config.zip"
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for name, data in entries:
+            if isinstance(name, zipfile.ZipInfo):
+                # A ready-made entry, e.g. with symlink bits in external_attr.
+                archive.writestr(name, data)
+                continue
             info = zipfile.ZipInfo("placeholder")
-            info.filename = name  # set after __init__, so Windows keeps backslashes
+            # Set after __init__, which turns backslashes into "/" on Windows.
+            info.filename = name
+            # A ZipInfo doesn't inherit the archive's compression; it defaults to stored.
+            info.compress_type = archive.compression
             archive.writestr(info, data)
     return path
 

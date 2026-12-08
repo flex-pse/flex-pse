@@ -496,10 +496,13 @@ def test_dr_binary_warning_threshold(caplog, threshold, warns):
     assert ("dr_binary_warning_threshold" in caplog.text) is warns
     if warns:
         assert "6 unfixed binary variables" in caplog.text
-    assert sum(
-        var.is_binary() and not var.fixed
-        for var in m.costing.opex.dr.component_data_objects(pyo.Var)
-    ) == 6
+    assert (
+        sum(
+            var.is_binary() and not var.fixed
+            for var in m.costing.opex.dr.component_data_objects(pyo.Var)
+        )
+        == 6
+    )
 
 
 @pytest.mark.unit
