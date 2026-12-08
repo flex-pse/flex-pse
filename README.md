@@ -82,4 +82,4 @@ pre-commit install --hook-type pre-push
 ```
 
 ## Disclaimer
-This repository contains a significant amount of code that was generated via a large-language model. 
+This repository contains code that was generated via a large-language model. 
