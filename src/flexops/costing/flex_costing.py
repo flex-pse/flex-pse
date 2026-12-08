@@ -8,8 +8,9 @@ owns:
   delegated to the external EECO package via the :mod:`flexops.costing.opex`
   bridge), a user-defined **fixed operating cost** (maintenance/labor/chemicals),
   and any **scalar operating cost** (non-energy flows/supplies/products priced
-  natively in flex-pse, never through EECO). ``opex.total_operating_cost`` is
-  their sum and is re-exposed as :attr:`aggregate_operating_cost`.
+  natively in flex-pse, never through EECO), less any **demand-response
+  revenue** (EECO's demand-response module). ``opex.total_operating_cost`` is
+  that net and is re-exposed as :attr:`aggregate_operating_cost`.
 * **``capex``** — capital cost. In v0 an **empty placeholder**
   (``total_capital_cost == 0``, re-exposed as :attr:`aggregate_capital_cost`);
   later milestones aggregate per-unit capital costs into it. Capital cost enters
@@ -51,29 +52,36 @@ from collections.abc import Mapping, Sequence, Sized
 from typing import Any
 
 import numpy as np
+import pandas as pd
 import pyomo.environ as pyo
 from idaes.core import FlowsheetCostingBlockData, declare_process_block_class
-from pyomo.common.config import ConfigValue
+from pyomo.common.config import ConfigValue, NonNegativeInt
 from pyomo.core.base.units_container import UnitsError
 from pyomo.environ import units as pyunits
 from pyomo.util.check_units import assert_units_consistent, assert_units_equivalent
 
 from flexcore import nomenclature as nm
+from flexcore.config.schema import DRConfig
 from flexcore.exceptions import FlexConfigError, FlexSolverError
 from flexcore.logger import get_logger
 from flexops.core.registration import iter_io_registry
+from flexops.costing.demand_response import (
+    add_dr_revenue,
+    check_dr_history,
+    check_dr_resolution,
+    evaluate_dr_revenue,
+    resolve_dr_program,
+)
 from flexops.costing.opex import (
     _ELECTRIC,
     _GAS,
     EECO_GAS_USAGE_UNITS,
     EECO_POWER_UNITS,
-    DRConfig,
     add_electricity_cost,
     add_fuel_cost,
     currency_units,
     evaluate_cost,
     evaluate_fuel_cost,
-    load_dr_program,
     load_tariff,
     merge_tariffs,
     tariff_currency_units,
@@ -106,7 +114,8 @@ def _is_multi_tariff_source(source) -> bool:
     records ``list[dict]`` and a ``{"tariff_data": [...]}`` payload:
 
     * a mapping is multi-tariff unless it carries the ``"tariff_data"`` key;
-    * a sequence is multi-tariff unless its entries are row records (dicts).
+    * a sequence is multi-tariff unless its entries are row records (dicts
+      without a ``"tariff_data"`` key).
 
     Args:
         source: The configured ``tariff_file``/``tariff`` value.
@@ -119,7 +128,10 @@ def _is_multi_tariff_source(source) -> bool:
         return "tariff_data" not in source
     if isinstance(source, (str, bytes)) or not isinstance(source, Sequence):
         return False
-    return len(source) > 0 and not all(isinstance(item, Mapping) for item in source)
+    # A list of {"tariff_data": ...} payloads is several tariffs, not row records.
+    return len(source) > 0 and not all(
+        isinstance(item, Mapping) and "tariff_data" not in item for item in source
+    )
 
 
 def _price_mapping_domain(field: str):
@@ -240,6 +252,33 @@ def _price_in_units(price, per_quantity_units):
     return price * per_quantity_units
 
 
+def _dr_config_domain(value):
+    """Accept a demand-response program, or part of one, as a DRConfig or data.
+
+    The program is validated when the block builds, once any ``dr_file`` part
+    is merged in (see :func:`~flexops.costing.demand_response.resolve_dr_program`).
+
+    Args:
+        value: A :class:`~flexcore.config.schema.DRConfig`, a mapping of some or
+            all of its fields, or ``None``.
+
+    Returns:
+        ``value``; a mapping is copied.
+
+    Raises:
+        FlexConfigError: If ``value`` is none of these.
+    """
+    if value is None or isinstance(value, DRConfig):
+        return value
+    if isinstance(value, Mapping):
+        return dict(value)
+    raise FlexConfigError(
+        "demand_response must be a DRConfig or a mapping of its fields; got "
+        f"{type(value).__name__}.",
+        field="demand_response",
+    )
+
+
 def _optional_rate_domain(value):
     """Validate an optional annual rate (a fraction, or ``None`` for unset).
 
@@ -278,8 +317,8 @@ class OperatingCostBreakdown:
         fixed: The configured fixed operating cost (a constant).
         scalar: Non-energy scalar operating cost summed over registered
             scalar-cost entries; ``0`` when none registered.
-        dr_revenue: Demand-response incentive credit (subtracted); ``0`` in v0
-            (DR is containers-only).
+        dr_revenue: Demand-response revenue (subtracted), settled ex post on
+            the realized power; ``0`` without a demand-response program.
         total: ``electricity + fuel + fixed + scalar - dr_revenue``.
         imports: Import cost per natively priced carrier, keyed like
             ``energy_prices``; ``None`` unless
@@ -495,11 +534,34 @@ class FlexCostingData(FlowsheetCostingBlockData):
         ),
     )
     CONFIG.declare(
-        "dr_event_file",
+        "demand_response",
         ConfigValue(
             default=None,
-            description="Optional path to an EECO demand-response program file. "
-            "v0 loads it into a container only (no DR constraints built).",
+            domain=_dr_config_domain,
+            description="Optional demand-response program, as a "
+            "flexcore.config.schema.DRConfig or the equivalent plain data, or the "
+            "fields dr_file leaves out. Its revenue is built with EECO and "
+            "subtracted from the operating cost. A payment schedule with regions "
+            "adds binaries unless every event fixes region_x1.",
+        ),
+    )
+    CONFIG.declare(
+        "dr_binary_warning_threshold",
+        ConfigValue(
+            default=1000,
+            domain=NonNegativeInt,
+            description="Warn when demand-response payment regions add more "
+            "than this many unfixed binary variables. Events with region_x1 "
+            "set do not count. This only warns; the formulation is unchanged.",
+        ),
+    )
+    CONFIG.declare(
+        "dr_file",
+        ConfigValue(
+            default=None,
+            description="Optional path to a demand-response JSON file: the whole "
+            "program, some of its fields (with the rest in demand_response), or a "
+            "list of its events. A field given in both is an error.",
         ),
     )
     CONFIG.declare(
@@ -622,19 +684,20 @@ class FlexCostingData(FlowsheetCostingBlockData):
     # -- build (construction time; no aggregation, no EECO call) ----------
 
     def build(self) -> None:
-        """Validate config, load the tariff + DR container, init empty registries.
+        """Validate config, load the tariff, init empty registries.
 
-        Loads the tariff and the DR program (into the ``dr`` container) but
-        builds **no** aggregation, **no** ``opex``/``capex`` sub-blocks, and
-        **no** DR constraints here — everything is deferred to
+        Loads the tariff but builds **no** aggregation, **no**
+        ``opex``/``capex`` sub-blocks, and **no** DR constraints here — everything
+        is deferred to
         :meth:`cost_process` so the block may be constructed before any units
         exist (the construction-order invariant).
 
         Raises:
             FlexConfigError: If not exactly one of ``tariff_file``/``tariff`` is
                 given, ``time_block`` is missing, an ``export_prices`` key has no
-                ``energy_prices`` entry, or a per-period price does not have one
-                value per time point.
+                ``energy_prices`` entry, a per-period price does not have one
+                value per time point, or the demand-response program (from
+                ``dr_file`` and ``demand_response``) cannot be read or is invalid.
         """
         # super().build() runs build_global_params, which resolves the tariff
         # (exclusivity check) and sets self._tariff, self._currency, base_currency.
@@ -646,6 +709,12 @@ class FlexCostingData(FlowsheetCostingBlockData):
                 field="time_block",
                 value=None,
             )
+
+        # dr_program: the demand-response program as built (a DRConfig, or None),
+        # assembled from dr_file and demand_response and validated as a whole.
+        self.dr_program = resolve_dr_program(
+            self.config.demand_response, self.config.dr_file
+        )
 
         # Normalize every configured price to a scalar or one value per time point.
         # This is the earliest point the horizon length is known, so it is where a
@@ -670,8 +739,6 @@ class FlexCostingData(FlowsheetCostingBlockData):
                     field="export_prices",
                     value=name,
                 )
-
-        self.dr = DRConfig(program=load_dr_program(self.config.dr_event_file))
 
         # _registered_power: units that opted into this costing package. Power
         # AGGREGATION does not read this -- it pulls from the model in
@@ -753,21 +820,6 @@ class FlexCostingData(FlowsheetCostingBlockData):
         )
         self._registered_scalar_costs[name] = spec
         return spec
-
-    # -- DR hook (no-op in v0; containers-only) ---------------------------
-
-    def _build_dr(self) -> None:
-        """No-op demand-response hook (v0 is containers-only).
-
-        Exists so later DR work is additive; it builds no DR event, curtailment,
-        incentive, or capacity constraints.
-        """
-        if self.dr is not None and self.dr.program is not None:
-            _log.debug(
-                "DR program present but v0 is containers-only; building no DR "
-                "constraints on %s.",
-                self.name,
-            )
 
     # -- carrier helpers --------------------------------------------------
 
@@ -1147,7 +1199,6 @@ class FlexCostingData(FlowsheetCostingBlockData):
                 time_index=tb.datetime_index,
                 dt_hours=dt_hours,
                 tariff=self._tariff,
-                dr_config=self.dr,
                 prorate=self.config.prorate_monthly_charges,
                 decomposition_type=self.config.decomposition_type,
                 consumption_estimate=self.config.consumption_estimate,
@@ -1192,10 +1243,12 @@ class FlexCostingData(FlowsheetCostingBlockData):
             == sum(getattr(opex, f"scalar_cost_{n}") for n in scalar_names) + 0 * cur
         )
 
+        self._build_dr_revenue(tb, cur)
+
         # --- total operating cost -----------------------------------------
-        # The grand total sums the category sub-totals. Add a new cost category by
-        # building its sub-total Var and appending its local name here; nothing
-        # else changes. (0 * cur seeds the currency and guards an empty list.)
+        # The grand total sums the category sub-totals, less DR revenue. Add a new
+        # cost category by building its sub-total Var and appending its local name
+        # here. (0 * cur seeds the currency and guards an empty list.)
         line_items = [
             "electricity_cost",
             "fuel_cost",
@@ -1205,15 +1258,59 @@ class FlexCostingData(FlowsheetCostingBlockData):
         opex.total_operating_cost = pyo.Var(
             initialize=0.0,
             units=cur,
-            doc="electricity + fuel + fixed + scalar (base currency).",
+            doc="electricity + fuel + fixed + scalar - DR revenue (base currency).",
         )
         opex.eq_total_operating_cost = pyo.Constraint(
             expr=opex.total_operating_cost
-            == sum((getattr(opex, n) for n in line_items), 0 * cur)
+            == sum((getattr(opex, n) for n in line_items), 0 * cur) - opex.dr_revenue
         )
 
-        self._build_dr()  # no-op in v0
         self._assert_cost_units_consistent(fuel_names, scalar_names)
+
+    def _build_dr_revenue(self, tb, cur) -> None:
+        """Build ``opex.dr_revenue``: EECO's DR revenue, or ``0`` without a program."""
+        opex = self.opex
+        opex.dr_revenue = pyo.Var(
+            initialize=0.0, units=cur, doc="Demand-response revenue (base currency)."
+        )
+        program = self.dr_program
+        if program is None:
+            opex.eq_dr_revenue = pyo.Constraint(expr=opex.dr_revenue == 0 * cur)
+            return
+
+        dt_minutes = pyo.value(pyunits.convert(tb.dt, pyunits.min))
+        check_dr_resolution(program, dt_minutes)
+        check_dr_history(program, tb.datetime_index, dt_minutes)
+
+        # EECO takes bare kW numbers, so normalize the net electrical power first.
+        opex.dr = pyo.Block(doc="EECO demand-response baseline and payment.")
+        opex.dr.power_kW = pyo.Var(
+            tb.time_index, initialize=0.0, doc="Net electrical power as bare kW."
+        )
+        opex.dr.eq_power_kW = pyo.Constraint(
+            tb.time_index,
+            rule=lambda _b, t: opex.dr.power_kW[t]
+            == pyunits.convert(self.aggregate_power[t, "electrical"], pyunits.kW)
+            / pyunits.kW,
+        )
+        revenue = add_dr_revenue(opex.dr, opex.dr.power_kW, tb.datetime_index, program)
+        n_binaries = sum(
+            1
+            for var in opex.dr.component_data_objects(pyo.Var)
+            if var.is_binary() and not var.fixed
+        )
+        threshold = self.config.dr_binary_warning_threshold
+        if n_binaries > threshold:
+            _log.warning(
+                "Demand-response payment regions on %s add %s unfixed binary "
+                "variables, exceeding dr_binary_warning_threshold=%s. "
+                "This MILP may be expensive to solve. Fix region_x1 for events "
+                "whose payment region is known to reduce the binary count.",
+                self.name,
+                n_binaries,
+                threshold,
+            )
+        opex.eq_dr_revenue = pyo.Constraint(expr=opex.dr_revenue == revenue * cur)
 
     def _native_cost(self, series, carrier, per_quantity_units, tb, dt_hours):
         """Return the native cost of one carrier's net series.
@@ -1395,7 +1492,6 @@ class FlexCostingData(FlowsheetCostingBlockData):
             time_index=tb.datetime_index,
             dt_hours=dt_hours,
             tariff=self._tariff,
-            dr_config=self.dr,
             prorate=self.config.prorate_monthly_charges,
             decomposition_type=self.config.decomposition_type,
             consumption_estimate=self.config.consumption_estimate,
@@ -1445,6 +1541,7 @@ class FlexCostingData(FlowsheetCostingBlockData):
             opex.eq_electricity_cost,
             opex.eq_fuel_cost,
             opex.eq_scalar_cost,
+            opex.eq_dr_revenue,
         ]
         constraints += [getattr(opex, f"eq_fuel_cost_{n}") for n in fuel_names]
         constraints += [getattr(opex, f"eq_scalar_cost_{n}") for n in scalar_names]
@@ -1693,7 +1790,7 @@ class FlexCostingData(FlowsheetCostingBlockData):
         The user-facing reported cost. Operating
         electricity/fuel are EECO **post-hoc** evaluations on the realized
         dispatch; fixed is the config constant; scalar costs are recomputed
-        natively; DR revenue is ``0`` in v0 (containers-only); capital is read off
+        natively; DR revenue is EECO's ex-post settlement; capital is read off
         the (empty in v0) capex block. This is an independent recomputation —
         never ``value(model.objective)``, which is a relaxed/scalarized proxy.
 
@@ -1733,7 +1830,6 @@ class FlexCostingData(FlowsheetCostingBlockData):
                 realized_power,
                 self._tariff,
                 dt_hours,
-                dr_config=self.dr,
                 time_index=tb.datetime_index,
                 prorate=self.config.prorate_monthly_charges,
                 prev_demand_dict=prev_demand_dict,
@@ -1759,7 +1855,6 @@ class FlexCostingData(FlowsheetCostingBlockData):
                     realized_usage,
                     self._tariff,
                     dt_hours,
-                    dr_config=self.dr,
                     time_index=tb.datetime_index,
                     prorate=self.config.prorate_monthly_charges,
                     prev_demand_dict=prev_demand_dict,
@@ -1779,7 +1874,10 @@ class FlexCostingData(FlowsheetCostingBlockData):
                 )
             )
 
-        dr_revenue = 0.0  # DR containers-only (do not fabricate a credit)
+        dr_revenue = 0.0
+        if self.dr_program is not None:
+            realized = pd.Series(realized_power, index=tb.datetime_index)
+            _, dr_revenue = evaluate_dr_revenue(realized, self.dr_program)
         operating = OperatingCostBreakdown(
             electricity=electricity,
             fuel=fuel,

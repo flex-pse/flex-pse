@@ -22,7 +22,8 @@ def build_model(config, *, expand_arcs: bool = True) -> pyo.ConcreteModel:
 
     Args:
         config: Anything :func:`~flexcore.config.io.load_spec` accepts: a
-            ``FlowsheetSpec``, or a ``.json`` path or mapping validated into one.
+            ``FlowsheetSpec``, a config folder, a ``.json`` or ``.zip`` path,
+            or a mapping validated into one.
         expand_arcs: Whether to apply ``network.expand_arcs`` after the
             topology is built, so logic and extensions can use the expanded
             equalities.

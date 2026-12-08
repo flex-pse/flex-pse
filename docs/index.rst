@@ -24,6 +24,7 @@ schedule flexible industrial energy operations.
    explanation/energy_nomenclature
    explanation/resources
    explanation/reported_cost
+   explanation/demand_response
    explanation/pass_through_and_bypass
    explanation/degradation
    explanation/design_annualization
