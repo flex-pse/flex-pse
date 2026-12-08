@@ -8,10 +8,12 @@ import math
 
 import pandas as pd
 
-# Soft import, as in opex.py: this module imports without EECO's demand-response
-# module (eeco releases up to 0.4.2 have none), and the first use raises a
-# FlexConfigError. The ImportError is kept, not dropped, so a failure inside
-# eeco.demandresponse (not only its absence) reaches the user with its cause.
+# One of two EECO imports in the whole codebase (the other being in ``opex.py``). 
+# Soft import: this module imports without EECO's demand-response module 
+# (available from v0.5.0), and the first use raises a ``FlexConfigError``. 
+# The ``ImportError`` is kept, not dropped, so a failure inside
+# ``eeco.demandresponse`` (not only its absence) reaches the user with its cause.
+# Every function that reaches into eeco calls _require_eeco_dr() first.
 try:
     import eeco.demandresponse as _eeco_dr
 except ImportError as exc:  # pragma: no cover - depends on the installed eeco
@@ -31,6 +33,9 @@ from flexcore.config.schema import (
     TimeConfig,
 )
 from flexcore.exceptions import FlexConfigError
+from flexcore.logger import get_logger
+
+_log = get_logger(__name__)
 
 
 def _require_eeco_dr() -> None:
@@ -285,7 +290,9 @@ def check_dr_history(
     EECO reads a baseline day from the meter history, except when that day's
     event window lies wholly inside the model horizon, where it uses the model's
     own power. A day that is in neither has no data and fails late inside EECO, so
-    this reports it at build time, naming the event and the day.
+    this reports it at build time, naming the event and the day. Warn when a
+    baseline window overlaps the horizon, where optimizing power can inflate
+    the baseline.
 
     Args:
         config: The demand-response program.
@@ -309,6 +316,18 @@ def check_dr_history(
             end = start + pd.Timedelta(hours=event.duration_hours)
             in_history = history_start <= start and end <= history_end
             in_horizon = horizon_start <= start and end <= horizon_end
+            if start < horizon_end and end > horizon_start:
+                _log.warning(
+                    "demand_response.events.baseline_days: baseline day %s "
+                    "for the event on %s overlaps the modelling horizon "
+                    "(%s to %s). Optimizing power on baseline days may inflate "
+                    "the baseline and DR revenue. Use baseline days before "
+                    "the horizon.",
+                    day.isoformat(),
+                    event.event_date.isoformat(),
+                    horizon_start,
+                    horizon_end,
+                )
             if not (in_history or in_horizon):
                 raise FlexConfigError(
                     f"baseline day {day.isoformat()} of the event on "

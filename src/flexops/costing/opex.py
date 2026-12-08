@@ -14,11 +14,11 @@ import numpy as np
 import pandas as pd
 import pyomo.environ as pyo
 
-# THE sole eeco import point in the whole codebase. The import is soft:
-# EECO is only needed to price a *tariff*. A model whose every carrier carries a
-# flat price (FlexCosting's ``energy_prices``) builds, solves, and reports without
-# it, so ``import flexops`` must not hard-require it. Every function that reaches
-# into eeco calls _require_eeco() first.
+# One of two EECO imports in the whole codebase (the other being in ``demand_response.py``). 
+# The import is soft: EECO is only needed to price a *tariff*. A model with every cost 
+# being a flat price (FlexCosting's ``energy_prices``) builds, solves, and reports without
+# it, so ``import flexops`` must not hard-require it.
+# Every function that reaches into eeco calls _require_eeco() first.
 try:
     from eeco import costs as _eeco_costs
     from eeco.units import u as _eeco_units
@@ -69,7 +69,7 @@ else:  # pragma: no cover - see above
     _ELECTRIC = _GAS = _CUSTOMER = _DEMAND = _ASSESSED = None
 
 # Fuel type -> underlying EECO utility. "gas" is the only fuel utility EECO
-# 0.4.2 exposes; every registered fuel (natural gas, biogas, ...) bills through
+# 0.5.0 exposes; every registered fuel (natural gas, biogas, ...) bills through
 # it today. Add an entry here once EECO exposes a hydrogen utility.
 _FUEL_UTILITY = {"gas": _GAS}
 
@@ -273,7 +273,7 @@ def load_tariff(source: str | Path | dict | list | pd.DataFrame) -> pd.DataFrame
     ``source`` is what a ``CostingConfig.tariff_source`` string resolves to: a
     JSON or CSV file path, an in-memory dict/records structure, or an already
     built rate_data ``DataFrame`` (passed through after validation). A ``.csv``
-    path is routed through :func:`tariff_csv_to_dict` first. EECO 0.4.2 has no
+    path is routed through :func:`tariff_csv_to_dict` first. EECO 0.5.0 has no
     tariff loader of its own — its cost functions consume a ``rate_data``
     DataFrame directly — so that DataFrame *is* the EECO tariff object here.
 
@@ -609,7 +609,7 @@ def _index_dt_hours(index: pd.DatetimeIndex) -> float:
 def price_series(tariff: pd.DataFrame, index: pd.DatetimeIndex) -> pd.Series:
     """Base energy price ($/kWh) at each stamp (flex-pse helper over EECO).
 
-    A flex-pse helper: EECO 0.4.2 has no per-stamp price accessor, so this sums
+    A flex-pse helper: EECO 0.5.0 has no per-stamp price accessor, so this sums
     EECO's own ``get_charge_dict`` electric-energy charge arrays (base tier).
 
     Args:
@@ -941,7 +941,7 @@ def add_fuel_cost(
         dt_hours: Timestep length in hours; passed to EECO once.
         tariff: An EECO rate_data DataFrame (must carry the utility's rows).
         fuel_type: The fuel's EECO utility. ``"gas"`` (the default) is the only
-            value EECO 0.4.2 supports; every registered fuel (natural gas,
+            value EECO 0.5.0 supports; every registered fuel (natural gas,
             biogas, ...) bills through it today.
         prorate: Prorate monthly demand and fixed charges to the horizon length
             (see :func:`monthly_scale_factor`).
@@ -960,7 +960,7 @@ def add_fuel_cost(
     """
     if fuel_type not in _FUEL_UTILITY:
         raise FlexConfigError(
-            f"Unsupported fuel_type={fuel_type!r}; EECO 0.4.2 supports "
+            f"Unsupported fuel_type={fuel_type!r}; EECO 0.5.0 supports "
             f"{sorted(_FUEL_UTILITY)}.",
             field="fuel_type",
             value=fuel_type,
@@ -1293,7 +1293,7 @@ def evaluate_fuel_cost(
     """
     if fuel_type not in _FUEL_UTILITY:
         raise FlexConfigError(
-            f"Unsupported fuel_type={fuel_type!r}; EECO 0.4.2 supports "
+            f"Unsupported fuel_type={fuel_type!r}; EECO 0.5.0 supports "
             f"{sorted(_FUEL_UTILITY)}.",
             field="fuel_type",
             value=fuel_type,

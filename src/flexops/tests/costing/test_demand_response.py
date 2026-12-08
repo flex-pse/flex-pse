@@ -243,19 +243,62 @@ _HORIZON = pd.date_range("2025-07-08", periods=24, freq="h")
 
 
 @pytest.mark.unit
-def test_history_check_accepts_baseline_days_in_the_history():
+def test_history_check_accepts_baseline_days_in_the_history(caplog):
     """Baseline days the history covers pass."""
     check_dr_history(_dr_config(_FIXED_LEVEL), _HORIZON, 60)
+    assert "overlaps the modelling horizon" not in caplog.text
 
 
 @pytest.mark.unit
-def test_history_check_accepts_a_baseline_day_inside_the_horizon():
+def test_history_check_accepts_a_baseline_day_inside_the_horizon(caplog):
     """A baseline day wholly inside the horizon needs no history; EECO uses the
     model's own power for it."""
     config = _dr_config(
         _FIXED_LEVEL, event_date="2025-07-09", baseline_days=["2025-07-08"]
     )
     check_dr_history(config, pd.date_range("2025-07-08", periods=48, freq="h"), 60)
+    assert "baseline day 2025-07-08" in caplog.text
+    assert "event on 2025-07-09" in caplog.text
+    assert "may inflate the baseline and DR revenue" in caplog.text
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("horizon_hour, warns", [(13, False), (17, True), (19, False)])
+def test_history_overlap_warning_uses_event_windows(caplog, horizon_hour, warns):
+    # History covers the baseline window (16:00-19:00) in all three cases.
+    config = _dr_config(_FIXED_LEVEL, baseline_days=["2025-07-07"])
+    horizon = pd.date_range(f"2025-07-07 {horizon_hour}:00", periods=3, freq="h")
+    check_dr_history(config, horizon, 60)
+    assert ("overlaps the modelling horizon" in caplog.text) is warns
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("csv_history", [False, True], ids=["inline", "dated CSV"])
+def test_build_warns_even_when_meter_history_covers_baseline_day(
+    tmp_path, caplog, csv_history
+):
+    program = _dr_config(
+        {"method": "similar_days", **_NO_ADJUSTMENT},
+        event_date="2025-07-09",
+        baseline_days=["2025-07-08"],
+    ).model_dump(mode="json")
+    history = program["historical_power"]
+    history["values_kW"].extend([100.0] * 24)
+    if csv_history:
+        path = tmp_path / "history.csv"
+        pd.Series(
+            history["values_kW"],
+            index=pd.date_range(history["start"], periods=23 * 24, freq="h"),
+            name="value",
+        ).to_csv(path, index_label="timestamp")
+        history["values_kW"] = {"$source": str(path)}
+
+    m = _pump_tank(program, days=2)
+
+    assert len(m.costing.dr_program.historical_power.values_kW) == 23 * 24
+    assert "baseline day 2025-07-08" in caplog.text
+    assert "event on 2025-07-09" in caplog.text
+    assert "overlaps the modelling horizon" in caplog.text
 
 
 @pytest.mark.unit

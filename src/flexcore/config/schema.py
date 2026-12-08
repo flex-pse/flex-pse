@@ -531,7 +531,8 @@ class DRPaymentRegion(_StrictModel):
     x1: float | None = Field(
         default=None,
         description="Lower delivered-ratio bound (reduction over bid capacity); "
-        "null means unbounded below.",
+        "null means unbounded below; with a finite upper bound, the region "
+        "pays a flat y2.",
     )
     x2: float | None = Field(
         default=None,

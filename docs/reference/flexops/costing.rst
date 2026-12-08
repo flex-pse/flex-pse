@@ -18,7 +18,7 @@ so there are just two files to fix when EECO's API moves.
 EECO owns all cost math. These wrappers are glue. They marshal inputs, rename
 EECO's outputs to stable flex-pse names, and translate EECO/pandas errors into
 the flex-pse exception hierarchy. A flex-pse tariff object is simply an EECO
-``rate_data`` ``DataFrame`` (EECO 0.4.2 has no tariff loader of its own, so its
+``rate_data`` ``DataFrame`` (EECO 0.5.0 has no tariff loader of its own, so its
 cost functions consume that frame directly).
 
 .. note:: **EECO is only needed for tariffs.** The ``eeco`` import is soft, so
@@ -92,7 +92,7 @@ Tariff signal helpers
 
 Plain pandas signals over a tariff, for writing logic or heuristic
 constraints. Each is a flex-pse helper built on EECO's ``get_charge_dict``
-charge arrays (the source of the price data). EECO 0.4.2 exposes no per-stamp
+charge arrays (the source of the price data). EECO 0.5.0 exposes no per-stamp
 price accessor.
 
 .. autosummary::
@@ -130,7 +130,7 @@ conversion as a plain float factor and constrains its own dimensionless Vars
 to the series it is given. The builders for a single utility,
 :func:`add_electricity_cost` and :func:`add_fuel_cost`, remain available for
 building one leg alone. :func:`add_fuel_cost` takes a ``fuel_type`` (default
-``"gas"``, the only value EECO 0.4.2 supports). A hydrogen utility is
+``"gas"``, the only value EECO 0.5.0 supports). A hydrogen utility is
 expected upstream and will add a second value.
 
 Post-optimization evaluators

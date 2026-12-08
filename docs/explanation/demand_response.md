@@ -43,7 +43,8 @@ file (a CSV with timestamps, or a JSON series with a `time`) must start at
 `start` and step by `time_step_minutes`. Baseline days that fall inside the optimization horizon are taken from the
 model's own power instead of the history. With EECO 0.5.0 that lets the plan
 raise its load on those days to inflate the baseline, so keep baseline days
-before the horizon.
+before the horizon. FlexCosting warns when a baseline day's event window
+overlaps the modelling horizon, even if meter history also covers that window.
 
 The history's time step has to fit the settlement interval. With no
 `baseline.resolution`, EECO settles at the model's time step, so
@@ -104,6 +105,8 @@ fields written beside `$source`. In Python, `FlexCosting(dr_file=...)` takes the
 file and `demand_response=` the rest; the assembled program is
 `costing.dr_program`. See {doc}`config_schema`.
 
-A region bound of `null` is unbounded, since JSON has no infinity. Above, a
-region with an unbounded `x2` pays a flat `y1`, so delivering more than the bid
-earns nothing extra.
+A region bound of `null` is unbounded, since JSON has no infinity. A region
+with an unbounded `x1` and a finite `x2` pays a flat `y2`; one with an unbounded
+`x2` pays a flat `y1`. Between two finite bounds, the payment interpolates
+linearly from `y1` to `y2` and is flat only when they are equal. In the example
+above, delivering more than the bid earns nothing extra.
