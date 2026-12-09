@@ -19,6 +19,10 @@ import pyomo.environ as pyo
 
 from flexcore.exceptions import FlexConfigError
 from flexops.logic._records import record
+from flexops.logic.degeneracy import (
+    _raise_if_status_order_conflicts,
+    _unit_in_status_ordered_group,
+)
 from flexops.logic.status import RollingStateKind, _register_rolling_state
 
 
@@ -76,7 +80,10 @@ def add_startup_shutdown(
         integral whenever ``status_var`` is), each indexed over ``t >= 1``.
 
     Raises:
-        FlexConfigError: If ``min_uptime`` or ``min_downtime`` is ``< 1``.
+        FlexConfigError: If ``min_uptime`` or ``min_downtime`` is ``< 1``, or
+            if either is greater than 1 and the unit already belongs to a
+            parallel group that orders status. A per-step status order cuts
+            off feasible schedules once a minimum spans more than one step.
     """
     if min_uptime < 1:
         raise FlexConfigError(
@@ -90,6 +97,10 @@ def add_startup_shutdown(
             field="min_downtime",
             value=min_downtime,
         )
+    # The group may already have been registered. Config builds this helper
+    # first, so that direction is checked inside register_parallel_group.
+    if _unit_in_status_ordered_group(unit):
+        _raise_if_status_order_conflicts(unit, min_uptime, min_downtime)
     record(unit, "startup_shutdown", min_up=min_uptime, min_down=min_downtime)
 
     tb = unit._find_time_block()

@@ -126,7 +126,15 @@ def test_apply_spec_rejects_every_logic_kind(kind):
 
 @pytest.mark.unit
 def test_logic_builds_whatever_order_the_file_lists_it_in():
-    elements = [ELEMENTS[k] for k in reversed(sorted(ELEMENTS)) if k != "status"]
+    elements = [
+        copy.deepcopy(ELEMENTS[k]) for k in reversed(sorted(ELEMENTS)) if k != "status"
+    ]
+    # A status order is refused once a grouped unit's minimum run exceeds one
+    # step, so this file-order check keeps those minimums at 1.
+    for element in elements:
+        if element["kind"] == "startup_shutdown":
+            element["min_up"] = 1
+            element["min_down"] = 1
 
     model = build_model(spec(*elements))
 
@@ -299,6 +307,18 @@ def test_only_storage_units_refuse_a_status_element():
 def test_status_logic_needs_a_status_on_each_unit(element):
     with pytest.raises(FlexConfigError, match=r"'p\.b' needs a status"):
         build_model(spec(element, statuses=("p.a",)))
+
+
+@pytest.mark.unit
+def test_parallel_group_refuses_a_minimum_run_longer_than_one_step():
+    """Config builds startup/shutdown before the group, so the guard sees it."""
+    with pytest.raises(FlexConfigError, match=r"min_up=4.*'p\.a'"):
+        build_model(
+            spec(
+                {"kind": "startup_shutdown", "unit": "p.a", "min_up": 4},
+                {"kind": "parallel_group", "units": ["p.a", "p.b"]},
+            )
+        )
 
 
 @pytest.mark.component

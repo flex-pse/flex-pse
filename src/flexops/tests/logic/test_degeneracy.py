@@ -11,7 +11,7 @@ from pyomo.environ import units as pyunits
 from pyomo.network import Arc
 
 from flexcore.exceptions import FlexConfigError
-from flexops.logic import add_status, register_parallel_group
+from flexops.logic import add_startup_shutdown, add_status, register_parallel_group
 from flexops.testing import dummy_time_block
 from flexops.unit_models import Pump, ReverseOsmosis
 
@@ -334,3 +334,140 @@ def test_order_status_false_orders_a_degenerate_split_deterministically():
 
     assert pyo.value(m.plant.u0.flow_in[0]) == pytest.approx(25.0, rel=1e-6)
     assert pyo.value(m.plant.u1.flow_in[0]) == pytest.approx(25.0, rel=1e-6)
+
+
+def _two_pumps(n: int = 6):
+    """Two pumps on one time block, with no logic attached yet."""
+    m = dummy_time_block(n)
+    m.a = Pump(property_package=m.properties)
+    m.b = Pump(property_package=m.properties)
+    return m
+
+
+def _statuses(m):
+    """Attach a status on each pump and return the two Vars."""
+    return [add_status(unit, unit.power_electrical, 0.0, 100.0) for unit in (m.a, m.b)]
+
+
+@pytest.mark.unit
+def test_status_order_refuses_a_minimum_uptime_longer_than_one_step():
+    """min_uptime > 1 makes a per-step status order cut feasible schedules."""
+    m = _two_pumps()
+    statuses = _statuses(m)
+    for unit, status in zip((m.a, m.b), statuses, strict=True):
+        add_startup_shutdown(unit, status, min_uptime=4)
+
+    with pytest.raises(FlexConfigError, match=r"min_up=4.*'a'") as exc_info:
+        register_parallel_group([m.a, m.b])
+
+    assert exc_info.value.field == "order_status"
+    assert not hasattr(m.b, "conditional")
+    assert not any(
+        record.kind == "parallel_group" for record in m.__dict__.get("_flex_logic", [])
+    )
+
+
+@pytest.mark.unit
+def test_status_order_names_the_unit_with_the_long_minimum_downtime():
+    """Only the unit whose minimum exceeds one step is named."""
+    m = _two_pumps()
+    statuses = _statuses(m)
+    add_startup_shutdown(m.b, statuses[1], min_downtime=3)
+
+    with pytest.raises(FlexConfigError, match=r"min_down=3.*'b'"):
+        register_parallel_group([m.a, m.b])
+
+
+@pytest.mark.unit
+def test_startup_shutdown_after_the_group_refuses_a_longer_minimum():
+    """The Python API can add the minimum after the group; that raises too."""
+    m = _two_pumps()
+    statuses = _statuses(m)
+    register_parallel_group([m.a, m.b])
+
+    with pytest.raises(FlexConfigError, match=r"min_up=4.*'a'"):
+        add_startup_shutdown(m.a, statuses[0], min_uptime=4)
+
+    assert not hasattr(m.a, "startup")
+
+
+@pytest.mark.unit
+def test_minimums_of_one_still_allow_a_status_order():
+    """Startup/shutdown with both minimums at 1 adds no cross-step requirement."""
+    m = _two_pumps()
+    statuses = _statuses(m)
+    for unit, status in zip((m.a, m.b), statuses, strict=True):
+        add_startup_shutdown(unit, status)
+
+    cons = register_parallel_group([m.a, m.b])
+
+    assert len(cons) == 1
+    assert hasattr(m.b, "conditional")
+
+
+@pytest.mark.unit
+def test_order_status_false_allows_a_minimum_longer_than_one_step():
+    """Variable-only ordering does not touch status, so a long minimum stays."""
+    m = _two_pumps()
+    statuses = _statuses(m)
+    for unit, status in zip((m.a, m.b), statuses, strict=True):
+        add_startup_shutdown(unit, status, min_uptime=4, min_downtime=2)
+
+    cons = register_parallel_group(
+        [m.a, m.b], variables=["flow_in"], order_status=False
+    )
+
+    assert cons == []
+    assert not hasattr(m.a, "conditional")
+    assert not hasattr(m.b, "conditional")
+    assert hasattr(m.b, "flow_in_ordering")
+
+
+_COVER = (1, 1, 2, 2, 1, 1)
+
+
+def _minimum_uptime_cover(ordered: bool):
+    """Two pumps, min_uptime 4, covering ``_COVER`` at minimum unit-steps.
+
+    The construction from flex-pse#179. Without a status order the optimum is
+    8. Ordering status at every step forces 10.
+    """
+    m = _two_pumps(len(_COVER))
+    statuses = _statuses(m)
+    for unit, status in zip((m.a, m.b), statuses, strict=True):
+        add_startup_shutdown(unit, status, min_uptime=4)
+    if ordered:
+        register_parallel_group([m.a, m.b])
+    m.cover = pyo.Constraint(
+        range(len(_COVER)),
+        rule=lambda block, t: statuses[0][t] + statuses[1][t] >= _COVER[t],
+    )
+    m.obj = pyo.Objective(
+        expr=sum(status[t] for status in statuses for t in range(len(_COVER)))
+    )
+    return m
+
+
+@pytest.mark.component
+@pytest.mark.needs_highs
+def test_minimum_uptime_cover_is_eight_without_a_status_order():
+    """The staggered 4-step runs meet the cover in 8 unit-steps."""
+    from flexcore.solvers import get_solver
+
+    m = _minimum_uptime_cover(ordered=False)
+    results = get_solver(model=m, prefer="highs").solve(m)
+    pyo.assert_optimal_termination(results)
+
+    assert pyo.value(m.obj) == pytest.approx(8)
+    rows = tuple(
+        tuple(int(round(pyo.value(unit.status[t]))) for t in range(len(_COVER)))
+        for unit in (m.a, m.b)
+    )
+    assert sorted(rows) == [(0, 0, 1, 1, 1, 1), (1, 1, 1, 1, 0, 0)]
+
+
+@pytest.mark.unit
+def test_minimum_uptime_cover_refuses_a_status_ordering_group():
+    """The same model refuses the group instead of returning the worse optimum."""
+    with pytest.raises(FlexConfigError, match="min_up=4"):
+        _minimum_uptime_cover(ordered=True)
