@@ -41,7 +41,7 @@ from flexcore.config.schema import (
     _SurrogateFields,
 )
 
-SCHEMA_VERSION = "0.2.1"
+SCHEMA_VERSION = "0.3.0"
 """str: the schema version this build writes and validates against."""
 
 KINDS: dict[str, tuple[str, bool]] = {
@@ -62,6 +62,7 @@ KINDS: dict[str, tuple[str, bool]] = {
     "startup_delay": ("logic", False),
     "conditional": ("logic", False),
     "parallel_group": ("logic", False),
+    "resource": ("topology", False),
     "dispatch": ("state", True),
     "fix": ("state", True),
     "unfix": ("state", True),
@@ -72,6 +73,9 @@ KINDS: dict[str, tuple[str, bool]] = {
 
 STAGE_ORDER = tuple(dict.fromkeys(stage for stage, _ in KINDS.values()))
 """Build stages in the order the registry lists them."""
+
+UTILITY_PROPERTY_CLASS = "SimpleUtility"
+"""str: the property class that makes a resource a utility; 'auto' never picks it."""
 
 AUTO = "auto"
 """Value of a unit's package field that means the model's only package."""
@@ -140,16 +144,14 @@ class DRFileRef(_StrictModel):
 
     source: str = Field(
         alias="$source",
-        description="Path of the demand-response JSON file, relative to the spec "
-        "file.",
+        description="Path of the demand-response JSON file, relative to the spec file.",
     )
     events: list[DREvent] | None = Field(
         default=None, description="The program's events, if not in the file."
     )
     historical_power: SourcedHistoricalPower | None = Field(
         default=None,
-        description="Meter history the baseline is computed from, if not in the "
-        "file.",
+        description="Meter history the baseline is computed from, if not in the file.",
     )
     baseline: DRBaseline | None = Field(
         default=None, description="How the baseline is computed, if not in the file."
@@ -249,12 +251,15 @@ class SetElement(_StrictModel):
 
 
 class Connection(_StrictModel):
-    """An arc from a port of the unit that owns it to another unit's port."""
+    """An arc from a unit's port to another unit's port, or its port's resource node."""
 
     port: str = Field(description="Port on the owning unit, e.g. 'outlet'.")
     to: str = Field(
-        description="Destination as '<unit element name>.<port path>'; may "
-        "contain '{i}' for an indexed connection."
+        description="Destination as '<unit element name>.<port path>', which may "
+        "contain '{i}' for an indexed connection, or the name of a resource "
+        "element. An inlet or utility port then takes from the resource and an "
+        "outlet supplies it. Many connections can share a port whose flow sums "
+        "over its arcs."
     )
     name: str | None = Field(
         default=None,
@@ -699,6 +704,68 @@ class ObjectiveElement(_StrictModel):
     )
 
 
+class HoldupSpec(_StrictModel):
+    """A resource node's level: what it holds between steps."""
+
+    initial: float | Quantity = Field(
+        default=0.0,
+        description="Level before the first step. A plain number is in the flow's "
+        "units times hours.",
+    )
+    lower: float | Quantity = Field(
+        default=0.0, description="Lowest level the node may hold."
+    )
+    upper: float | Quantity | None = Field(
+        default=None,
+        description="The node's capacity, its highest level. Omit for no capacity.",
+    )
+    end: Literal["free", "cyclic", "at_least_initial"] = Field(
+        default="free",
+        description="What the last level must be: anything ('free'), the initial "
+        "level ('cyclic'), or at least it ('at_least_initial').",
+    )
+    holding_price: float | None = Field(
+        default=None,
+        description="Operating cost of holding the level, in the costing currency "
+        "per level unit per hour (e.g. USD per m^3 per hour), charged on "
+        "sum_t level[t] * dt. Needs the resource's costing_package.",
+    )
+    throughput_price: float | None = Field(
+        default=None,
+        description="Operating cost of what enters the node, in the costing "
+        "currency per unit of flow times hours (e.g. USD per m^3), charged on "
+        "sum_t inflow[t] * dt. Needs the resource's costing_package.",
+    )
+
+
+class ResourceElement(_StrictModel):
+    """A resource node: what enters it equals what leaves it at every step.
+
+    With a holdup, the node keeps a level instead, which changes by what enters
+    minus what leaves. Units reach it through their connections; a unit that draws
+    a utility connects to its plant's one resource for that utility by default.
+    """
+
+    kind: Literal["resource"]
+    name: str = Field(description="Dotted path of the resource's block.")
+    property_package: str = Field(
+        description="Name of the property_package element that sets the resource's "
+        "states and units. A SimpleUtility package makes it a utility (electricity "
+        "or a fuel), any other a material stream. Both are reached by connections, "
+        "and what enters equals what leaves at every step."
+    )
+    holdup: HoldupSpec | None = Field(
+        default=None,
+        description="Give the node a level, between lower and upper, in place of "
+        "the strict balance. Omit for a strict node.",
+    )
+    costing_package: str | None = Field(
+        default=None,
+        description="Name of the costing element that bills the holdup's "
+        "holding_price and throughput_price. Needed only when one of them is set.",
+    )
+
+
 Element = Annotated[
     TimeElement
     | PropertyPackageElement
@@ -716,6 +783,7 @@ Element = Annotated[
     | StartupDelayElement
     | ConditionalElement
     | ParallelGroupElement
+    | ResourceElement
     | DegradationElement
     | DispatchElement
     | FixElement
@@ -733,6 +801,7 @@ NAMED_KINDS = (
     "plant",
     "set",
     "unit",
+    "resource",
     "objective",
 )
 """Kinds whose element name must be unique."""
@@ -742,6 +811,7 @@ PARENT_KINDS: dict[str, tuple[str, ...]] = {
     "plant": ("network",),
     "set": ("plant", "network"),
     "unit": ("plant", "network"),
+    "resource": ("plant", "network"),
 }
 """Kinds of element each kind may sit under; the model root is always allowed."""
 
@@ -772,6 +842,7 @@ TARGET_FIELDS: dict[str, tuple[str, ...]] = {
     "startup_delay": ("unit",),
     "conditional": ("unit",),
     "parallel_group": ("units",),
+    "resource": ("name",),
     "degradation": ("unit", "name"),
 }
 """Kind -> the fields that say what an element sets; two equal targets clash."""
@@ -914,13 +985,29 @@ class FlowsheetSpec(_StrictModel):
                 )
         return self
 
+    def auto_candidates(self, kind: str) -> list[str]:
+        """Return the names of the elements of ``kind`` that 'auto' may pick.
+
+        Args:
+            kind: The element kind.
+
+        Returns:
+            The element names, leaving out utility property packages.
+        """
+        return [
+            el.name
+            for el in self.of_kind(kind)
+            if getattr(el, "property_class", None) != UTILITY_PROPERTY_CLASS
+        ]
+
     def _check_package(self, label: str, choice: str | None, kind: str) -> None:
         """Raise unless ``choice`` ('auto', None or a name) resolves among ``kind``."""
         names = [el.name for el in self.of_kind(kind)]
-        if choice == AUTO and len(names) != 1:
+        candidates = self.auto_candidates(kind)
+        if choice == AUTO and len(candidates) != 1:
             raise ValueError(
                 f"{label}: {kind} 'auto' needs exactly one {kind} element, but "
-                f"there are {len(names)} ({names}). Name one explicitly"
+                f"there are {len(candidates)} ({candidates}). Name one explicitly"
                 f"{', or set it to null' if kind != 'objective' else ''}."
             )
         if choice not in (None, AUTO) and choice not in names:
@@ -933,6 +1020,10 @@ class FlowsheetSpec(_StrictModel):
         """Require every unit, degradation and objective package to resolve."""
         for el in self.of_kind("unit"):
             label = f"unit {el.name!r}"
+            self._check_package(label, el.property_package, "property_package")
+            self._check_package(label, el.costing_package, "costing")
+        for el in self.of_kind("resource"):
+            label = f"resource {el.name!r}"
             self._check_package(label, el.property_package, "property_package")
             self._check_package(label, el.costing_package, "costing")
         for el in self.of_kind("degradation"):
@@ -973,13 +1064,23 @@ class FlowsheetSpec(_StrictModel):
 
     @model_validator(mode="after")
     def _connections_are_consistent(self) -> "FlowsheetSpec":
-        """Require resolvable destinations, valid placeholders and one arc per port."""
+        """Require resolvable destinations, valid placeholders and no repeated arc."""
         units = {el.name: el for el in self.of_kind("unit")}
-        sources, destinations = set(), set()
+        nodes = {el.name for el in self.of_kind("resource")}
+        seen = set()
         for unit in units.values():
             label = f"unit {unit.name!r}"
             for conn in unit.connections:
-                if find_unit(units, conn.to) is None:
+                node = conn.to in nodes
+                if node and (
+                    not conn.directed or conn.index or "{i}" in conn.port + conn.to
+                ):
+                    raise ValueError(
+                        f"{label}: connection to resource node {conn.to!r} must be "
+                        "directed, with no index or '{i}'. An indexed unit connects "
+                        "every member."
+                    )
+                if not node and find_unit(units, conn.to) is None:
                     raise ValueError(
                         f"{label}: connection to {conn.to!r} does not start with "
                         f"a unit element name. Units: {sorted(units)}."
@@ -990,14 +1091,14 @@ class FlowsheetSpec(_StrictModel):
                         f"{label}: '{{i}}' in connection {conn.port!r} -> "
                         f"{conn.to!r} needs an index on the connection or the unit."
                     )
-                source = (unit.name, conn.port)
-                if source in sources or conn.to in destinations:
+                # ports share arcs when their flows sum; the build checks that
+                key = (unit.name, conn.port, conn.to, conn.index)
+                if key in seen:
                     raise ValueError(
-                        f"{label}: port {conn.port!r} or destination {conn.to!r} "
-                        "is already used by another connection; one arc per port."
+                        f"{label}: port {conn.port!r} is connected to {conn.to!r} "
+                        "twice."
                     )
-                sources.add(source)
-                destinations.add(conn.to)
+                seen.add(key)
         return self
 
     @model_validator(mode="after")

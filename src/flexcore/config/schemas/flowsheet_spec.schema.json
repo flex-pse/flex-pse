@@ -107,7 +107,7 @@
     },
     "Connection": {
       "additionalProperties": false,
-      "description": "An arc from a port of the unit that owns it to another unit's port.",
+      "description": "An arc from a unit's port to another unit's port, or its port's resource node.",
       "properties": {
         "directed": {
           "default": true,
@@ -160,7 +160,7 @@
           "type": "string"
         },
         "to": {
-          "description": "Destination as '<unit element name>.<port path>'; may contain '{i}' for an indexed connection.",
+          "description": "Destination as '<unit element name>.<port path>', which may contain '{i}' for an indexed connection, or the name of a resource element. An inlet or utility port then takes from the resource and an outlet supplies it. Many connections can share a port whose flow sums over its arcs.",
           "title": "To",
           "type": "string"
         }
@@ -1272,6 +1272,93 @@
       "title": "FixElement",
       "type": "object"
     },
+    "HoldupSpec": {
+      "additionalProperties": false,
+      "description": "A resource node's level: what it holds between steps.",
+      "properties": {
+        "end": {
+          "default": "free",
+          "description": "What the last level must be: anything ('free'), the initial level ('cyclic'), or at least it ('at_least_initial').",
+          "enum": [
+            "free",
+            "cyclic",
+            "at_least_initial"
+          ],
+          "title": "End",
+          "type": "string"
+        },
+        "holding_price": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Operating cost of holding the level, in the costing currency per level unit per hour (e.g. USD per m^3 per hour), charged on sum_t level[t] * dt. Needs the resource's costing_package.",
+          "title": "Holding Price"
+        },
+        "initial": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "$ref": "#/$defs/Quantity"
+            }
+          ],
+          "default": 0.0,
+          "description": "Level before the first step. A plain number is in the flow's units times hours.",
+          "title": "Initial"
+        },
+        "lower": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "$ref": "#/$defs/Quantity"
+            }
+          ],
+          "default": 0.0,
+          "description": "Lowest level the node may hold.",
+          "title": "Lower"
+        },
+        "throughput_price": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Operating cost of what enters the node, in the costing currency per unit of flow times hours (e.g. USD per m^3), charged on sum_t inflow[t] * dt. Needs the resource's costing_package.",
+          "title": "Throughput Price"
+        },
+        "upper": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "$ref": "#/$defs/Quantity"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The node's capacity, its highest level. Omit for no capacity.",
+          "title": "Upper"
+        }
+      },
+      "title": "HoldupSpec",
+      "type": "object"
+    },
     "IOVariableSpec": {
       "additionalProperties": false,
       "description": "A declared process input or output variable of a unit.",
@@ -1656,6 +1743,59 @@
         "units"
       ],
       "title": "RampElement",
+      "type": "object"
+    },
+    "ResourceElement": {
+      "additionalProperties": false,
+      "description": "A resource node: what enters it equals what leaves it at every step. With a holdup, the node keeps a level instead, which changes by what enters minus what leaves. Units reach it through their connections; a unit that draws a utility connects to its plant's one resource for that utility by default.",
+      "properties": {
+        "costing_package": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Name of the costing element that bills the holdup's holding_price and throughput_price. Needed only when one of them is set.",
+          "title": "Costing Package"
+        },
+        "holdup": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HoldupSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Give the node a level, between lower and upper, in place of the strict balance. Omit for a strict node."
+        },
+        "kind": {
+          "const": "resource",
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "description": "Dotted path of the resource's block.",
+          "title": "Name",
+          "type": "string"
+        },
+        "property_package": {
+          "description": "Name of the property_package element that sets the resource's states and units. A SimpleUtility package makes it a utility (electricity or a fuel), any other a material stream. Both are reached by connections, and what enters equals what leaves at every step.",
+          "title": "Property Package",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "property_package"
+      ],
+      "title": "ResourceElement",
       "type": "object"
     },
     "SetElement": {
@@ -2306,6 +2446,7 @@
             "plant": "#/$defs/PlantElement",
             "property_package": "#/$defs/PropertyPackageElement",
             "ramp": "#/$defs/RampElement",
+            "resource": "#/$defs/ResourceElement",
             "set": "#/$defs/SetElement",
             "startup_delay": "#/$defs/StartupDelayElement",
             "startup_shutdown": "#/$defs/StartupShutdownElement",
@@ -2365,6 +2506,9 @@
           },
           {
             "$ref": "#/$defs/ParallelGroupElement"
+          },
+          {
+            "$ref": "#/$defs/ResourceElement"
           },
           {
             "$ref": "#/$defs/DegradationElement"

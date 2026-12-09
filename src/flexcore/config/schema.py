@@ -311,8 +311,7 @@ class DegradationSpec(_StrictModel):
         default=None,
         ge=0,
         allow_inf_nan=False,
-        description="Optional hard cap on wear cost per period, in the model "
-        "currency.",
+        description="Optional hard cap on wear cost per period, in the model currency.",
     )
     period_hours: float | None = Field(
         default=None,
