@@ -35,6 +35,7 @@ from flexcore.config.spec import (
     SourcedPrice,
     SourceRef,
     SurrogateElement,
+    TaskElement,
     TimeElement,
     UnfixElement,
     UnitElement,
@@ -49,9 +50,10 @@ from flexops.core.fixing import element_points, time_of, variable_points
 from flexops.core.network_block import NetworkBlock
 from flexops.core.ops_block import OpsBlockData
 from flexops.core.plant_block import PlantBlock
-from flexops.core.resources import ResourceData
+from flexops.core.resources import ResourceData, _task_link, unit_port
 from flexops.core.serialize import to_jsonable, units_to_str
 from flexops.core.sources import resolve_model_sources
+from flexops.core.task_block import Task, TaskData
 from flexops.core.time_block import find_time_block
 from flexops.costing import FlexCosting
 from flexops.properties import PROPERTY_PACKAGES
@@ -182,7 +184,10 @@ def emit_model(
             zip_base,
         )
     spec = FlowsheetSpec(
-        schema_version=SCHEMA_VERSION, name=model.name, elements=elements
+        schema_version=SCHEMA_VERSION,
+        name=model.name,
+        elements=elements,
+        rtn=_has_task_ports(model),
     )
     spec._base_dir = None if base_dir is None else Path(base_dir)
     if zip_source is not None and (
@@ -645,6 +650,9 @@ def _structure(block, packages, costings, elements, sets, units) -> None:
         if isinstance(component, NetworkBlock):
             elements.append(NetworkElement(kind="network", name=name))
             _structure(component, packages, costings, elements, sets, units)
+        elif isinstance(component, Task):
+            members = [unit.getname(fully_qualified=True) for unit in component.units]
+            elements.append(TaskElement(kind="task", name=name, units=members))
         elif isinstance(component, PlantBlock):
             elements.append(PlantElement(kind="plant", name=name))
             _structure(component, packages, costings, elements, sets, units)
@@ -669,6 +677,14 @@ def _template(rest: str, member) -> str:
     return rest if member is None else rest.replace(str(member), "{i}")
 
 
+def _has_task_ports(model) -> bool:
+    """Return whether the model has task ports, so was built as an RTN."""
+    return any(
+        isinstance(block, TaskData) and block.port_units
+        for block in model.component_data_objects(pyo.Block, descend_into=True)
+    )
+
+
 def _connections(model, unit_elements: dict, units: dict, sets: dict) -> None:
     """Add a connection to each unit element for every Arc.
 
@@ -687,6 +703,9 @@ def _connections(model, unit_elements: dict, units: dict, sets: dict) -> None:
         for member, data in arc.items() if arc.is_indexed() else [(None, arc)]:
             label = data.getname(fully_qualified=True)
             src, dst = (data.source, data.destination) if data.directed else data.ports
+            if _task_link(src, dst):
+                continue  # a task port's link to its unit's port: rebuilt from rtn
+            src, dst = (unit_port(end) for end in (src, dst))
             node = None
             for end, other in ((src, dst), (dst, src)):
                 if isinstance(end.parent_block(), ResourceData):
@@ -726,6 +745,8 @@ def _connections(model, unit_elements: dict, units: dict, sets: dict) -> None:
                     "appears only where it varies.",
                     field=label,
                 )
+        if not found:
+            continue
         ((unit, port, to),) = found
         index = None
         if arc.is_indexed():
@@ -930,7 +951,10 @@ def _state_elements(model, elements: list, base_dir) -> list:
         if _agrees(model, e, base)
     ]
     pristine_spec = FlowsheetSpec(
-        schema_version=SCHEMA_VERSION, name=model.name, elements=[*elements, *kept]
+        schema_version=SCHEMA_VERSION,
+        name=model.name,
+        elements=[*elements, *kept],
+        rtn=_has_task_ports(model),
     )
     pristine_spec._base_dir = None if base_dir is None else Path(base_dir)
     try:

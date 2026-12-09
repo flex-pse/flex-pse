@@ -36,11 +36,14 @@ from flexops.core.ops_block import OpsBlockData
 from flexops.core.plant_block import PlantBlock
 from flexops.core.resources import (
     Resource,
+    add_task_ports,
     check_shared_ports,
     check_stream_arcs,
     connect_utilities,
+    validate_rtn,
 )
 from flexops.core.sources import resolve_model_sources
+from flexops.core.task_block import Task
 from flexops.core.time_block import TimeBlock
 from flexops.core.units import parse_quantity, parse_units
 from flexops.costing import FlexCosting
@@ -73,12 +76,16 @@ class BuildContext:
     Attributes:
         base_dir: The spec file's directory, for relative source paths.
         expand_arcs: Whether the topology stage expands arcs.
+        rtn: Whether the topology stage builds a resource-task network: task
+            ports (:func:`~flexops.core.resources.add_task_ports`), then
+            :func:`~flexops.core.resources.validate_rtn`.
         members: Each unit element's name mapped to its block data: one for a
             scalar unit, one per index for an indexed unit.
     """
 
     base_dir: Path | None
     expand_arcs: bool = False
+    rtn: bool = False
     members: dict[str, list[OpsBlockData]] = field(default_factory=dict)
 
 
@@ -164,7 +171,8 @@ def stage_topology(model, spec: FlowsheetSpec, ctx: BuildContext) -> None:
 
     After the connections the spec lists, each unit's unconnected utility port is
     connected to its plant's one resource for that utility (or, for a unit in no
-    plant, the model's).
+    plant, the model's). With ``ctx.rtn``, each task then gets its ports and the
+    network is checked.
 
     Args:
         model: The model with its declared blocks.
@@ -174,7 +182,10 @@ def stage_topology(model, spec: FlowsheetSpec, ctx: BuildContext) -> None:
     Raises:
         FlexConfigError: If a connection endpoint is not a port, a unit to be wired
             by default draws a utility its plant has two resources for, an arc to a
-            resource fails its checks, or a port with several arcs sums nothing.
+            resource fails its checks, or a port with several arcs sums nothing;
+            with ``ctx.rtn``, if the spec has no task element, an arc to move onto
+            a task port is expanded, or :func:`~flexops.core.resources.validate_rtn`
+            fails.
     """
     for element in elements_of(spec, "network"):
         _attach(model, element.name, NetworkBlock(time_block=model.time_block))
@@ -185,6 +196,9 @@ def stage_topology(model, spec: FlowsheetSpec, ctx: BuildContext) -> None:
     units = elements_of(spec, "unit")
     for element in units:
         _build_unit(model, spec, element, ctx)
+    for element in elements_of(spec, "task"):
+        members = [m for ref in element.units for m in _members(model, ctx, ref)]
+        _attach(model, element.name, Task(units=members))
     nodes = {node.name: node for node in elements_of(spec, "resource")}
     for node in nodes.values():
         _attach(model, node.name, _resource(model, node))
@@ -198,6 +212,16 @@ def stage_topology(model, spec: FlowsheetSpec, ctx: BuildContext) -> None:
     for element in elements_of(spec, "plant"):
         connect_utilities(model.find_component(element.name))
     connect_utilities(model)
+    if ctx.rtn:
+        if not elements_of(spec, "task"):
+            raise FlexConfigError(
+                "rtn is true but the spec has no task element; add at least one "
+                "task, or build with rtn false.",
+                field="rtn",
+            )
+        add_task_ports(model)
+        validate_rtn(model)
+    model._flex_rtn = ctx.rtn
     check_stream_arcs(model)
     check_shared_ports(model)
     if ctx.expand_arcs:

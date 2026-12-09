@@ -51,6 +51,7 @@ KINDS: dict[str, tuple[str, bool]] = {
     "network": ("topology", False),
     "plant": ("topology", False),
     "set": ("topology", False),
+    "task": ("topology", False),
     "unit": ("topology", False),
     "degradation": ("degradation", False),
     "surrogate": ("surrogates", True),
@@ -230,6 +231,23 @@ class PlantElement(_StrictModel):
 
     kind: Literal["plant"]
     name: str = Field(description="Dotted path of the plant on the model.")
+
+
+class TaskElement(_StrictModel):
+    """A task: units on one plant that act as one and may connect directly.
+
+    In a resource-task network a resource arc joins a task and a resource, and a
+    direct arc joins two units only inside one task. A unit in no task is a task by
+    itself, so a spec needs no task element; it groups units without renaming them.
+    """
+
+    kind: Literal["task"]
+    name: str = Field(description="Dotted path of the task, directly on a plant.")
+    units: list[str] = Field(
+        min_length=1,
+        description="Unit element names (or members, like 'p.pump[0]') in the "
+        "task, all on the task's plant and each in at most one task.",
+    )
 
 
 class SetElement(_StrictModel):
@@ -730,6 +748,7 @@ Element = Annotated[
     | CostingElement
     | NetworkElement
     | PlantElement
+    | TaskElement
     | SetElement
     | UnitElement
     | SurrogateElement
@@ -757,6 +776,7 @@ NAMED_KINDS = (
     "costing",
     "network",
     "plant",
+    "task",
     "set",
     "unit",
     "resource",
@@ -767,6 +787,7 @@ NAMED_KINDS = (
 PARENT_KINDS: dict[str, tuple[str, ...]] = {
     "network": (),
     "plant": ("network",),
+    "task": ("plant",),
     "set": ("plant", "network"),
     "unit": ("plant", "network"),
     "resource": ("plant", "network"),
@@ -885,6 +906,13 @@ class FlowsheetSpec(_StrictModel):
         default=1e-9,
         ge=0,
         description="Default absolute tolerance for the fix bounds check.",
+    )
+    rtn: bool = Field(
+        default=False,
+        description="Build the flowsheet as a resource-task network: each task gets "
+        "a port for every port of its units that connects to a resource, and that "
+        "resource connects to the task port. Needs at least one task element. The "
+        "ports add only linear equalities, so the solved model is the same.",
     )
 
     _base_dir: Path | None = PrivateAttr(default=None)
@@ -1136,6 +1164,35 @@ class FlowsheetSpec(_StrictModel):
                 if key in seen:
                     raise ValueError(f"{el.kind} on {member!r} is set twice; keep one.")
                 seen.add(key)
+        return self
+
+    @model_validator(mode="after")
+    def _rtn_has_tasks(self) -> "FlowsheetSpec":
+        """Require a task element when the spec is a resource-task network."""
+        if self.rtn and not self.of_kind("task"):
+            raise ValueError(
+                "rtn is true but the spec has no task element; add at least one task "
+                "(a unit in no task is a task by itself), or set rtn to false."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _tasks_name_units(self) -> "FlowsheetSpec":
+        """Require every task's units to be units, each in at most one task."""
+        owner = {}
+        for el in self.of_kind("task"):
+            for ref in el.units:
+                try:
+                    members = self._members(ref)
+                except ValueError as exc:
+                    raise ValueError(f"task {el.name!r}: {exc}") from None
+                for member in members:
+                    if member in owner:
+                        raise ValueError(
+                            f"{member!r} is in the tasks {owner[member]!r} and "
+                            f"{el.name!r}; a unit is in at most one task."
+                        )
+                    owner[member] = el.name
         return self
 
     @model_validator(mode="after")

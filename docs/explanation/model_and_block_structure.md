@@ -74,11 +74,18 @@ one to three balance constraints as difference equations against
 
 ### Resources and tasks
 
-A plant can be a resource-task network. A
-{class}`~flexops.core.resources.Resource` is a node that units, its tasks, reach
-through ports: what enters equals what leaves. Water streams and utilities
-(electricity, a fuel) are both resources. Units can still connect straight to each
-other. A unit that registers a power
+A plant can be a resource-task network, a description that marks where tasks and
+resources begin and end without changing the solved model. A
+{class}`~flexops.core.resources.Resource` is a node that units reach through
+ports: what enters equals what leaves. Water streams and utilities (electricity, a
+fuel) are both resources. A unit in no {class}`~flexops.core.task_block.Task` is a
+task by itself. A `Task` is a unit-model block: it names several units of one plant
+without moving or renaming them, and it can carry task ports.
+{func}`~flexops.core.resources.add_task_ports` gives each task a port for every
+member-unit port that reaches a resource, so resource, task port and unit port are
+linked by linear equalities. Units can still connect straight to each other: such a direct arc is
+allowed in any model, and {func}`~flexops.core.resources.validate_rtn` reports it
+unless both units are in one `Task`. A unit that registers a power
 or fuel draw gets a `utility_<name>` port carrying that signed draw, and a
 {class}`~flexops.unit_models.general.utility_connection.GridConnection` or
 {class}`~flexops.unit_models.general.utility_connection.GasConnection` is the task
