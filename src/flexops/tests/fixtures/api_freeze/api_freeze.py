@@ -40,5 +40,9 @@ m.waterfacility.tank_to_plant = Arc(
 m.waterfacility.battery = fo.BatteryModel(
     energy_capacity=1 * pyunits.kWh, costing_package=m.costing
 )
+m.electricity_utility = fo.SimpleUtility(resource="electricity")
+m.waterfacility.electricity = fo.Resource(property_package=m.electricity_utility)
+m.waterfacility.grid = fo.GridConnection()
+fo.connect_utilities(m.waterfacility)
 m.costing.cost_process()
 m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)

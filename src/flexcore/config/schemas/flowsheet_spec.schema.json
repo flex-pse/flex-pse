@@ -107,7 +107,7 @@
     },
     "Connection": {
       "additionalProperties": false,
-      "description": "An arc from a port of the unit that owns it to another unit's port.",
+      "description": "An arc from a unit's port to another unit's port, or its port's resource node.",
       "properties": {
         "directed": {
           "default": true,
@@ -160,7 +160,7 @@
           "type": "string"
         },
         "to": {
-          "description": "Destination as '<unit element name>.<port path>'; may contain '{i}' for an indexed connection.",
+          "description": "Destination as '<unit element name>.<port path>', which may contain '{i}' for an indexed connection, or the name of a resource element. An inlet or utility port then takes from the resource and an outlet supplies it. Many connections can share a port whose flow sums over its arcs.",
           "title": "To",
           "type": "string"
         }
@@ -1658,6 +1658,34 @@
       "title": "RampElement",
       "type": "object"
     },
+    "ResourceElement": {
+      "additionalProperties": false,
+      "description": "A resource node: what enters it equals what leaves it at every step. A resource holds nothing; storage is a task, like a Tank. Units reach it through their connections; a unit that draws a utility connects to its plant's one resource for that utility by default.",
+      "properties": {
+        "kind": {
+          "const": "resource",
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "description": "Dotted path of the resource's block.",
+          "title": "Name",
+          "type": "string"
+        },
+        "property_package": {
+          "description": "Name of the property_package element that sets the resource's states and units. A SimpleUtility package makes it a utility (electricity or a fuel), any other a material stream. Both are reached by connections, and what enters equals what leaves at every step.",
+          "title": "Property Package",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "property_package"
+      ],
+      "title": "ResourceElement",
+      "type": "object"
+    },
     "SetElement": {
       "additionalProperties": false,
       "description": "A set of members that units and connections can be indexed over.",
@@ -2099,6 +2127,38 @@
       "title": "TariffData",
       "type": "object"
     },
+    "TaskElement": {
+      "additionalProperties": false,
+      "description": "A task: units on one plant that act as one and may connect directly. In a resource-task network a resource arc joins a task and a resource, and a direct arc joins two units only inside one task. A unit in no task is a task by itself, so a spec needs no task element; it groups units without renaming them.",
+      "properties": {
+        "kind": {
+          "const": "task",
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "description": "Dotted path of the task, directly on a plant.",
+          "title": "Name",
+          "type": "string"
+        },
+        "units": {
+          "description": "Unit element names (or members, like 'p.pump[0]') in the task, all on the task's plant and each in at most one task.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Units",
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "units"
+      ],
+      "title": "TaskElement",
+      "type": "object"
+    },
     "TimeElement": {
       "additionalProperties": false,
       "description": "The discrete-time horizon; builds the model's time_block.",
@@ -2306,11 +2366,13 @@
             "plant": "#/$defs/PlantElement",
             "property_package": "#/$defs/PropertyPackageElement",
             "ramp": "#/$defs/RampElement",
+            "resource": "#/$defs/ResourceElement",
             "set": "#/$defs/SetElement",
             "startup_delay": "#/$defs/StartupDelayElement",
             "startup_shutdown": "#/$defs/StartupShutdownElement",
             "status": "#/$defs/StatusElement",
             "surrogate": "#/$defs/SurrogateElement",
+            "task": "#/$defs/TaskElement",
             "time": "#/$defs/TimeElement",
             "unfix": "#/$defs/UnfixElement",
             "unit": "#/$defs/UnitElement"
@@ -2332,6 +2394,9 @@
           },
           {
             "$ref": "#/$defs/PlantElement"
+          },
+          {
+            "$ref": "#/$defs/TaskElement"
           },
           {
             "$ref": "#/$defs/SetElement"
@@ -2365,6 +2430,9 @@
           },
           {
             "$ref": "#/$defs/ParallelGroupElement"
+          },
+          {
+            "$ref": "#/$defs/ResourceElement"
           },
           {
             "$ref": "#/$defs/DegradationElement"
@@ -2411,6 +2479,12 @@
       "description": "Name of the Pyomo ConcreteModel.",
       "title": "Name",
       "type": "string"
+    },
+    "rtn": {
+      "default": false,
+      "description": "Build the flowsheet as a resource-task network: each task gets a port for every port of its units that connects to a resource, and that resource connects to the task port. Needs at least one task element. The ports add only linear equalities, so the solved model is the same.",
+      "title": "Rtn",
+      "type": "boolean"
     },
     "schema_version": {
       "description": "Semantic schema version of this spec, an X.Y.Z string; mandatory, no default.",
