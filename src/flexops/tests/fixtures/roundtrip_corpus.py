@@ -10,6 +10,7 @@ from pyomo.network import Arc
 import flexops as fo
 from flexcore.config.schema import DegradationSpec, UnitCommitmentConfig
 from flexops import logic
+from flexops.core.resources import Resource
 from flexops.costing import currency_units
 from flexops.logic import (
     add_conditional,
@@ -17,6 +18,7 @@ from flexops.logic import (
     add_status,
     register_parallel_group,
 )
+from flexops.tests.fixtures.utility_units import add_grid
 from flexops.tests.sample_extensions import minimize_power, terminal_level
 
 FIXTURES = Path(__file__).parent
@@ -48,6 +50,7 @@ def api_freeze_like() -> pyo.ConcreteModel:
     m.waterfacility.battery = fo.BatteryModel(
         energy_capacity=1 * pyunits.kWh, costing_package=m.costing
     )
+    add_grid(m.waterfacility, expand=False)
     m.costing.cost_process()
     m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
     return m
@@ -76,6 +79,7 @@ def battery_status() -> pyo.ConcreteModel:
         costing_package=m.costing,
     )
     logic.add_startup_shutdown(m.site.battery, m.site.battery.status)
+    add_grid(m.site, expand=False)
     m.costing.cost_process()
     m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
     return m
@@ -121,6 +125,7 @@ def datacenter() -> pyo.ConcreteModel:
     m.site.chiller = fo.SpaceCooling(cop=5.5, costing_package=m.costing)
     m.site.crah.cooling_load.fix(25.0)
     m.site.chiller.cooling_load.fix(32.0)
+    add_grid(m.site, expand=False)
     m.costing.cost_process()
     m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
     return m
@@ -326,6 +331,7 @@ def desalination() -> pyo.ConcreteModel:
     add_conditional(plant.ro[0], plant.ro[1], then="on")
 
     set_demand(m, volume=20000.0)
+    add_grid(m.plant, expand=False)
     m.costing.cost_process()
     m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
     return m
@@ -349,6 +355,7 @@ def extension_constraint_objective() -> pyo.ConcreteModel:
     m.site.tank = fo.Tank(property_package=m.properties)
     m.site.pump = fo.Pump(property_package=m.properties, costing_package=m.costing)
     m.site.tank_to_pump = Arc(source=m.site.tank.outlet, destination=m.site.pump.inlet)
+    add_grid(m.site, expand=False)
     m.costing.cost_process()
     terminal_level(m, tank="site.tank", fraction=0.5)
     minimize_power(m, units=["site.pump"])
@@ -400,6 +407,7 @@ def indexed_trains() -> pyo.ConcreteModel:
             "destination": b.mix.find_component(f"inlet_t{i}"),
         },
     )
+    add_grid(m.p, expand=False)
     m.costing.cost_process()
     m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
     return m
@@ -433,6 +441,7 @@ def logic_cross_unit() -> pyo.ConcreteModel:
         units.append(unit)
     logic.register_parallel_group(units)
     logic.add_conditional(units[0], units[2], then="off")
+    add_grid(m.site, expand=False)
     m.costing.cost_process()
     m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
     return m
@@ -465,6 +474,7 @@ def logic_indexed() -> pyo.ConcreteModel:
             train, train.power_electrical, 0 * pyunits.kW, 40 * pyunits.kW
         )
         logic.add_startup_shutdown(train, status, min_uptime=2)
+    add_grid(m.p, expand=False)
     m.costing.cost_process()
     m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
     return m
@@ -493,6 +503,210 @@ def logic_status_startup() -> pyo.ConcreteModel:
     )
     logic.add_startup_shutdown(pump, status, min_uptime=3, min_downtime=2)
     logic.add_dwell(pump.flow_in, 2)
+    add_grid(m.site, expand=False)
+    m.costing.cost_process()
+    m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
+    return m
+
+
+# --- resource_balances ---
+
+
+def resource_balances() -> pyo.ConcreteModel:
+    """A feed task, a pump and a product task joined through two resource nodes.
+
+    The pump draws its power from an electricity resource, which a grid connection
+    supplies with an import limit and unlimited export.
+    """
+    m = pyo.ConcreteModel(name="resource_balances")
+    m.time_block = fo.TimeBlock(
+        start_date="2025-01-01", end_date="2025-01-01T08:00", time_step=1 * pyunits.hr
+    )
+    m.properties = fo.SimpleAqueousFlow()
+    m.power = fo.SimpleUtility(resource="electricity")
+    m.site = fo.PlantBlock(time_block=m.time_block)
+    m.site.well = fo.Feed(property_package=m.properties)
+    m.site.pump = fo.Pump(
+        property_package=m.properties,
+        energy_intensity=0.5 * pyunits.kWh / pyunits.m**3,
+    )
+    m.site.supply = fo.Product(property_package=m.properties)
+    m.site.raw = Resource(property_package=m.properties)
+    m.site.treated_node = Resource(property_package=m.properties)
+    m.site.a1 = Arc(source=m.site.well.outlet_a, destination=m.site.raw.inlet)
+    m.site.a2 = Arc(source=m.site.raw.outlet, destination=m.site.pump.inlet)
+    m.site.a3 = Arc(source=m.site.pump.outlet, destination=m.site.treated_node.inlet)
+    m.site.a4 = Arc(
+        source=m.site.treated_node.outlet, destination=m.site.supply.inlet_a
+    )
+    m.site.electricity = Resource(property_package=m.power)
+    m.site.grid = fo.GridConnection(max_import=500 * pyunits.kW)
+    m.site.a6 = Arc(
+        source=m.site.electricity.outlet, destination=m.site.pump.utility_electricity
+    )
+    m.site.a7 = Arc(
+        source=m.site.electricity.outlet, destination=m.site.grid.utility_electricity
+    )
+    return m
+
+
+# --- resource_on_an_indexed_unit ---
+
+
+def resource_on_an_indexed_unit() -> pyo.ConcreteModel:
+    """Every member of an indexed pump connects to one stream node."""
+    m = pyo.ConcreteModel(name="resource_on_an_indexed_unit")
+    m.time_block = fo.TimeBlock(
+        start_date="2025-01-01", end_date="2025-01-01T08:00", time_step=1 * pyunits.hr
+    )
+    m.properties = fo.SimpleAqueousFlow()
+    m.site = fo.PlantBlock(time_block=m.time_block)
+    m.site.trains = pyo.Set(initialize=[0, 1], ordered=True)
+    m.site.well = fo.Feed(property_package=m.properties)
+    m.site.pump = fo.Pump(
+        m.site.trains,
+        property_package=m.properties,
+        energy_intensity=0.5 * pyunits.kWh / pyunits.m**3,
+    )
+    m.site.raw = Resource(property_package=m.properties)
+    m.site.a1 = Arc(source=m.site.well.outlet_a, destination=m.site.raw.inlet)
+    m.site.a2 = Arc(
+        m.site.pump.index_set(),
+        rule=lambda b, i: {
+            "source": b.raw.outlet,
+            "destination": b.pump[i].inlet,
+        },
+    )
+    add_grid(m.site, expand=False)
+    return m
+
+
+# --- resource_utility ---
+
+
+def resource_utility() -> pyo.ConcreteModel:
+    """A boiler burning natural gas bought from the gas main."""
+    m = pyo.ConcreteModel(name="resource_utility")
+    m.time_block = fo.TimeBlock(
+        start_date="2025-01-01", end_date="2025-01-01T08:00", time_step=1 * pyunits.hr
+    )
+    m.water = fo.SimpleAqueousFlow()
+    m.steam = fo.SimpleGasFlow()
+    m.fuel = fo.SimpleUtility(resource="natural_gas")
+    m.site = fo.PlantBlock(time_block=m.time_block)
+    m.site.boiler = fo.Boiler(
+        feedwater_property_package=m.water,
+        steam_property_package=m.steam,
+        utility_fuel_source="natural_gas",
+        heating_values={"natural_gas": 10.5 * pyunits.kWh / pyunits.m**3},
+        unit_commitment=UnitCommitmentConfig(status=False),
+    )
+    m.site.gas = Resource(property_package=m.fuel)
+    m.site.gas_main = fo.GasConnection(fuel="natural_gas")
+    m.site.a2 = Arc(
+        source=m.site.gas.outlet, destination=m.site.boiler.utility_natural_gas
+    )
+    m.site.a3 = Arc(
+        source=m.site.gas.outlet, destination=m.site.gas_main.utility_natural_gas
+    )
+    add_grid(m.site, expand=False)
+    return m
+
+
+# --- resource_boundaries ---
+
+
+def resource_boundaries() -> pyo.ConcreteModel:
+    """A pump powered by a battery and solar panels, with no grid.
+
+    Every unit draws from the electricity resource's outlet; the battery and the
+    panels draw a negative amount when they supply it.
+    """
+    m = pyo.ConcreteModel(name="resource_boundaries")
+    m.time_block = fo.TimeBlock(
+        start_date="2025-01-01", end_date="2025-01-01T03:00", time_step=1 * pyunits.hr
+    )
+    m.properties = fo.SimpleAqueousFlow()
+    m.power = fo.SimpleUtility(resource="electricity")
+    m.site = fo.PlantBlock(time_block=m.time_block)
+    m.site.well = fo.Feed(property_package=m.properties)
+    m.site.pump = fo.Pump(
+        property_package=m.properties,
+        energy_intensity=0.5 * pyunits.kWh / pyunits.m**3,
+    )
+    m.site.sink = fo.Product(property_package=m.properties)
+    m.site.raw = Resource(property_package=m.properties)
+    m.site.treated = Resource(property_package=m.properties)
+    m.site.a1 = Arc(source=m.site.well.outlet_a, destination=m.site.raw.inlet)
+    m.site.a2 = Arc(source=m.site.raw.outlet, destination=m.site.pump.inlet)
+    m.site.a3 = Arc(source=m.site.pump.outlet, destination=m.site.treated.inlet)
+    m.site.a4 = Arc(source=m.site.treated.outlet, destination=m.site.sink.inlet_a)
+    m.site.battery = fo.BatteryModel(
+        energy_capacity=10 * pyunits.kWh,
+        unit_commitment=UnitCommitmentConfig(status=False),
+    )
+    m.site.solar = fo.GenericRenewables(
+        capacity=10 * pyunits.kW, capacity_factor=[0.2, 0.5, 0.8]
+    )
+    m.site.electricity = Resource(property_package=m.power)
+    for name in ("pump", "battery", "solar"):
+        m.site.add_component(
+            f"{name}_power",
+            Arc(
+                source=m.site.electricity.outlet,
+                destination=m.site.component(name).utility_electricity,
+            ),
+        )
+    return m
+
+
+# --- resource_holdup_charges ---
+
+
+def resource_holdup_charges() -> pyo.ConcreteModel:
+    """A pond charged for holding and throughput, and a pump on the grid."""
+    m = pyo.ConcreteModel(name="resource_holdup_charges")
+    m.time_block = fo.TimeBlock(
+        start_date="2025-01-01", end_date="2025-01-01T04:00", time_step=1 * pyunits.hr
+    )
+    m.properties = fo.SimpleAqueousFlow()
+    m.power = fo.SimpleUtility(resource="electricity")
+    m.costing = fo.FlexCosting(
+        time_block=m.time_block,
+        energy_prices={"electrical": 0.1 * currency_units("USD") / pyunits.kWh},
+    )
+    m.site = fo.PlantBlock(time_block=m.time_block)
+    m.site.well = fo.Feed(property_package=m.properties)
+    m.site.pump = fo.Pump(
+        property_package=m.properties,
+        energy_intensity=0.5 * pyunits.kWh / pyunits.m**3,
+        costing_package=m.costing,
+    )
+    m.site.sink = fo.Product(property_package=m.properties)
+    m.site.raw = Resource(property_package=m.properties)
+    m.site.pond = Resource(
+        property_package=m.properties,
+        holdup={
+            "initial": 5 * pyunits.m**3,
+            "upper": 40 * pyunits.m**3,
+            "end": "cyclic",
+            "holding_price": 0.02,
+            "throughput_price": 0.3,
+        },
+        costing_package=m.costing,
+    )
+    m.site.electricity = Resource(property_package=m.power)
+    m.site.grid = fo.GridConnection(max_import=200 * pyunits.kW)
+    m.site.a1 = Arc(source=m.site.well.outlet_a, destination=m.site.raw.inlet)
+    m.site.a2 = Arc(source=m.site.raw.outlet, destination=m.site.pump.inlet)
+    m.site.a3 = Arc(source=m.site.pump.outlet, destination=m.site.pond.inlet)
+    m.site.a4 = Arc(source=m.site.pond.outlet, destination=m.site.sink.inlet_a)
+    m.site.a5 = Arc(
+        source=m.site.electricity.outlet, destination=m.site.pump.utility_electricity
+    )
+    m.site.a6 = Arc(
+        source=m.site.electricity.outlet, destination=m.site.grid.utility_electricity
+    )
     m.costing.cost_process()
     m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
     return m
@@ -521,6 +735,7 @@ def long_prices() -> pyo.ConcreteModel:
         energy_intensity=0.5 * pyunits.kWh / pyunits.m**3,
         costing_package=m.costing,
     )
+    add_grid(m.site, expand=False)
     m.costing.cost_process()
     m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
     return m
@@ -572,6 +787,7 @@ def demand_response() -> pyo.ConcreteModel:
         energy_intensity=0.5 * pyunits.kWh / pyunits.m**3,
         costing_package=m.costing,
     )
+    add_grid(m.site, expand=False)
     m.costing.cost_process()
     m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
     return m
@@ -597,6 +813,7 @@ def inline_tariff() -> pyo.ConcreteModel:
         energy_intensity=0.5 * pyunits.kWh / pyunits.m**3,
         costing_package=m.costing,
     )
+    add_grid(m.site, expand=False)
     m.costing.cost_process()
     m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
     return m
@@ -634,6 +851,8 @@ def network_two_plants() -> pyo.ConcreteModel:
         destination=m.net.b.tank.inlet,
         doc="Transfer main from plant a to plant b.",
     )
+    add_grid(m.net.a, expand=False)
+    add_grid(m.net.b, expand=False)
     m.costing.cost_process()
     m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
     return m
@@ -742,6 +961,7 @@ def pump_scheduling() -> pyo.ConcreteModel:
     terminal_battery_charge(m)
     terminal_tank_volume(m, volume=300.0)
 
+    add_grid(m, expand=False)
     m.costing.cost_process()
     m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
     return m
@@ -773,6 +993,7 @@ def ramp_and_bypass() -> pyo.ConcreteModel:
         window=2,
     )
     logic.add_bypass(pump, pump.flow_in, 2 * pyunits.m**3 / pyunits.hr)
+    add_grid(m.site, expand=False)
     m.costing.cost_process()
     m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
     return m
@@ -805,6 +1026,7 @@ def degradation() -> pyo.ConcreteModel:
         covered_cost=1.0,
     )
     logic.add_degradation(pump, spec, costing=m.costing)
+    add_grid(m.site, expand=False)
     m.costing.cost_process()
     m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
     return m
@@ -852,6 +1074,7 @@ def surrogate_and_dispatch() -> pyo.ConcreteModel:
     m.site.battery.set_external_dispatch(
         m.site.battery.power_charge, dict(enumerate(charge))
     )
+    add_grid(m.site, expand=False)
     m.costing.cost_process()
     m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
     return m
@@ -875,6 +1098,7 @@ def two_property_packages() -> pyo.ConcreteModel:
     m.site = fo.PlantBlock(time_block=m.time_block)
     m.site.pump = fo.Pump(property_package=m.water, costing_package=m.costing)
     m.site.combustor = fo.Combustor(property_package=m.gas, inlet_names=("fuel",))
+    add_grid(m.site, expand=False)
     m.costing.cost_process()
     m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
     return m
@@ -922,6 +1146,7 @@ def units_on_model() -> pyo.ConcreteModel:
         power_charge_max=10.0 * pyunits.kW,
         costing_package=m.costing,
     )
+    add_grid(m, expand=False)
     m.costing.cost_process()
     m.objective = pyo.Objective(
         expr=m.costing.aggregate_operating_cost, sense=pyo.minimize
@@ -946,6 +1171,11 @@ CASES = {
     "network_two_plants": (network_two_plants, False, "unit"),
     "pump_scheduling": (pump_scheduling, True, "unit"),
     "ramp_and_bypass": (ramp_and_bypass, False, "unit"),
+    "resource_balances": (resource_balances, False, "unit"),
+    "resource_on_an_indexed_unit": (resource_on_an_indexed_unit, False, "unit"),
+    "resource_utility": (resource_utility, False, "unit"),
+    "resource_boundaries": (resource_boundaries, False, "unit"),
+    "resource_holdup_charges": (resource_holdup_charges, False, "unit"),
     "surrogate_and_dispatch": (surrogate_and_dispatch, False, "unit"),
     "two_property_packages": (two_property_packages, False, "unit"),
     "units_on_model": (units_on_model, True, "unit"),

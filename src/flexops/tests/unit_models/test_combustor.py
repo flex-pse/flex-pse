@@ -120,7 +120,11 @@ def test_combustor_builds_one_port_per_inlet_name():
     """Ports are named ``inlet_<name>`` per ``inlet_names``, plus one ``outlet``."""
     _, unit = _combustor(3, inlet_names=("digester_gas", "natural_gas", "air"))
 
-    ports = {p.local_name for p in unit.component_objects(Port, descend_into=False)}
+    ports = {
+        p.local_name
+        for p in unit.component_objects(Port, descend_into=False)
+        if not p.local_name.startswith(nm.UTILITY_PORT_PREFIX)
+    }
     assert ports == {"inlet_digester_gas", "inlet_natural_gas", "inlet_air", "outlet"}
     for port in ports:
         assert len(list(getattr(unit, port).values())) > 0
@@ -555,7 +559,7 @@ def test_combustor_registers_no_thermal_power():
 def test_combustor_registers_no_fuel_usage():
     """With utility_fuel_source=None (the default), no fuel usage is registered."""
     _, unit = _combustor(3, inlet_names=("fuel",))
-    assert unit._io_registry.fuel == []
+    assert set(unit._io_registry.utility_draws) <= {"electricity"}
 
 
 @pytest.mark.unit
@@ -566,11 +570,9 @@ def test_combustor_registers_single_utility_fuel_usage():
         inlet_names=("digester_gas",),
         utility_fuel_source="natural_gas",
     )
-    fuel_records = unit._io_registry.fuel
-    assert len(fuel_records) == 1
-    record = fuel_records[0]
-    assert record.fuel_name == "natural_gas"
-    assert record.var is unit.utility_flow_natural_gas
+    draws = unit._io_registry.utility_draws
+    assert draws["natural_gas"] == [unit.utility_flow_natural_gas]
+    assert unit.find_component("utility_natural_gas") is not None
     assert unit.find_component("utility_flow_natural_gas") is not None
     assert unit.find_component("fuel_usage_natural_gas") is None
 
@@ -583,10 +585,9 @@ def test_combustor_registers_multiple_utility_fuel_usage():
         inlet_names=("digester_gas",),
         utility_fuel_source=["natural_gas", "propane"],
     )
-    fuel_records = unit._io_registry.fuel
-    assert len(fuel_records) == 2
-    names = {rec.fuel_name for rec in fuel_records}
-    assert names == {"natural_gas", "propane"}
+    draws = unit._io_registry.utility_draws
+    assert set(draws) - {"electricity"} == {"natural_gas", "propane"}
+    assert all(len(draws[name]) == 1 for name in ("natural_gas", "propane"))
     assert unit.find_component("utility_flow_natural_gas") is not None
     assert unit.find_component("utility_flow_propane") is not None
 
@@ -647,14 +648,17 @@ def test_combustor_utility_fuel_only_constant_intensity():
         inlet_names=(),
         utility_fuel_source="natural_gas",
     )
-    ports = {p.local_name for p in unit.component_objects(Port, descend_into=False)}
+    ports = {
+        p.local_name
+        for p in unit.component_objects(Port, descend_into=False)
+        if not p.local_name.startswith(nm.UTILITY_PORT_PREFIX)
+    }
     assert ports == {"outlet"}
     assert unit.find_component("inlet_natural_gas") is None
     assert unit.find_component("utility_flow_natural_gas") is not None
 
-    fuel_records = unit._io_registry.fuel
-    assert len(fuel_records) == 1
-    assert fuel_records[0].fuel_name == "natural_gas"
+    draws = unit._io_registry.utility_draws
+    assert draws["natural_gas"] == [unit.utility_flow_natural_gas]
     assert unit._power_relation is CombustorPowerRelation.CONSTANT_INTENSITY
 
     for t in range(3):
@@ -706,7 +710,11 @@ def test_combustor_utility_fuel_only_with_multiple_blend_ratios():
             {"natural_gas": "propane", "ratio": 2.0},
         ],
     )
-    ports = {p.local_name for p in unit.component_objects(Port, descend_into=False)}
+    ports = {
+        p.local_name
+        for p in unit.component_objects(Port, descend_into=False)
+        if not p.local_name.startswith(nm.UTILITY_PORT_PREFIX)
+    }
     assert ports == {"outlet"}
     for name in ("natural_gas", "propane"):
         assert unit.find_component(f"utility_flow_{name}") is not None

@@ -9,8 +9,10 @@ from pyomo.environ import units as pyunits
 import flexops as fo
 from flexcore.exceptions import FlexEmitWarning
 from flexops import emit_model, logic
+from flexops.core.resources import _utility_ports
 from flexops.tests import sample_extensions
 from flexops.tests.core.test_emit_model import base_model
+from flexops.tests.fixtures.utility_units import add_grid
 
 KW = pyunits.kW
 
@@ -18,6 +20,8 @@ KW = pyunits.kW
 def emit_quietly(model):
     """Process costing, then emit with every FlexEmitWarning an error."""
     if model.costing.find_component("aggregate_operating_cost") is None:
+        if any(True for _ in _utility_ports(model)):
+            add_grid(model.p)
         model.costing.cost_process()
     with warnings.catch_warnings():
         warnings.simplefilter("error", FlexEmitWarning)
@@ -106,6 +110,7 @@ def test_ramp_is_written_with_its_units_and_window():
 def test_extension_and_its_objective_are_emitted_without_a_warning():
     m = base_model()
     m.p.a = fo.Pump(property_package=m.properties)
+    add_grid(m.p)
     m.costing.cost_process()
     sample_extensions.minimize_power(m, units=["p.a"])
 
@@ -128,6 +133,7 @@ def test_extension_and_its_objective_are_emitted_without_a_warning():
 def test_custom_objective_without_an_extension_still_warns():
     m = base_model()
     m.p.a = fo.Pump(property_package=m.properties)
+    add_grid(m.p)
     m.costing.cost_process()
     m.obj = pyo.Objective(expr=sum(m.p.a.power_electrical.values()))
 

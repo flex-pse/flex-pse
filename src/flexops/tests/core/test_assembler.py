@@ -24,6 +24,7 @@ from flexops import apply_spec, build_model, emit_model
 from flexops.core.compare import assert_models_equivalent
 from flexops.core.stages import STAGES, elements_of
 from flexops.surrogates import ArimaSurrogate, MultilinearSurrogate
+from flexops.tests.fixtures.utility_units import grid_elements
 
 FIXTURES = Path(__file__).parent.parent / "fixtures"
 FREEZE = FIXTURES / "api_freeze"
@@ -106,6 +107,7 @@ def freeze_spec(directory: Path) -> Path:
             "tariff_source": "tariff.json",
         },
         {"kind": "plant", "name": "waterfacility"},
+        *grid_elements("waterfacility"),
         {
             "kind": "time",
             "start_date": "2025-01-01",
@@ -143,7 +145,9 @@ def network_spec(directory: Path) -> Path:
     elements = [
         {"kind": "network", "name": "net"},
         {"kind": "plant", "name": "net.a"},
+        *grid_elements("net.a"),
         {"kind": "plant", "name": "net.b"},
+        *grid_elements("net.b", packages=False),
         pump("net.a.pump", connections=[{"port": "outlet", "to": "net.b.tank.inlet"}]),
         unit("net.a.tank", connections=[{"port": "outlet", "to": "net.a.pump.inlet"}]),
         pump("net.b.pump"),
@@ -240,6 +244,7 @@ def test_indexed_unit_and_arc():
     """A set, an indexed unit and an indexed connection wire member to member."""
     spec = spec_dict(
         {"kind": "plant", "name": "p"},
+        *grid_elements("p"),
         {"kind": "set", "name": "p.s", "values": [0, 1, 2]},
         pump("p.ro", index="p.s"),
         unit(
@@ -264,6 +269,7 @@ def test_undirected_connection():
     """directed=false builds undirected arcs holding both ports, scalar and indexed."""
     spec = spec_dict(
         {"kind": "plant", "name": "p"},
+        *grid_elements("p"),
         {"kind": "set", "name": "p.s", "values": [0, 1]},
         unit(
             "p.tank",
@@ -309,6 +315,7 @@ def test_string_indexed_set():
     """A set of strings builds members addressable by name."""
     spec = spec_dict(
         {"kind": "plant", "name": "p"},
+        *grid_elements("p"),
         {"kind": "set", "name": "p.s", "values": ["x", "y"]},
         pump("p.ro", index="p.s"),
         unit(
@@ -329,6 +336,7 @@ def test_connection_auto_name_independent_of_order():
     """An unnamed connection gets the same derived name however elements are ordered."""
     elements = [
         {"kind": "plant", "name": "p"},
+        *grid_elements("p"),
         unit("p.tank", connections=[{"port": "outlet", "to": "p.pump.inlet"}]),
         pump("p.pump"),
     ]
@@ -337,7 +345,13 @@ def test_connection_auto_name_independent_of_order():
         shuffled_elements = copy.deepcopy(elements)
         random.Random(seed).shuffle(shuffled_elements)
         model = build_model(spec_dict(*shuffled_elements))
-        names.add(tuple(a.local_name for a in model.p.component_objects(Arc)))
+        names.add(
+            tuple(
+                a.local_name
+                for a in model.p.component_objects(Arc)
+                if "utility" not in a.local_name
+            )
+        )
 
     assert names == {("tank_outlet_to_pump_inlet",)}
 
@@ -347,6 +361,7 @@ def test_connection_name_collision_asks_for_a_name():
     """A derived arc name that is already taken is an error asking for a name."""
     spec = spec_dict(
         {"kind": "plant", "name": "p"},
+        *grid_elements("p"),
         unit(
             "p.tank",
             connections=[
@@ -376,6 +391,7 @@ def test_unit_swap_missing_port_lists_ports():
     """Swapping to a class without the used port names the ports it does have."""
     spec = spec_dict(
         {"kind": "plant", "name": "p"},
+        *grid_elements("p"),
         unit("p.tank", connections=[{"port": "outlet", "to": "p.pump.inlet"}]),
         pump("p.pump"),
     )
@@ -390,7 +406,7 @@ def test_unit_swap_missing_port_lists_ports():
 
     message = str(excinfo.value)
     assert "p.tank" in message and "outlet" in message
-    assert "Available ports: []" in message
+    assert "Available ports: ['utility_electricity']" in message
 
 
 @pytest.mark.unit
@@ -398,6 +414,7 @@ def test_missing_destination_port_lists_destination_ports():
     """A destination port that does not exist lists that unit's ports."""
     spec = spec_dict(
         {"kind": "plant", "name": "p"},
+        *grid_elements("p"),
         unit("p.tank", connections=[{"port": "outlet", "to": "p.pump.nope"}]),
         pump("p.pump"),
     )
@@ -406,7 +423,7 @@ def test_missing_destination_port_lists_destination_ports():
         build_model(spec)
 
     assert "p.pump" in str(excinfo.value)
-    assert "['inlet', 'outlet']" in str(excinfo.value)
+    assert "['inlet', 'outlet', 'utility_electricity']" in str(excinfo.value)
 
 
 def surrogate_element(unit_name="p.pump", data=SURROGATE_DATA):
@@ -420,7 +437,10 @@ def surrogate_element(unit_name="p.pump", data=SURROGATE_DATA):
 def test_surrogate_applied_post_construction():
     """A surrogate element swaps the relation; the constructor never saw it."""
     spec = spec_dict(
-        {"kind": "plant", "name": "p"}, pump("p.pump"), surrogate_element()
+        {"kind": "plant", "name": "p"},
+        *grid_elements("p"),
+        pump("p.pump"),
+        surrogate_element(),
     )
 
     model = build_model(spec)
@@ -449,6 +469,7 @@ def arima_spec() -> dict:
     """Return a pump spec whose power relation is an ARIMA(1, 0, 1) surrogate."""
     return spec_dict(
         {"kind": "plant", "name": "p"},
+        *grid_elements("p"),
         pump("p.pump"),
         SurrogateElement.from_surrogate_spec(ARIMA, unit="p.pump").model_dump(
             mode="json"
@@ -504,6 +525,7 @@ def dispatch_spec(values) -> dict:
     """Return a spec dispatching the pump's power."""
     return spec_dict(
         {"kind": "plant", "name": "p"},
+        *grid_elements("p"),
         pump("p.pump"),
         {
             "kind": "dispatch",
@@ -539,6 +561,7 @@ def test_dispatch_indexed_unit_fixes_every_member():
     """A dispatch on an indexed unit applies to each member."""
     data = spec_dict(
         {"kind": "plant", "name": "p"},
+        *grid_elements("p"),
         {"kind": "set", "name": "p.s", "values": [0, 1]},
         pump("p.pump", index="p.s"),
         {
@@ -558,7 +581,12 @@ def test_dispatch_indexed_unit_fixes_every_member():
 def test_no_objective_element():
     """A spec without an objective element builds a model without an Objective."""
     model = build_model(
-        spec_dict({"kind": "plant", "name": "p"}, pump("p.pump"), objective=False)
+        spec_dict(
+            {"kind": "plant", "name": "p"},
+            *grid_elements("p"),
+            pump("p.pump"),
+            objective=False,
+        )
     )
 
     assert not list(model.component_objects(pyo.Objective))
@@ -568,7 +596,12 @@ def test_no_objective_element():
 @pytest.mark.unit
 def test_objective_sense_and_name():
     """The objective element sets the name and the direction."""
-    data = spec_dict({"kind": "plant", "name": "p"}, pump("p.pump"), objective=False)
+    data = spec_dict(
+        {"kind": "plant", "name": "p"},
+        *grid_elements("p"),
+        pump("p.pump"),
+        objective=False,
+    )
     data["elements"].append({"kind": "objective", "name": "goal", "sense": "maximize"})
 
     model = build_model(data)
@@ -581,6 +614,7 @@ def test_two_costing_elements_each_get_processed():
     """Every costing element is processed, and units pick theirs by name."""
     data = spec_dict(
         {"kind": "plant", "name": "p"},
+        *grid_elements("p"),
         pump("p.pump", costing_package="other_costing"),
         {**COSTING, "name": "other_costing"},
         objective=False,
@@ -597,7 +631,9 @@ def test_two_costing_elements_each_get_processed():
 @pytest.mark.unit
 def test_apply_spec_rejects_immutable():
     """An immutable element is refused before anything changes."""
-    spec = spec_dict({"kind": "plant", "name": "p"}, pump("p.pump"))
+    spec = spec_dict(
+        {"kind": "plant", "name": "p"}, *grid_elements("p"), pump("p.pump")
+    )
     model = build_model(spec)
     before = build_model(spec)
 
@@ -610,7 +646,9 @@ def test_apply_spec_rejects_immutable():
 @pytest.mark.unit
 def test_apply_spec_unknown_unit_raises():
     """A unit the live model lacks is an error naming it."""
-    model = build_model(spec_dict({"kind": "plant", "name": "p"}, pump("p.pump")))
+    model = build_model(
+        spec_dict({"kind": "plant", "name": "p"}, *grid_elements("p"), pump("p.pump"))
+    )
 
     with pytest.raises(FlexConfigError, match="p.ghost"):
         apply_spec(model, [surrogate_element("p.ghost")])
@@ -619,7 +657,9 @@ def test_apply_spec_unknown_unit_raises():
 @pytest.mark.unit
 def test_apply_spec_accepts_elements_and_dicts():
     """Elements may be models or dicts and are recorded as applied."""
-    model = build_model(spec_dict({"kind": "plant", "name": "p"}, pump("p.pump")))
+    model = build_model(
+        spec_dict({"kind": "plant", "name": "p"}, *grid_elements("p"), pump("p.pump"))
+    )
     element = SurrogateElement.model_validate(surrogate_element())
     dispatch = {
         "kind": "dispatch",
@@ -642,6 +682,7 @@ def test_apply_spec_surrogate_on_live_model():
     model = build_model(
         spec_dict(
             {"kind": "plant", "name": "p"},
+            *grid_elements("p"),
             unit("p.tank", connections=[{"port": "outlet", "to": "p.pump.inlet"}]),
             pump("p.pump"),
         )
@@ -659,7 +700,12 @@ def test_apply_spec_surrogate_on_live_model():
 def test_second_surrogate_with_the_same_config_updates_in_place():
     """Applying new values for the same surrogate updates the block in place."""
     model = build_model(
-        spec_dict({"kind": "plant", "name": "p"}, pump("p.pump"), surrogate_element())
+        spec_dict(
+            {"kind": "plant", "name": "p"},
+            *grid_elements("p"),
+            pump("p.pump"),
+            surrogate_element(),
+        )
     )
     second = surrogate_element(
         data={**SURROGATE_DATA, "coefficients": {"flow_out": 0.9, "intercept": 0.0}}
@@ -677,7 +723,12 @@ def test_second_surrogate_with_the_same_config_updates_in_place():
 def test_second_surrogate_with_a_new_config_deactivates_the_first():
     """Applying a surrogate with a different config swaps a new block in."""
     model = build_model(
-        spec_dict({"kind": "plant", "name": "p"}, pump("p.pump"), surrogate_element())
+        spec_dict(
+            {"kind": "plant", "name": "p"},
+            *grid_elements("p"),
+            pump("p.pump"),
+            surrogate_element(),
+        )
     )
     second = surrogate_element(
         data={**SURROGATE_DATA, "input_variables": {"flow_out": "m^3/s"}}
