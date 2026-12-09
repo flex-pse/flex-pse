@@ -27,7 +27,7 @@ MOVED = {
     "flexops.unit_models.splitter": "flexops.unit_models.base.splitter",
     "flexops.unit_models.pump": "flexops.unit_models.general.pump",
     "flexops.unit_models.grid_connection": (
-        "flexops.unit_models.general.grid_connection"
+        "flexops.unit_models.general.utility_connection"
     ),
     "flexops.unit_models.storage.battery": "flexops.unit_models.general.battery",
     "flexops.unit_models.storage.tank": "flexops.unit_models.general.tank",
