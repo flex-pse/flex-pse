@@ -2,6 +2,7 @@
 
 from flexcore.config.design import DesignSpec
 from flexcore.config.spec import SCHEMA_VERSION
+from flexops.tests.fixtures.utility_units import grid_elements
 
 
 def _base_elements(costing: dict, *, battery: bool) -> list[dict]:
@@ -47,6 +48,7 @@ def _base_elements(costing: dict, *, battery: bool) -> list[dict]:
             "variable": "pump.inlet_state.flow_vol_phase[*,Liq]",
             "value": 30.0,
         },
+        *grid_elements(""),
         {"kind": "objective"},
     ]
     if battery:

@@ -135,7 +135,7 @@ def test_product_declares_no_power():
     """A boundary block has no energy relation -- it draws and exports nothing."""
     _, unit = _product(3)
     assert unit._io_registry.power == []
-    assert unit._io_registry.fuel == []
+    assert unit._io_registry.utility_draws == {}
     assert unit.find_component("power_electrical") is None
     assert unit.find_component("power_thermal") is None
 
