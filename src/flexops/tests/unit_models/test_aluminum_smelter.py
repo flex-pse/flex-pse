@@ -69,7 +69,7 @@ class TestAluminumSmelterLinear(UnitModelTestHarness):
     expected_dof = 0
     expected_solution = {
         **{f"power_electrical[{t}]": _POWER_475_KW for t in range(3)},
-        **{f"aluminum_output[{t}]": _ALUMINUM_475_KG_PER_H for t in range(3)},
+        **{f"production_aluminum[{t}]": _ALUMINUM_475_KG_PER_H for t in range(3)},
         **{f"bath_temperature[{t}]": 966 + _C - 9.2718892686 for t in range(3)},
     }
     solution_rtol = 1e-6
@@ -149,11 +149,11 @@ def test_power_alumina_and_aluminum_are_registered(fidelity):
     ]
     assert {(r.name, r.resource, r.kind) for r in registry.boundary} == {
         ("alumina_feed", "alumina", BoundaryKind.FEED),
-        ("aluminum_output", "aluminum", BoundaryKind.PRODUCT),
+        ("production_aluminum", "aluminum", BoundaryKind.PRODUCT),
     }
     # LINEAR takes its pre-horizon power from the power law itself, so only ETP
     # may swap it.
-    swappable = {"aluminum_output_relation"}
+    swappable = {"faradaic_relation_aluminum"}
     if fidelity == "etp":
         swappable.add("power_electrical_relation")
     assert {r.name for r in registry.relations} == swappable
@@ -166,7 +166,7 @@ def test_power_alumina_and_aluminum_are_registered(fidelity):
     assert outputs == {
         "power_electrical",
         "bath_temperature",
-        "aluminum_output",
+        "production_aluminum",
         "alumina_feed",
     }
 
@@ -212,7 +212,7 @@ def test_regressable_parameters_are_the_identifiable_ones():
     assert regressable == {
         "cell_emf",
         "cell_voltage_slope",
-        "current_efficiency",
+        "faradaic_efficiency_aluminum",
         "bath_gas_resistance",
         "ledge_resistance_intercept",
         "metal_heat_capacity",
@@ -228,7 +228,7 @@ def test_regressable_parameters_are_the_identifiable_ones():
     assert linear_regressable == {
         "cell_emf",
         "cell_voltage_slope",
-        "current_efficiency",
+        "faradaic_efficiency_aluminum",
         "linear_response_time",
     }
 
@@ -295,7 +295,7 @@ def test_reference_resistances_make_the_initial_state_a_steady_state():
     m, unit = _smelter("etp", n=2)
     unit.current[0].set_value(500.0)
     unit.power_electrical[0].set_value((2.16 + 3.58e-3 * 500) * 500)
-    unit.aluminum_output[0].set_value(156.03295849095716)  # Faraday at 500 kA
+    unit.production_aluminum[0].set_value(156.03295849095716)  # Faraday at 500 kA
     unit.bath_temperature[0].set_value(966 + _C)
     residual = pyo.value(unit.bath_temperature_balance[0].body)
     assert residual == pytest.approx(0.0, abs=1e-9)
@@ -308,7 +308,7 @@ def test_reference_heat_loss_splits_55_30_15():
         current_ka=500.0,
         emf_v=2.16,
         voltage_slope_v_per_ka=3.58e-3,
-        current_efficiency=0.93,
+        faradaic_efficiency=0.93,
         reaction_heat_kwh_per_kg=6.6,
     )
     assert heat_loss == pytest.approx(1975e3 - 1029.8175e3, rel=1e-6)
@@ -392,8 +392,8 @@ def test_linear_gain_follows_the_response_time():
         ({"rated_current": 500 * pyunits.V}, "rated_current"),
         ({"min_current_fraction": 0}, "min_current_fraction"),
         ({"max_current_fraction": "high"}, "max_current_fraction"),
-        ({"current_efficiency": 1.2}, "current_efficiency"),
-        ({"current_efficiency": 0.0}, "current_efficiency"),
+        ({"faradaic_efficiency": 1.2}, "faradaic_efficiency"),
+        ({"faradaic_efficiency": 0.0}, "faradaic_efficiency"),
         ({"bath_mass": 0 * pyunits.kg}, "bath_mass"),
         ({"cell_voltage_slope": float("nan") * pyunits.V / pyunits.kA}, "slope"),
         ({"linear_response_time": -1 * pyunits.hr}, "linear_response_time"),
@@ -512,7 +512,7 @@ def _cross_step_run(fidelity, step_minutes):
     return {
         "energy_kwh": sum(pyo.value(m.unit.power_electrical[t]) for t in range(n))
         * dt_hours,
-        "aluminum_kg": sum(pyo.value(m.unit.aluminum_output[t]) for t in range(n))
+        "aluminum_kg": sum(pyo.value(m.unit.production_aluminum[t]) for t in range(n))
         * dt_hours,
         "alumina_kg": sum(pyo.value(m.unit.alumina_feed[t]) for t in range(n))
         * dt_hours,
@@ -563,11 +563,11 @@ def test_one_hour_at_475_ka_matches_the_hand_calculation():
 def _swap_aluminum_to_155_kg_per_h_at_500_ka(unit):
     """Replace Faraday's law with a fitted line giving 155 kg/h at 500 kA."""
     unit.swap_relation(
-        "aluminum_output_relation",
+        "faradaic_relation_aluminum",
         surrogate_from_spec(
             MultilinearSurrogate.make_spec(
                 input_variables={"current": "kA"},
-                output_variables={"aluminum_output": "kg/hr"},
+                output_variables={"production_aluminum": "kg/hr"},
                 coefficients={"current": 0.31, "intercept": 0.0},
             )
         ),
@@ -579,7 +579,7 @@ def test_swapping_the_aluminum_relation_deactivates_only_that_relation():
     """The swap API replaces Faraday's law; the balances are never registered."""
     _, unit = _smelter("etp")
     _swap_aluminum_to_155_kg_per_h_at_500_ka(unit)
-    assert unit.aluminum_output_relation[0].active is False
+    assert unit.faradaic_relation_aluminum[0].active is False
     assert unit.alumina_feed_balance[0].active is True
     assert unit.bath_temperature_balance[0].active is True
     with pytest.raises(FlexConfigError):
@@ -605,13 +605,13 @@ def test_heat_balance_and_alumina_feed_follow_a_swapped_aluminum_relation():
         assert_optimal_termination(_solve(m))
         temperatures[swapped] = pyo.value(m.unit.bath_temperature[0])
         if swapped:
-            assert pyo.value(m.unit.aluminum_output[0]) == pytest.approx(155.0)
+            assert pyo.value(m.unit.production_aluminum[0]) == pytest.approx(155.0)
             # Stoichiometry: 101.96 / (2 * 26.98) kg of alumina per kg of aluminum.
             assert pyo.value(m.unit.alumina_feed[0]) == pytest.approx(
                 155.0 * 101.96 / (2 * 26.98)
             )
         else:
-            assert pyo.value(m.unit.aluminum_output[0]) == pytest.approx(156.032958)
+            assert pyo.value(m.unit.production_aluminum[0]) == pytest.approx(156.032958)
     step_over_capacity = 3600 / 55716800 * 1000  # K per kW over one hour
     expected = (
         step_over_capacity
@@ -706,7 +706,8 @@ def _day_ahead_model(fidelity, step_minutes):
     @m.Constraint(doc="Daily aluminum at least the rated output.")
     def daily_output(b):
         return (
-            sum(b.unit.aluminum_output[t] for t in range(n)) * (dt_hours * pyunits.hr)
+            sum(b.unit.production_aluminum[t] for t in range(n))
+            * (dt_hours * pyunits.hr)
             >= rated_daily_kg * pyunits.kg
         )
 
@@ -736,7 +737,9 @@ def test_day_ahead_tou_schedule_shifts_load_inside_the_temperature_bounds(
     cost = pyo.value(m.objective)
     assert cost < baseline - 1.0
 
-    aluminum = sum(pyo.value(m.unit.aluminum_output[t]) for t in range(n)) * dt_hours
+    aluminum = (
+        sum(pyo.value(m.unit.production_aluminum[t]) for t in range(n)) * dt_hours
+    )
     assert aluminum >= 156.032958 * 24 - 1e-3
     for t in range(n):
         assert (
@@ -861,7 +864,7 @@ def test_free_cyclic_start_is_solved_for_and_returned(fidelity):
 
     @m.Constraint()
     def output(b):
-        return sum(b.unit.aluminum_output[t] for t in range(24)) >= (
+        return sum(b.unit.production_aluminum[t] for t in range(24)) >= (
             156.032958 * 24 * pyunits.kg / pyunits.hr
         )
 
@@ -965,7 +968,7 @@ def test_retuned_resistances_for_a_thicker_ledge_are_accepted(ledge_thickness_m)
         current_ka=500.0,
         emf_v=2.16,
         voltage_slope_v_per_ka=3.58e-3,
-        current_efficiency=0.93,
+        faradaic_efficiency=0.93,
         reaction_heat_kwh_per_kg=6.6,
     )
     slope = 1 / (1.5 * 20.16)
@@ -994,7 +997,7 @@ def test_retuned_resistances_for_a_thicker_ledge_are_accepted(ledge_thickness_m)
     )
     unit.current[0].set_value(500.0)
     unit.power_electrical[0].set_value(1975.0)
-    unit.aluminum_output[0].set_value(156.03295849095716)
+    unit.production_aluminum[0].set_value(156.03295849095716)
     unit.bath_temperature[0].set_value(966 + _C)
     assert pyo.value(unit.bath_temperature_balance[0].body) == pytest.approx(
         0.0, abs=1e-9
@@ -1045,7 +1048,7 @@ def test_cells_scale_the_potline_and_leave_the_states_per_cell(fidelity):
         assert_optimal_termination(_solve(m))
         runs[n_cells] = {
             "power": [pyo.value(m.unit.power_electrical[t]) for t in range(8)],
-            "aluminum": [pyo.value(m.unit.aluminum_output[t]) for t in range(8)],
+            "aluminum": [pyo.value(m.unit.production_aluminum[t]) for t in range(8)],
             "temperature": [pyo.value(m.unit.bath_temperature[t]) for t in range(8)],
         }
     assert runs[7]["power"] == pytest.approx([7 * p for p in runs[1]["power"]])
@@ -1256,7 +1259,7 @@ def test_a_start_unfixed_after_the_build_is_held_to_the_window(inside_at_build):
         expr=sum(price[t] * m.unit.power_electrical[t] for t in range(4))
     )
     m.output = pyo.Constraint(
-        expr=sum(m.unit.aluminum_output[t] for t in range(4))
+        expr=sum(m.unit.production_aluminum[t] for t in range(4))
         >= 4 * 156.032958 * pyunits.kg / pyunits.hr
     )
     assert _solve(m).solver.termination_condition == pyo.TerminationCondition.optimal
@@ -1300,7 +1303,7 @@ def test_cyclic_with_a_fixed_start_above_the_upper_bound_is_rejected():
         "rated_current",
         "min_current_fraction",
         "max_current_fraction",
-        "current_efficiency",
+        "faradaic_efficiency",
         "cell_emf",
         "bath_mass",
         "initial_bath_temperature",
@@ -1327,7 +1330,7 @@ def test_numpy_scalars_are_accepted_for_counts_and_fractions():
         "etp",
         n_cells=np.int64(3),
         min_current_fraction=np.float64(0.8),
-        current_efficiency=np.float64(0.9),
+        faradaic_efficiency=np.float64(0.9),
     )
     assert unit.config.n_cells == 3
     assert unit.current[0].lb == pytest.approx(400.0)
@@ -1367,3 +1370,18 @@ def test_the_regressable_side_parameter_moves_the_side_and_bottom_conductance():
     assert abs(at_zero / nominal - 1) < 0.01
     # The lower bound keeps the side resistance positive, at 1 % of R_ledge + k L.
     assert lower == pytest.approx(-0.99 * (r_ledge + k * thickness))
+
+
+@pytest.mark.unit
+def test_electron_flow_carries_the_charge_and_faradays_law_goes_through_it():
+    """electron_flow is n_cells * I / F in mol/s, as in Electrolyzer, and the
+    aluminum rate follows from it: 156.033 kg/h per cell at the rated current."""
+    _, unit = _smelter("etp", n_cells=2)
+    unit.current[0].set_value(500.0)
+    # 2 cells * 500 kA / 96485 C/mol
+    assert pyo.value(unit.electron_flow[0]) == pytest.approx(2 * 500e3 / 96485.0)
+    unit.production_aluminum[0].set_value(2 * 156.03295849095716)
+    assert pyo.value(unit.faradaic_relation_aluminum[0].body) == pytest.approx(
+        0.0, abs=1e-9
+    )
+    assert "mass rate" in unit.production_aluminum.doc

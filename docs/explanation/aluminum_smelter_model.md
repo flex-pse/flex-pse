@@ -30,17 +30,23 @@ boundary is the electrical connection of the potline plus two material flows:
 |---|---|---|---|
 | electrical connection | in | potline power | `power_electrical[t]` (kW) |
 | alumina feed | in | alumina to the bath, all cells | `alumina_feed[t]` (kg/h), a `FEED` boundary flow |
-| aluminum | out | metal produced, all cells | `aluminum_output[t]` (kg/h), a `PRODUCT` boundary flow |
+| aluminum | out | metal produced, all cells | `production_aluminum[t]` (kg/h), a `PRODUCT` boundary flow |
 
 A Hall-Héroult cell is an electrolyzer, and the unit shares its physics with
 {class}`~flexops.unit_models.watertreatment.electrolyzer.Electrolyzer` (see
 [the electrolyzer page](electrolyzer_model.md)): Faraday's law sets the metal made
-from the charge, and the power is voltage times current. `current_efficiency`
-here plays the role of `ElectrochemicalProduct.faradaic_efficiency` there;
-"current efficiency" is the term smelting uses. It is a separate unit because
+from the charge, and the power is voltage times current. The unit follows its
+naming: `electron_flow`, `production_aluminum`, `faradaic_relation_aluminum` and
+`faradaic_efficiency_aluminum` (the config option is `faradaic_efficiency`).
+`faradaic_efficiency` is what smelter engineers call the current efficiency. Two
+names differ on purpose. `production_aluminum` is a mass rate in kg/h, because the
+boundary flow is priced per kg, where `Electrolyzer`'s `production_*` are molar. And
+`cell_emf` is not renamed to Electrolyzer's `cell_voltage`, which is only the
+constant part of the voltage: smelter engineers mean the whole voltage (about 4.1 V)
+by "cell voltage", so the name would mislead. It is a separate unit because
 `Electrolyzer` is built around aqueous and gas streams at a fixed
 `operating_temperature`, while a smelter has no streams and needs a bath
-temperature that evolves in time.
+temperature that evolves in time. The two do not share a base class.
 
 The unit has no fluid ports and no property package, and it sets
 `allows_status_element = False`: a cell is never switched off, it is modulated.
@@ -120,8 +126,9 @@ better.
 | {math}`P[t]` | electrical power of the whole potline | kW | derived | `power_electrical[t]` |
 | {math}`F`, {math}`z` | Faraday constant, electrons per aluminum atom | C/mol, – | constants | – |
 | {math}`M_{Al}`, {math}`M_{Al_2O_3}` | molar masses | kg/mol | constants | – |
-| {math}`\eta` | current efficiency | – | parameter | `current_efficiency` |
-| {math}`\dot m_{Al}[t]` | aluminum production, whole potline | kg/h | derived | `aluminum_output[t]` |
+| {math}`\eta` | Faradaic efficiency (the current efficiency) | – | parameter | `faradaic_efficiency_aluminum` (option `faradaic_efficiency`) |
+| {math}`\dot n_e[t]` | electron flow through the potline, {math}`n_c I[t] / F` | mol/s | derived | `electron_flow[t]` |
+| {math}`\dot m_{Al}[t]` | aluminum production, whole potline (a mass rate) | kg/h | derived | `production_aluminum[t]` |
 | {math}`\dot m_{feed}[t]` | alumina fed, whole potline | kg/h | derived | `alumina_feed[t]` |
 | {math}`T_E[t]` | bath temperature at the end of step {math}`t` | K | state, bounded | `bath_temperature[t]` |
 | {math}`T_E[-1]` | bath temperature before step 0 | K | initial state | `initial_bath_temperature` |
@@ -147,7 +154,7 @@ regressable, because the balances cannot tell some of them apart:
   through {math}`C`. The regressable parameters are `bath_gas_resistance` (the top
   path), `ledge_resistance_intercept` (it carries the side path, and so the side and
   bottom paths together) and `metal_heat_capacity` (it stands for {math}`C`), plus
-  `cell_emf`, `cell_voltage_slope` and `current_efficiency`. Fitting the other
+  `cell_emf`, `cell_voltage_slope` and `faradaic_efficiency_aluminum`. Fitting the other
   resistances, the mass and the specific heat separately is not identifiable from
   bath-temperature data, so they are not regressable.
 
@@ -226,7 +233,7 @@ that file. A value with no source is a modeling choice of this unit.
 | current range | 0.7 to 1.1 of rated | Table II (350 to 550 kA); lines 179 to 180 |
 | back EMF {math}`E` | 2.16 V | Table II; line 153 |
 | ohmic slope {math}`r` | 3.58e-3 V/kA | Table II; line 154 |
-| current efficiency {math}`\eta` | 0.93 | Table II; line 203 |
+| Faradaic efficiency {math}`\eta` (option `faradaic_efficiency`) | 0.93 | Table II; line 203 |
 | Faraday constant, electrons per Al, molar masses | 96 485 C/mol, 3, 26.98 and 101.96 g/mol | lines 149 to 152 |
 | bath mass | 9 324 kg | Table II; density and volume at lines 108 to 109, 117 |
 | bath specific heat | 1 200 J/(kg K) | line 110 |
@@ -255,7 +262,7 @@ correlation at `Setup_base.m` lines 223 to 227. That correlation has no LiF term
 LiF is in the reference composition but enters only the paper's current-efficiency
 fit. The results agree with the paper's Table II to four digits: 1.762e-3,
 4.350e-5, 2.017e-3 and 4.585e-3 K/W, and {math}`b_L` = 2.813e-4 K/W. If you
-change the rating, `cell_emf`, `cell_voltage_slope`, `current_efficiency`,
+change the rating, `cell_emf`, `cell_voltage_slope`, `faradaic_efficiency`,
 `reaction_heat`, the initial or gas or ambient temperature or the ledge, the
 defaults no longer describe a steady state; call `steady_state_resistances` for
 the new cell and pass the results in. The ledge-to-ambient intercept
@@ -303,19 +310,22 @@ to replace with a fitted curve. The error also enters the heat balance: in `etp`
 the heat input is the Taylor power, so at 350 kA the bath receives about 80 kW per
 cell less Joule heat than the exact law gives.
 
-Aluminum follows Faraday's law (paper eq. (21)), registered as the relation
-`aluminum_output_relation`. The alumina fed is a stoichiometric balance on the
-aluminum made, since each mole of alumina yields two moles of aluminum:
+Aluminum follows Faraday's law (paper eq. (21)) through the electron flow, as in
+`Electrolyzer`, registered as the relation `faradaic_relation_aluminum`. The alumina
+fed is a stoichiometric balance on the aluminum made, since each mole of alumina
+yields two moles of aluminum:
 
 ```{math}
-\dot m_{Al}[t] = n_c \, \frac{M_{Al}}{z F} \, \eta \, I[t]
+\dot n_e[t] = \frac{n_c \, I[t]}{F}
+\qquad
+\dot m_{Al}[t] = \eta \, \frac{\dot n_e[t]}{z} \, M_{Al}
 \qquad
 \dot m_{feed}[t] = \dot m_{Al}[t] \, \frac{M_{Al_2O_3}}{2 M_{Al}}
 ```
 
-Only the first is a closure that may be fitted. The second (`alumina_feed_balance`)
-is a conservation law, never registered, so it cannot be swapped, and it follows
-whatever relation produces `aluminum_output`. The ETP process heat does the same
+Only the second, Faraday's law, is a closure that may be fitted; the electron flow
+is an Expression. The third (`alumina_feed_balance`) is a conservation law, never registered, so it cannot be swapped, and it follows
+whatever relation produces `production_aluminum`. The ETP process heat does the same
 (below). The two flows are registered as boundary flows, so a plant sums them
 into `total_feed["alumina", t]` and `total_product["aluminum", t]` and
 `FlexCosting` can price them. The alumina feed follows the current; it is not a
@@ -328,7 +338,7 @@ One bath node at constant bath mass and ledge. With the thermal conductances
 {math}`g_{side} = 1/(R_{E\text{-}ledge} + R_{ledge}(L_0))` and
 {math}`g_{bot} = 1/(R_{M\text{-}lin} + R_{lin\text{-}amb})`, and the process heat
 {math}`Q_{proc} = w \, \dot m_{Al}/n_c`, where {math}`\dot m_{Al}` is
-`aluminum_output` (paper eqs. (23), (24)):
+`production_aluminum` (paper eqs. (23), (24)):
 
 ```{math}
 C \, \frac{T_E[t] - T_E[t-1]}{\Delta t} = \frac{P[t]}{n_c} - g_{gas}(T_E[t] - T_{gas})
@@ -527,7 +537,7 @@ more cells. Any further heat balance added to the unit should do the same.
 - **Neglected phenomena.** Bath composition and alumina concentration are not
   tracked, additions are neglected, alumina dissolves instantly, there is no
   spatial structure and no anode effect. Ambient and gas temperatures are
-  constants. The current efficiency is a constant.
+  constants. The Faradaic (current) efficiency is a constant.
 - **No limit on the rate of change.** The current can change from any value in
   its range to any other between steps. Industrial practice limits it: add
   that with `add_ramp_rate` (`flexops.logic`), or with a rule on the plant.
@@ -547,7 +557,8 @@ the initial state of 966 °C. The model values are from the solved unit (HiGHS).
 | Quantity | Hand calculation | Model value |
 |---|---|---|
 | power | {math}`2.16 \cdot 475 + 2 \cdot 3.58\!\times\!10^{-3} \cdot 500 \cdot 475 - 3.58\!\times\!10^{-3} \cdot 500^2` | `power_electrical` = **1831.5 kW** (exact {math}`(E + rI)I`: 1833.7 kW) |
-| aluminum | {math}`475 \cdot 0.93 \cdot 0.02698 \cdot 3600 \cdot 1000 / (3 \cdot 96485)` | `aluminum_output` = **148.23 kg/h** |
+| electron flow | {math}`475 \times 10^3 / 96485` | `electron_flow` = 4.9230 mol/s |
+| aluminum | {math}`0.93 \cdot 4.9230 / 3 \cdot 0.02698 \cdot 3600` | `production_aluminum` = **148.23 kg/h** |
 | process heat | {math}`6.6 \text{ kWh/kg} \times 148.23 \text{ kg/h}` | 978.3 kW |
 | heat capacity | {math}`9324 \cdot 1200 + 4.4528 \times 10^7` | 55.717 MJ/K, {math}`\Delta t / C` = 0.06461 K/kW |
 | conductances | top 0.5675, side 0.3029, bottom 0.1515 | {math}`G` = 1.0219 kW/K |
@@ -569,7 +580,7 @@ solved model. These are the views that answer the usual questions:
 | When does the potline run hard, and when is it cut? | current next to the energy price | `current[t]`, tariff |
 | What does it cost? | potline power | `power_electrical[t]` (sent to costing) |
 | Is the bath inside the model's temperature bounds? | bath temperature against its bounds | `bath_temperature[t]` and its bounds |
-| How much metal is made, and how much alumina does it take? | production against rated | `aluminum_output[t]`, `alumina_feed[t]` |
+| How much metal is made, and how much alumina does it take? | production against rated | `production_aluminum[t]`, `alumina_feed[t]` |
 
 A schedule that rides a bound in the model can leave it in the real cell, because
 the model is an approximation, and a bath inside the bounds can still be below its

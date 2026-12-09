@@ -4,7 +4,7 @@ The unit has no fluid ports and no property package: a smelter is an energy
 load whose lever is the cell current ``current[t]`` (kA, the same in every cell
 of the series circuit). Power, aluminum, alumina use and the bath temperature
 follow from it. States are per cell; ``power_electrical``, ``alumina_feed`` and
-``aluminum_output`` are for the whole potline (``n_cells`` cells).
+``production_aluminum`` are for the whole potline (``n_cells`` cells).
 
 Fidelity (``fidelity=``):
 
@@ -59,7 +59,7 @@ K = corr.KELVIN_OFFSET
 _RATED_CURRENT_KA = 500.0
 _CELL_EMF_V = 2.16
 _CELL_VOLTAGE_SLOPE_V_PER_KA = 3.58e-3
-_CURRENT_EFFICIENCY = 0.93
+_FARADAIC_EFFICIENCY = 0.93
 # Heat absorbed per kg of aluminum: reaction plus feed preheating, the two terms
 # of paper eq. (24) as coded by the authors (1.126 + 5.474 kWh/kg).
 _REACTION_HEAT_KWH_PER_KG = 6.6
@@ -77,7 +77,7 @@ _REFERENCE_RESISTANCES = corr.steady_state_resistances(
         current_ka=_RATED_CURRENT_KA,
         emf_v=_CELL_EMF_V,
         voltage_slope_v_per_ka=_CELL_VOLTAGE_SLOPE_V_PER_KA,
-        current_efficiency=_CURRENT_EFFICIENCY,
+        faradaic_efficiency=_FARADAIC_EFFICIENCY,
         reaction_heat_kwh_per_kg=_REACTION_HEAT_KWH_PER_KG,
     ),
     bath_temperature=_BATH_TEMPERATURE_C + K,
@@ -167,7 +167,7 @@ def _fraction_domain(field: str):
 
 
 def _efficiency_domain(value):
-    """ConfigValue domain: current efficiency is a fraction in (0, 1]."""
+    """ConfigValue domain: the Faradaic efficiency is a fraction in (0, 1]."""
     if (
         isinstance(value, numbers.Real)
         and not isinstance(value, bool)
@@ -175,8 +175,8 @@ def _efficiency_domain(value):
     ):
         return float(value)
     raise FlexConfigError(
-        f"current_efficiency must be a number in (0, 1], got {value!r}.",
-        field="current_efficiency",
+        f"faradaic_efficiency must be a number in (0, 1], got {value!r}.",
+        field="faradaic_efficiency",
         value=value,
     )
 
@@ -331,7 +331,8 @@ class AluminumSmelterData(OpsBlockData):
         ``rated_current``, ``min_current_fraction``, ``max_current_fraction``:
         the current range, as bounds on ``current``.
         ``cell_emf``, ``cell_voltage_slope``: the cell voltage ``emf + slope * I``.
-        ``current_efficiency``: share of the charge that makes aluminum.
+        ``faradaic_efficiency``: share of the charge that makes aluminum (what smelting
+        calls the current efficiency).
         ``bath_mass``, ``bath_specific_heat``, ``metal_heat_capacity``: thermal
         mass of one cell.
         ``initial_bath_temperature``, ``min_bath_temperature``,
@@ -356,7 +357,7 @@ class AluminumSmelterData(OpsBlockData):
 
     Defaults describe one reference cell of the paper's case study (500 kA, about
     2 MW; ``n_cells=1``, where the paper's potline has 280). Parameter estimation
-    can regress the cell voltage law, the current efficiency and, in ETP, the top
+    can regress the cell voltage law, the Faradaic efficiency and, in ETP, the top
     resistance, the ledge intercept (the side path) and the heat capacity: one
     parameter for each combination that the balance can identify.
 
@@ -448,9 +449,9 @@ class AluminumSmelterData(OpsBlockData):
         "Ohmic slope of the cell voltage with the current, V per kA.",
     )
     CONFIG.declare(
-        "current_efficiency",
+        "faradaic_efficiency",
         ConfigValue(
-            default=_CURRENT_EFFICIENCY,
+            default=_FARADAIC_EFFICIENCY,
             domain=_efficiency_domain,
             description="Share of the charge that makes aluminum (Faraday's "
             "law); also sets the alumina fed and the reaction heat.",
@@ -784,10 +785,11 @@ class AluminumSmelterData(OpsBlockData):
             bounds=(0.0, None),
         )
         self.declare_process_parameter(
-            "current_efficiency",
-            cfg.current_efficiency,
+            "faradaic_efficiency_aluminum",
+            cfg.faradaic_efficiency,
             pyunits.dimensionless,
-            "Share of the charge that makes aluminum.",
+            "Fraction of the potline charge that makes aluminum (what smelting "
+            "calls the current efficiency).",
             bounds=(0.0, 1.0),
         )
 
@@ -1028,7 +1030,18 @@ class AluminumSmelterData(OpsBlockData):
 
         faraday = corr.FARADAY * pyunits.C / pyunits.mol
         electrons = corr.ELECTRONS_PER_ALUMINUM
-        aluminum_per_charge = corr.MOLAR_MASS_ALUMINUM * pyunits.kg / pyunits.mol
+        aluminum_molar_mass = corr.MOLAR_MASS_ALUMINUM * pyunits.kg / pyunits.mol
+
+        # As in Electrolyzer, the charge through the cells is an Expression, and
+        # each product's rate follows from it by Faraday's law. The current of this
+        # unit is per cell, in kA.
+        self.electron_flow = pyo.Expression(
+            tb.time_index,
+            rule=lambda b, t: pyunits.convert(
+                n_cells * b.current[t] / faraday, pyunits.mol / pyunits.s
+            ),
+            doc="Molar flow of electrons through the potline, n_cells * I / F.",
+        )
 
         self.alumina_feed = pyo.Var(
             tb.time_index,
@@ -1037,27 +1050,29 @@ class AluminumSmelterData(OpsBlockData):
             units=pyunits.kg / pyunits.hr,
             doc="Alumina fed to all cells (boundary flow).",
         )
-        self.aluminum_output = pyo.Var(
+        self.production_aluminum = pyo.Var(
             tb.time_index,
             initialize=0.0,
             bounds=(0.0, None),
             units=pyunits.kg / pyunits.hr,
-            doc="Aluminum produced by all cells (boundary flow).",
+            doc="Aluminum produced by all cells, as a mass rate (boundary flow). "
+            "Electrolyzer's production_* are molar; this one is kg/h, because the "
+            "boundary flow is priced per kg.",
         )
 
         @self.Constraint(
             tb.time_index,
-            doc="Faraday's law: aluminum made is proportional to the current "
-            "that is efficient (current_efficiency), summed over the cells.",
+            doc="Faraday's law: production_aluminum == faradaic_efficiency_aluminum "
+            f"* electron_flow / {electrons} * M_Al, as a mass rate.",
         )
-        def aluminum_output_relation(b, t):
+        def faradaic_relation_aluminum(b, t):
             produced = (
-                b.current[t]
-                * b.current_efficiency
-                * aluminum_per_charge
-                / (electrons * faraday)
+                b.faradaic_efficiency_aluminum
+                * b.electron_flow[t]
+                / electrons
+                * aluminum_molar_mass
             )
-            return b.aluminum_output[t] == n_cells * pyunits.convert(
+            return b.production_aluminum[t] == pyunits.convert(
                 produced, pyunits.kg / pyunits.hr
             )
 
@@ -1070,21 +1085,24 @@ class AluminumSmelterData(OpsBlockData):
             "alumina yields two moles of aluminum.",
         )
         def alumina_feed_balance(b, t):
-            return b.alumina_feed[t] == b.aluminum_output[t] * (
+            return b.alumina_feed[t] == b.production_aluminum[t] * (
                 corr.MOLAR_MASS_ALUMINA / (2 * corr.MOLAR_MASS_ALUMINUM)
             )
 
         # Products are registered as outputs, as Electrolyzer does for its gas
         # outlets, so FlexParameterize can pair the current with the aluminum made
-        # (current_efficiency and aluminum_output_relation are fitted against it).
-        self.register_io_variable(self.aluminum_output, role="output")
+        # (faradaic_efficiency_aluminum and faradaic_relation_aluminum are fitted
+        # against it).
+        self.register_io_variable(self.production_aluminum, role="output")
         self.register_io_variable(self.alumina_feed, role="output")
-        self.register_relation(self.aluminum_output_relation, self.aluminum_output)
+        self.register_relation(
+            self.faradaic_relation_aluminum, self.production_aluminum
+        )
         self.register_boundary_flow(
             self.alumina_feed, resource="alumina", kind=BoundaryKind.FEED
         )
         self.register_boundary_flow(
-            self.aluminum_output, resource="aluminum", kind=BoundaryKind.PRODUCT
+            self.production_aluminum, resource="aluminum", kind=BoundaryKind.PRODUCT
         )
 
     # ------------------------------------------------------------- bath states
@@ -1203,7 +1221,7 @@ class AluminumSmelterData(OpsBlockData):
         """ETP fidelity: backward-Euler bath balance at fixed bath mass and ledge.
 
         ``C (T[t] - T[t-1]) / dt = P[t] / n - losses(T[t]) - process heat[t]``, with
-        the process heat ``w * aluminum_output[t] / n``.
+        the process heat ``w * production_aluminum[t] / n``.
         Losses go through the top gas, the side ledge (in series with its
         ledge-to-ambient resistance at the fixed ledge thickness) and the bottom
         (metal-to-lining in series with lining-to-ambient). The power and the
@@ -1225,7 +1243,7 @@ class AluminumSmelterData(OpsBlockData):
         @self.Constraint(
             tb.time_index,
             doc="etp: backward-Euler bath energy balance with fixed bath mass and "
-            "ledge; the process heat is proportional to aluminum_output, so it "
+            "ledge; the process heat is proportional to production_aluminum, so it "
             "follows whatever relation produces the aluminum.",
         )
         def bath_temperature_balance(b, t):
@@ -1236,7 +1254,7 @@ class AluminumSmelterData(OpsBlockData):
                 + (temperature - b.ambient_temperature) / bottom_resistance
             )
             reaction = b.reaction_heat * pyunits.convert(
-                b.aluminum_output[t] / n_cells, pyunits.kg / pyunits.hr
+                b.production_aluminum[t] / n_cells, pyunits.kg / pyunits.hr
             )
             heat_in = b.power_electrical[t] / n_cells
             heat_out = pyunits.convert(losses, pyunits.kW) + pyunits.convert(

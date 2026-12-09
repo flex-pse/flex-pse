@@ -85,7 +85,7 @@ def cell_heat_loss(
     current_ka: float,
     emf_v: float,
     voltage_slope_v_per_ka: float,
-    current_efficiency: float,
+    faradaic_efficiency: float,
     reaction_heat_kwh_per_kg: float,
 ) -> float:
     """Heat that one cell loses to its surroundings at steady state, in W.
@@ -97,7 +97,7 @@ def cell_heat_loss(
         current_ka: Cell current, kA.
         emf_v: Back EMF of the cell voltage, V.
         voltage_slope_v_per_ka: Ohmic slope of the cell voltage, V/kA.
-        current_efficiency: Fraction of the charge that makes aluminum.
+        faradaic_efficiency: Fraction of the charge that makes aluminum.
         reaction_heat_kwh_per_kg: Heat absorbed per kg of aluminum, kWh/kg.
 
     Returns:
@@ -107,7 +107,7 @@ def cell_heat_loss(
     aluminum_kg_per_s = (
         current_ka
         * 1e3
-        * current_efficiency
+        * faradaic_efficiency
         * MOLAR_MASS_ALUMINUM
         / (ELECTRONS_PER_ALUMINUM * FARADAY)
     )
