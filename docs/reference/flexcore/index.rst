@@ -181,6 +181,7 @@ elements, in any order. Pydantic is the schema authority, and
    ConditionalElement
    ParallelGroupElement
    ResourceElement
+   TaskElement
    DegradationElement
    DispatchElement
    FixElement

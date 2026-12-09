@@ -398,7 +398,7 @@ class OpsBlockData(UnitModelBlockData):
         """Register a power-draw variable for plant/costing aggregation.
 
         An electrical draw also goes on the unit's ``utility_electricity`` port
-        (see :meth:`_add_utility_draw`), which connects to an electricity
+        (see ``_add_utility_draw``), which connects to an electricity
         :class:`~flexops.core.resources.Resource`; costing bills electricity at the
         ``GridConnection``, not on this draw. A thermal draw is still summed by
         costing.

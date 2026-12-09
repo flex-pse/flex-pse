@@ -34,13 +34,13 @@ def _limit_config(sense: str, quantity: str, hint: str) -> ConfigValue:
 class UtilityConnectionData(OpsBlockData):
     """Base class of a unit that trades one utility with the outside.
 
-    The unit has an import and an export variable, named by :attr:`prefix`
+    The unit has an import and an export variable, named by ``prefix``
     (``grid_import`` and ``grid_export``, ``gas_import`` and ``gas_export``), each
     with optional per-period limits from ``min_import``, ``max_import``,
     ``min_export`` and ``max_export``. ``net_import[t]`` is import less export. The
     unit supplies ``net_import`` to the utility's resource through its
     ``utility_<name>`` port, so it connects to that resource like any other unit
-    on it. A subclass sets :attr:`kind` and :attr:`prefix`, and says which utility
+    on it. A subclass sets ``kind`` and ``prefix``, and says which utility
     it carries in :meth:`utility_name`.
     """
 

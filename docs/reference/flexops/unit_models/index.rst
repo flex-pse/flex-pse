@@ -381,7 +381,7 @@ same period. That is harmless while the two flows share a price, and
 
 .. autosummary::
    :toctree: generated
-   :template: autosummary/unit_model.rst
+   :template: unit_model.rst
    :nosignatures:
 
    GridConnection
