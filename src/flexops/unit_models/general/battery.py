@@ -372,7 +372,7 @@ class BatteryModelData(OpsBlockData):
         # unfix it and solve for the start in place.
         start = self.declare_process_parameter(
             "charge_init",
-            initial_charge_val,
+            initial_charge_val * pyunits.kWh,
             pyunits.kWh,
             "Stored energy at the start of the horizon, before step 0's flows. "
             "Fixed and registered as rolling-horizon initial state by default; "

@@ -202,7 +202,8 @@ def _add_term(unit, prefix: str, term: DegradationTermSpec, tb):
         # A fixed Var, not a Param, so a design study can tie it to a sized quantity.
         a = unit.declare_process_parameter(
             f"{prefix}_deadband",
-            term.deadband,
+            # The spec gives the deadband in the tracked variable's units.
+            term.deadband * var_units,
             var_units,
             f"Uncharged {term.variable} of term {prefix}.",
             bounds=(0, None),

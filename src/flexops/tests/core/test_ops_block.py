@@ -6,6 +6,7 @@ the external-dispatch hook, and the in-place ``update_parameters`` helper.
 """
 
 import math
+import warnings
 from typing import Any
 
 import pyomo.environ as pyo
@@ -554,6 +555,34 @@ def test_declare_process_parameter_accepts_a_bare_number(dummy_model):
         "holdup", 1.5, pyunits.m**3, "A holdup volume."
     )
     assert var.value == pytest.approx(1.5)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("units", [pyunits.kW, pyunits.MW, pyunits.kWh])
+def test_declare_process_parameter_warns_on_a_bare_power_or_energy(dummy_model, units):
+    """A bare power or energy number warns ahead of the kW -> MW switch (#227)."""
+    with pytest.warns(FutureWarning, match="has no units"):
+        var = dummy_model.unit.declare_process_parameter(
+            "rating", 500.0, units, "A rating."
+        )
+    assert var.value == pytest.approx(500.0)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "value, units",
+    [
+        (500.0 * pyunits.kW, pyunits.kW),
+        (0.0, pyunits.kW),
+        (1.5, pyunits.m**3),
+        (0.75, pyunits.dimensionless),
+    ],
+)
+def test_declare_process_parameter_does_not_warn(dummy_model, value, units):
+    """Values with units, zero, and non-power quantities do not warn."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", FutureWarning)
+        dummy_model.unit.declare_process_parameter("rating", value, units, "A rating.")
 
 
 @pytest.mark.unit

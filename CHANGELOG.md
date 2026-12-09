@@ -51,6 +51,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`apply_spec` updates a surrogate in place when only its parameters change.** When a surrogate element has the active surrogate's type, config version and config, its values and fixed flags are applied to the existing block. Any other change still swaps a new block in.
 - **Surrogate parameters' fixed state is logged.** Building, swapping, applying or emitting a surrogate logs one line, at INFO when any parameter is free (naming them) and at DEBUG when all are fixed.
 
+### Deprecated
+
+- **A power or energy value given without units now raises a `FutureWarning` (issue #227).** A unit option such as `Server(idle_power=0.2)` or `Boiler(max_firing_rate=500)` is still read in kW (or kWh), but flex-pse's power unit changes from kW to MW in a coming release, and the same number would then be read in MW. Give these values units, e.g. `500 * pyunits.kW`. Zero and values that are not a power or energy do not warn. The warning is removed in the release that switches to MW.
+
 ### Fixed
 
 - **`solve(m, warmstart=True)` on SCIP no longer warns that SCIP can't warm start (issue #221).** Pyomo writes the model's current values into the `.nl` file it hands SCIP, and SCIP tries them as a starting solution on every solve, so SCIP already warm starts. The facade logged "cannot warm start; solving cold", which was wrong. `scip` is now in `WARMSTART_SOLVERS`, and the facade doesn't pass the `warmstart` keyword, which the SCIP interface rejects. With SCIP, a re-solve starts from the last solution whether or not `warmstart=True` is passed.

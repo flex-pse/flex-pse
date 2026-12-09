@@ -24,6 +24,7 @@ constraints; FlexParameterize drives this.
 
 import enum
 import numbers
+import warnings
 from collections.abc import Sequence
 from typing import ClassVar
 
@@ -65,6 +66,17 @@ class RelaxationPolicy(enum.StrEnum):
 
     EXACT = "exact"
     RELAXED = "relaxed"
+
+
+def _is_power_or_energy(units) -> bool:
+    """Return whether ``units`` measure power (like kW) or energy (like kWh)."""
+    for reference in (pyunits.kW, pyunits.kWh):
+        try:
+            pyunits.convert_value(1.0, from_units=units, to_units=reference)
+            return True
+        except UnitsError:
+            pass
+    return False
 
 
 def _unit_config_domain(value):
@@ -485,11 +497,21 @@ class OpsBlockData(UnitModelBlockData):
         Returns:
             The created, fixed scalar ``Var``.
         """
-        magnitude = (
-            float(value)
-            if isinstance(value, numbers.Real) and not isinstance(value, bool)
-            else float(pyo.value(pyunits.convert(value, units)))
-        )
+        if isinstance(value, numbers.Real) and not isinstance(value, bool):
+            magnitude = float(value)
+            if magnitude != 0.0 and _is_power_or_energy(units):
+                # shortcut: transition shim for issue #227; delete it (and
+                # _is_power_or_energy) in the release that switches power to MW.
+                warnings.warn(
+                    f"{self.name}.{name}={value} has no units, so it is read as "
+                    f"{units}. flex-pse's power unit changes from kW to MW in a "
+                    "coming release (issue #227), and then this number would be "
+                    f"read in MW. Give it units, e.g. {value} * pyunits.{units}.",
+                    FutureWarning,
+                    stacklevel=2,
+                )
+        else:
+            magnitude = float(pyo.value(pyunits.convert(value, units)))
         self.add_component(
             name,
             pyo.Var(initialize=magnitude, bounds=bounds, units=units, doc=doc),
