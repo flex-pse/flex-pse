@@ -12,10 +12,14 @@ from flexops.core.plant_block import PlantBlock
 from flexops.core.registration import BoundaryKind, RelaxDirection
 from flexops.core.resources import (
     Resource,
+    add_task_ports,
     connect_utilities,
+    task_problems,
+    validate_rtn,
     verify_resources,
 )
 from flexops.core.stages import apply_spec
+from flexops.core.task_block import Task
 from flexops.core.time_block import TimeBlock
 from flexops.costing import FlexCosting
 from flexops.properties.simple_aqueous import SimpleAqueousFlow
@@ -83,6 +87,10 @@ __all__ = [
     "NetworkBlock",
     "PlantBlock",
     "Resource",
+    "add_task_ports",
+    "Task",
+    "task_problems",
+    "validate_rtn",
     "verify_resources",
     "connect_utilities",
     "PowerKind",

@@ -6,8 +6,11 @@ electricity. A **task** is an operation that takes resources in and puts resourc
 out. In a pure network, tasks meet only at resources, so adding a task means
 connecting it to the resources it uses, with no edits to any other unit.
 
-Every unit is a task. Resources are the physical nodes, and they carry the
-balance.
+The network is a description that modularizes the plant. It marks where each
+resource and task begins and ends, and later it will be used to swap units and
+connections for design optimization. A `Task` and its ports add only linear
+equalities, so the solved model is the same; it is a different view. Resources are
+the physical nodes, and they carry the balance.
 
 A pump, for example, takes raw water from one resource, puts treated water into
 another, and draws kW from the electricity resource. Where the plant meets the grid
@@ -15,12 +18,15 @@ is a task too. Costing bills the `GridConnection` and `GasConnection` units ther
 and never reads tasks.
 
 Nothing forces a model into this shape. Units can still connect straight to each
-other.
+other, and {ref}`a later section <resources-make-rtn>` shows how to give tasks
+ports and check a model for the pure form.
 
 ## Where to start
 
 - To see a whole plant built in Python, read {ref}`the Python example <resources-python-example>`.
 - To see the same plant as a spec, read {ref}`the spec example <resources-spec-example>`.
+- To give tasks ports and check for a pure resource-task network, read
+  {ref}`the resource-task view <resources-make-rtn>`.
 - To move a spec written before schema 0.3.0, read {ref}`migrating an older spec <resources-migrating>`.
 
 ## Resources: streams and utilities
@@ -51,6 +57,47 @@ value applied; see {doc}`energy_nomenclature`.
 A resource holds nothing and has no limits or price of its own. Storage is a task,
 a `Tank` or a battery, whose ports connect to resources. Limits and prices belong
 to the tasks at the edge of the plant.
+
+## Two kinds of arc
+
+- A **direct arc** joins two units.
+- A **resource arc** joins a task and a resource.
+
+Both are ordinary Pyomo `Arc`s, or a spec's `connections`. You don't mark either
+kind; it is read from what the arc's ends are.
+
+## Tasks
+
+A **task** is a unit, or a group of units, whose connections to the rest of the
+plant go through resources.
+
+- A unit in no task is a task by itself: a `Pump`, a `Tank`, a `Feed`, a
+  `Product`, a `GridConnection`.
+- A {class}`~flexops.core.task_block.Task` names several units of one plant that act
+  and swap as one. Until it gets task ports, it holds no blocks of its own. The units stay where they are, so
+  their names don't change, and the arcs between them are the task's own.
+
+```python
+p.pretreat = fo.Task(units=[p.floc, p.filter])
+p.link = Arc(source=p.floc.outlet, destination=p.filter.inlet)
+```
+
+A `Task` is built directly on a `PlantBlock`, and every unit in it must be on that
+plant. A unit is in at most one task. {func}`~flexops.core.task_block.task_of` takes
+a unit, or any block inside one, and returns its `Task`, or the block it was given
+if the unit is in none. The plant's totals count each unit once.
+
+A task's place in the network is the set of resource connections it presents.
+Another task with the same set can replace it, whatever units it holds.
+
+In a spec, a `task` element lists the units:
+
+```json
+{"kind": "task", "name": "plant.pretreat", "units": ["plant.floc", "plant.filter"]}
+```
+
+The element is optional. A spec with no `task` element is as valid as before, and
+`emit_model` writes every `Task` back as one.
 
 ## How units connect
 
@@ -236,6 +283,7 @@ p.pump_to_treated = Arc(source=p.pump.outlet, destination=p.treated.inlet)
 p.treated_to_sink = Arc(source=p.treated.outlet, destination=p.sink.inlet_a)
 fo.connect_utilities(p)  # pump and grid to the electricity outlet
 
+fo.validate_rtn(m)
 pyo.TransformationFactory("network.expand_arcs").apply_to(m)
 m.costing.cost_process()
 m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
@@ -344,6 +392,88 @@ itself.
 
 The warning is not raised for a resource with no arcs at all, or a utility whose only arcs reach connections. `error_type="error"` turns the
 warnings into errors.
+
+### validate_rtn
+
+{func}`~flexops.core.resources.validate_rtn` checks that a model is a pure
+resource-task network. It raises `FlexConfigError`, listing every problem, when:
+
+- An `Arc` joins two resources. Represent a bypass between resources as a task.
+- An `Arc` joins two units that aren't in one `Task`, a `Feed` or `Product`
+  included.
+- A `Feed` or `Product` sets `resource_name`.
+
+{func}`~flexops.core.resources.task_problems`
+runs the per-task part on one unit or `Task`. `validate_rtn` records the outcome in
+`model.rtn_validated`: `True` when it passes, `False` when it raises. It checks the
+model as it is when called and nothing checks again at solve, so call it again
+after changing the model. A model that isn't a pure network is still valid for
+building, expanding arcs and costing; only `validate_rtn` complains.
+
+(resources-make-rtn)=
+## The resource-task view
+
+A spec sets `"rtn": true` at the top level, or `build_model(spec, rtn=True)` asks for
+it. `rtn=None`, the default, uses the spec, and `rtn=False` turns it off. The spec
+must hold at least one `task` element: a spec with `"rtn": true` and none raises
+`FlexConfigError` when it loads, and `build_model(spec, rtn=True)` raises it when it
+builds. After the connections and default utility wiring, and before arcs are
+expanded, `build_model` runs {func}`~flexops.core.resources.add_task_ports` and then
+{func}`~flexops.core.resources.validate_rtn`.
+
+`add_task_ports` gives each `Task` a port for every member-unit port that has arcs to
+a resource, utility ports included. The task port is named `<unit>_<port>`, with the
+unit's path taken relative to the plant and each run of non-word characters changed
+to one `_` (`pumps[1]` gives `pumps_1_inlet`). It has its own state block,
+`<name>_state`, on the resource's property package. Each resource arc on the unit
+port is replaced by two: resource outlet to task port, then task port to unit port
+(or unit outlet to task port, then task port to resource inlet). The second arc is
+`<name>_link` on the task. The first sits on the plant, named
+`<task>_<name>_to_<resource>`, with a `_` added if that name is taken.
+`task.port_units[name]` returns the unit port behind a task port. An arc that is
+already expanded can't be moved, so it raises `FlexConfigError`.
+
+- A unit in no task is its own task, with no wrapper and no task ports.
+- Arcs between units of one task stay as they are. A direct arc between units of
+  different tasks is an error in `validate_rtn`.
+- `emit_model` writes `"rtn": true` when any task has ports, and writes the units'
+  own resource connections, not the task-port links. The emitted spec rebuilds the
+  same ports.
+
+In a spec:
+
+```json
+{"rtn": true, "elements": [
+  {"kind": "task", "name": "plant.treatment", "units": ["plant.pump", "plant.tank"]}
+]}
+```
+
+In Python, take {ref}`the example above <resources-python-example>` up to its
+arcs, and put a tank between the pump and `plant.treated` in place of
+`p.pump_to_treated`. The pump and the tank are one task, `treatment`:
+
+```python
+p.tank = fo.Tank(property_package=m.water)
+p.pump_to_tank = Arc(source=p.pump.outlet, destination=p.tank.inlet)  # inside the task
+p.tank_to_treated = Arc(source=p.tank.outlet, destination=p.treated.inlet)
+p.treatment = fo.Task(units=[p.pump, p.tank])
+fo.connect_utilities(p)
+
+fo.add_task_ports(m)     # task ports pump_inlet, pump_utility_electricity, tank_outlet
+fo.validate_rtn(m)       # raises FlexConfigError unless the model is a pure network
+```
+
+`add_task_ports`
+replaces `p.raw_to_pump` and `p.tank_to_treated` with
+`p.treatment_pump_inlet_to_raw` and `p.treatment_tank_outlet_to_treated`, and the
+pump's default utility arc with `p.treatment_pump_utility_electricity_to_electricity`.
+
+The task ports are the task's boundary: it takes from `plant.raw` and
+`plant.electricity` and supplies `plant.treated`, whatever units sit inside. The
+`pump_to_tank` arc is inside the task and isn't part of the boundary.
+
+The ports add only linear equalities. The model that solves, the objective and the
+bill are the same with and without them.
 
 (resources-migrating)=
 ## Migrating an older spec

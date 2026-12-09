@@ -1102,6 +1102,46 @@ def units_on_model() -> pyo.ConcreteModel:
     return m
 
 
+# --- task_group ---
+
+
+def task_group() -> pyo.ConcreteModel:
+    """A feed and a product around a task of a pump and a tank joined directly."""
+    m = pyo.ConcreteModel(name="task_group")
+    m.time_block = fo.TimeBlock(
+        start_date="2025-01-01", end_date="2025-01-01T08:00", time_step=1 * pyunits.hr
+    )
+    m.properties = fo.SimpleAqueousFlow()
+    m.site = fo.PlantBlock(time_block=m.time_block)
+    m.site.well = fo.Feed(property_package=m.properties)
+    m.site.pump = fo.Pump(
+        property_package=m.properties,
+        energy_intensity=0.5 * pyunits.kWh / pyunits.m**3,
+    )
+    m.site.tank = fo.Tank(property_package=m.properties)
+    m.site.supply = fo.Product(property_package=m.properties)
+    m.site.raw = Resource(property_package=m.properties)
+    m.site.treated = Resource(property_package=m.properties)
+    m.site.a1 = Arc(source=m.site.well.outlet_a, destination=m.site.raw.inlet)
+    m.site.a2 = Arc(source=m.site.raw.outlet, destination=m.site.pump.inlet)
+    m.site.a3 = Arc(source=m.site.pump.outlet, destination=m.site.tank.inlet)
+    m.site.a4 = Arc(source=m.site.tank.outlet, destination=m.site.treated.inlet)
+    m.site.a5 = Arc(source=m.site.treated.outlet, destination=m.site.supply.inlet_a)
+    m.site.train = fo.Task(units=[m.site.pump, m.site.tank])
+    add_grid(m.site, expand=False)
+    return m
+
+
+# --- task_ports ---
+
+
+def task_ports() -> pyo.ConcreteModel:
+    """The task_group plant with task ports on the pump and tank's resource arcs."""
+    m = task_group()
+    fo.add_task_ports(m)
+    return m
+
+
 CASES = {
     "api_freeze_like": (api_freeze_like, True, "unit"),
     "battery_status": (battery_status, False, "unit"),
@@ -1124,6 +1164,8 @@ CASES = {
     "resource_utility": (resource_utility, False, "unit"),
     "resource_boundaries": (resource_boundaries, False, "unit"),
     "surrogate_and_dispatch": (surrogate_and_dispatch, False, "unit"),
+    "task_group": (task_group, False, "unit"),
+    "task_ports": (task_ports, False, "unit"),
     "two_property_packages": (two_property_packages, False, "unit"),
     "units_on_model": (units_on_model, True, "unit"),
 }

@@ -226,6 +226,10 @@ A ``resource`` element builds one. The functions around it:
 - :func:`verify_resources` checks resources on demand.
 - :func:`connect_utilities` connects each unconnected utility port to its plant's
   resource.
+- :func:`task_problems` says why a unit or ``Task`` isn't a task.
+- :func:`validate_rtn` checks a model is a pure resource-task network.
+- :func:`add_task_ports` gives each ``Task`` a port for every member-unit port that
+  reaches a resource, and moves the resource arcs onto them.
 
 See :doc:`/explanation/resources`.
 
@@ -255,3 +259,25 @@ See :doc:`/explanation/resources`.
 .. autoclass:: ErrorType
    :members:
 
+.. autofunction:: task_problems
+
+.. autofunction:: validate_rtn
+
+.. autofunction:: add_task_ports
+
+Tasks
+-----
+
+.. currentmodule:: flexops.core.task_block
+
+:class:`Task` is a unit-model block that names units of one plant that act and swap as
+one task, and can carry task ports (see :func:`~flexops.core.resources.add_task_ports`);
+the units keep their names, and :func:`task_of` returns a unit's task. See
+:doc:`/explanation/resources`.
+
+.. autoclass:: Task
+
+.. autoclass:: TaskData
+   :members: build
+
+.. autofunction:: task_of

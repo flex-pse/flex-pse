@@ -21,7 +21,8 @@ through the loop end to end.
 ## The spec
 
 A spec ({class}`~flexcore.config.spec.FlowsheetSpec`) is a header (the
-`schema_version`, the model `name` and the fix policy described below) and one
+`schema_version`, the model `name`, the fix policy described below and the `rtn`
+flag) and one
 **flat list of elements**. Each element has a `kind`. The rules:
 
 - **Names are full component paths.** A unit named `"waterfacility.tank"` is
@@ -85,6 +86,7 @@ stage, and is either **mutable** (it can be changed on a built model) or not:
 | `network` | topology | no |
 | `plant` | topology | no |
 | `set` | topology | no |
+| `task` | topology | no |
 | `unit` | topology | no |
 | `degradation` | degradation | no |
 | `surrogate` | surrogates | yes |
@@ -566,6 +568,25 @@ rebuilds it.
 ```{eval-rst}
 .. flexops-config-table:: flexcore.config.spec.PlantElement
 ```
+
+```{eval-rst}
+.. flexops-config-table:: flexcore.config.spec.TaskElement
+```
+
+A `task` element groups units that already exist on one plant (`units` lists their
+element names, or members such as `"p.pump[0]"`) and renames none of them. It is optional: a unit in no task is a task
+by itself, so a spec written without one stays valid. See {doc}`resources`.
+
+The top-level `rtn` field (default `false`) asks for the resource-task view: after
+the connections and default utility wiring, `build_model` runs `add_task_ports`,
+which gives each task a port for every unit port that reaches a resource, then
+`validate_rtn`, which raises unless tasks meet only at resources.
+`build_model(spec, rtn=True)` or `rtn=False` overrides the field. The rule: `rtn: true`
+needs at least one `task` element. A spec with `rtn: true` and none raises
+`FlexConfigError` when it loads, and `build_model(spec, rtn=True)` raises it when it
+builds a spec with no `task` element. `build_model` never groups units into tasks itself. The
+ports add only linear equalities, so the solved model is the same; see
+{doc}`resources`.
 
 ```{eval-rst}
 .. flexops-config-table:: flexcore.config.spec.SetElement
