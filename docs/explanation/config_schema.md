@@ -493,6 +493,20 @@ or too-new version raises a `FlexConfigError`, and an older one steps through
 {data}`~flexcore.config.io.MIGRATIONS` before validation. Pydantic models in
 `flexcore.config.spec` are the schema authority and reject undocumented keys.
 
+Migration happens on every load, and the file on disk keeps its old version. To
+upgrade a file once, run the migration command. It loads the spec, applies every
+migration it needs, and writes the result, reporting each migration as a warning:
+
+```bash
+python -m flexcore.config.migrate old.json              # print the upgraded spec
+python -m flexcore.config.migrate old.json -o new.json  # write it to a file
+python -m flexcore.config.migrate old.json -o old.json  # upgrade in place
+```
+
+The source can be a `.json` file, a `.zip` archive or a config folder; the output
+is a `.json` file or a config folder. Relative paths inside the spec, like a tariff file, are written as they
+were, so keep the output beside the source.
+
 Schema 0.2.0 replaced each surrogate element's `data` with `config` and
 `parameters`. A 0.1.1 file still loads: every coefficient the old build
 created becomes a fixed parameter at the value the old build gave it, so the
