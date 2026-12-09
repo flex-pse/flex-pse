@@ -27,7 +27,10 @@ can be reduced to boiler parameters directly (see the mapping table below).
 
 Fuels can enter through inlet ports, for example biogas from a `Digester`.
 They can also come from utilities (`utility_fuel_source`), for example
-natural gas billed through the tariff. A boiler can use both kinds at once.
+natural gas bought from the gas main. A utility fuel is drawn through the
+boiler's `utility_<name>` port, where name is the fuel name, which connects to the plant's resource for that
+fuel, and a `GasConnection` on that resource is what gets billed (see
+{doc}`resources`). A boiler can use both kinds at once.
 Every fuel needs an entry in `heating_values`. A fired boiler needs at least
 one fuel. A fired boiler has no flue gas outlet, because combustion air and
 flue gas are not modeled.
@@ -176,8 +179,16 @@ swap a detailed-model flow curve onto `steam_flow_relation`.
 
 ```python
 import pyomo.environ as pyo
+from pyomo.network import Arc
 import flexops as fo
 
+m = pyo.ConcreteModel()
+m.time_block = fo.TimeBlock(
+    start_date="2025-01-01", end_date="2025-01-02", time_step=1 * pyo.units.hr
+)
+m.gas = fo.SimpleGasFlow()
+m.water = fo.SimpleAqueousFlow()
+m.steam = fo.SimpleGasFlow()
 m.chp = fo.Combustor(property_package=m.gas, inlet_names=("fuel",))
 m.hrsg = fo.Boiler(
     boiler_type=fo.BoilerType.HEAT_RECOVERY,
@@ -187,8 +198,22 @@ m.hrsg = fo.Boiler(
     utility_fuel_source="natural_gas",  # duct firing
     heating_values={"natural_gas": 10.5 * pyo.units.kWh / pyo.units.m**3},
 )
-m.flue = pyo.network.Arc(source=m.chp.outlet, destination=m.hrsg.inlet_hot_gas)
+m.flue = Arc(source=m.chp.outlet, destination=m.hrsg.inlet_hot_gas)
+
+# duct-firing gas comes from the gas main: a resource, a connection and the boiler's port
+m.gas_utility = fo.SimpleUtility(resource="natural_gas")
+m.natural_gas = fo.Resource(property_package=m.gas_utility)
+m.gas_main = fo.GasConnection(fuel="natural_gas")
+fo.connect_utilities(m)  # hrsg and gas_main to the resource's outlet
 ```
+
+The combustor and the boiler also register electricity, so before
+`cost_process()` they need an electricity resource the same way, and a
+`GridConnection` if the plant buys power.
+
+In a spec, default wiring connects the fuel port of every unit in a plant that has
+one resource for that fuel. A unit in no plant connects to the model root's one
+resource for that fuel.
 
 ## Reference
 

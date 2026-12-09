@@ -31,8 +31,8 @@ Rules:
   `POWER_ELECTRICAL` from the storage device's own frame. **Charging is
   positive, discharging is negative** (an export). This matches the
   general draw convention above. Charging is a draw, discharging offsets
-  it, and plant aggregation stays a plain sum with no per unit sign
-  flipping.
+  it, and the electricity resource's balance stays a plain sum with no per
+  unit sign flipping.
 - A unit that *generates* rather than stores follows the same export
   convention. {class}`~flexops.unit_models.powergeneration.combustor.Combustor`
   signs `POWER_ELECTRICAL` **negative** (upper bounded at 0), so a
@@ -58,29 +58,33 @@ Rules:
   `power_curtailed[t]` to give `power_delivered[t]`, and the sign constraint
   negates that. A surrogate swap therefore can't remove curtailment, and the
   fitted relationship should be trained on availability data (irradiance,
-  wind speed), not metered output that was already curtailed. Curtailment
+  wind speed), not measured output that was already curtailed. Curtailment
   carries no cost, so when the marginal price of export is exactly zero, how
   much gets curtailed is arbitrary. The optimizer is indifferent between
   exporting and spilling.
 
 ## Fuel is a volume, not a power
 
-A combustible fuel gets metered and billed on **volume**, so `FUEL_USAGE`
+A combustible fuel is measured and billed on **volume**, so `FUEL_USAGE`
 is a volumetric flow in m³/hr, and deliberately not a
 {class}`~flexcore.nomenclature.PowerKind`. A unit that burns fuel registers
 that flow with
 {meth}`~flexops.core.ops_block.OpsBlockData.register_fuel_usage`. For a
 stream built from {class}`~flexops.properties.simple_gas.SimpleGasFlow`,
 whose `flow_vol_phase` is already m³/hr, that's a `Reference` to the
-stream's flow. FlexCosting sums every registered flow into
-`aggregate_fuel_usage[t, fuel]` and hands that volume series to EECO's gas
-leg.
+stream's flow. Registering gives the unit a `utility_<name>` port that carries
+the flow as a draw, and the unit connects it to the plant's resource for that
+fuel. FlexCosting bills a fuel where it crosses the plant boundary: the sum of
+the `net_import` of that fuel's `GasConnection` units becomes
+`aggregate_fuel_usage[t, fuel]`, and that volume series goes to EECO's gas leg.
+A fuel with no `GasConnection` is made on site and isn't billed. See
+{doc}`resources`.
 
 flex-pse applies **no heating value** anywhere. If a tariff prices gas on
 an energy basis, converting volume to energy is EECO's job. It applies its
 own fuel heating value assumption. Don't model a fuel as a kW
 `power_thermal` duty and convert it back. A heat duty is a different
-quantity from metered fuel volume, and it isn't the fuel cost input.
+quantity from measured fuel volume, and it isn't the fuel cost input.
 
 The team agreed on these names to clear up the "work vs. power"
 inconsistencies in IDAES/WaterTAP. The exact words may still change, which
