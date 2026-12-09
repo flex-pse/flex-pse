@@ -18,6 +18,7 @@ from flexops.core.time_block import TimeBlock
 from flexops.costing import FlexCosting
 from flexops.logic import relax
 from flexops.testing import UnitModelTestHarness, dummy_time_block
+from flexops.tests.fixtures.utility_units import add_grid
 from flexops.unit_models import BatteryModel, Pump
 
 _FIXTURES = Path(__file__).parent.parent / "fixtures"
@@ -93,6 +94,7 @@ def _battery_with_costing(
         for t in m.time_block.time_index:
             m.baseload.inlet_state.flow_vol_phase[t, "Liq"].fix(baseload_power_kw)
 
+    add_grid(m)
     m.costing.cost_process()
     return m
 

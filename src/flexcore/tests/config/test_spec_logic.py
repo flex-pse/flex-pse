@@ -232,3 +232,130 @@ def test_a_0_1_0_spec_migrates_to_the_current_version():
     data["schema_version"] = "0.1.0"
 
     assert load_spec(data).schema_version == SCHEMA_VERSION
+
+
+def resource(name="p.gas", **fields):
+    """Return a resource element dict."""
+    return {
+        "kind": "resource",
+        "name": name,
+        "property_package": PACKAGE["name"],
+        **fields,
+    }
+
+
+@pytest.mark.unit
+def test_resource_kind_builds_with_the_topology():
+    # utilities are reached by arcs like streams, so every resource builds with
+    # the units it connects
+    assert KINDS["resource"] == ("topology", False)
+
+
+def fuel():
+    """Return a utility property package element."""
+    return {
+        "kind": "property_package",
+        "name": "fuel",
+        "property_class": "SimpleUtility",
+        "options": {"resource": "natural_gas"},
+    }
+
+
+@pytest.mark.unit
+def test_resource_must_name_a_property_package_element():
+    rejects(spec_dict(plant(), resource(property_package="oil")), "oil")
+
+
+@pytest.mark.unit
+def test_auto_package_of_a_unit_skips_utility_packages():
+    accepts(pump(), fuel(), resource(property_package="fuel"))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "field", ["balance", "stock", "lower", "upper", "initial", "units", "contents"]
+)
+def test_resource_has_no_balance_type_bounds_level_or_units_fields(field):
+    # a resource is always strictly balanced; feeds and products are tasks
+    rejects(spec_dict(plant(), resource(**{field: 1.0})), field)
+
+
+def attached(*connections):
+    """Return a pump whose connections are the given (port, to) pairs."""
+    return pump(connections=[{"port": p, "to": to} for p, to in connections])
+
+
+@pytest.mark.unit
+def test_connection_may_name_a_resource_node_shared_by_many_ports():
+    FlowsheetSpec.model_validate(
+        spec_dict(
+            plant(),
+            attached(("inlet", "p.gas"), ("outlet", "p.gas")),
+            pump("p.b", connections=[{"port": "inlet", "to": "p.gas"}]),
+            resource(),
+        )
+    )
+
+
+@pytest.mark.unit
+def test_a_port_may_take_several_arcs_and_the_build_checks_they_sum():
+    # whether a port's flow sums over its arcs is a property of the built port,
+    # so the spec leaves it to the build
+    feeder = pump("p.b", connections=[{"port": "outlet", "to": "p.a.inlet"}])
+    accepts(
+        attached(("inlet", "p.gas"), ("inlet", "p.oil")), resource(), resource("p.oil")
+    )
+    accepts(attached(("inlet", "p.gas")), feeder, resource())
+
+
+@pytest.mark.unit
+def test_the_same_connection_twice_is_refused():
+    rejects(
+        spec_dict(
+            plant(), attached(("inlet", "p.gas"), ("inlet", "p.gas")), resource()
+        ),
+        "twice",
+    )
+
+
+@pytest.mark.unit
+def test_connection_to_a_node_must_be_directed_and_unindexed():
+    undirected = pump(connections=[{"port": "inlet", "to": "p.gas", "directed": False}])
+    rejects(spec_dict(plant(), undirected, resource()), "resource node")
+    indexed = pump(connections=[{"port": "inlet", "to": "p.gas", "index": "s"}])
+    rejects(
+        spec_dict(
+            plant(), indexed, resource(), {"kind": "set", "name": "s", "values": [0]}
+        ),
+        "resource node",
+    )
+
+
+@pytest.mark.unit
+def test_a_resource_may_sit_at_the_model_root_or_under_another_plant():
+    other = {"kind": "plant", "name": "q"}
+    FlowsheetSpec.model_validate(
+        spec_dict(plant(), other, attached(("inlet", "q.gas")), resource("q.gas"))
+    )
+    FlowsheetSpec.model_validate(
+        spec_dict(plant(), attached(("inlet", "gas")), resource("gas"))
+    )
+
+
+@pytest.mark.unit
+def test_resource_parent_must_be_a_plant_or_network():
+    rejects(spec_dict(plant(), pump(), resource("p.a.gas")), "allowed parent kinds")
+
+
+@pytest.mark.unit
+def test_resource_may_sit_under_a_network():
+    accepts_network = spec_dict({"kind": "network", "name": "n"}, resource("n.gas"))
+    FlowsheetSpec.model_validate(accepts_network)
+
+
+@pytest.mark.unit
+def test_resource_names_are_unique():
+    rejects(
+        spec_dict(plant(), resource(), resource()),
+        "already used by another element",
+    )
