@@ -82,11 +82,16 @@ solved model and its solver results.
 A few conventions hold everywhere in the costing code:
 
 - **Units.** Electrical power is always in kW and fuel is always a volume
-  flow in m³/hr, because that's how fuel is metered and billed. EECO turns
+  flow in m³/hr, because that's how fuel is measured and billed. EECO turns
   them into energy using the timestep, so `dt_hours` gets passed in exactly
   once. Don't multiply by it yourself. flex-pse doesn't apply a heating value.
   If a tariff prices gas by energy, EECO does that conversion with its own
   assumption.
+- **What is billed.** Electricity is billed on the net import of the plant's
+  `GridConnection` units, and each fuel on the net import of its
+  `GasConnection` units, not on what individual units draw. Power made and
+  used on site never reaches the bill, and a plant with no `GridConnection`
+  has no electricity cost. See {doc}`resources`.
 - **Time zones.** EECO reads charge windows off the local wall-clock month,
   weekday and hour, with no time zone handling. flex-pse matches that and
   uses naive local timestamps throughout. A time-zone-aware index is rejected

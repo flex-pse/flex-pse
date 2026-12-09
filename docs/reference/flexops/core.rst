@@ -190,7 +190,6 @@ This registry holds the records that FlexParameterize and the docs generator con
    IOVariableRecord
    ParameterRecord
    PowerRecord
-   FuelUsageRecord
    RelationRecord
    BoundaryRecord
    BoundaryKind
@@ -207,3 +206,52 @@ enclosing plant discovers it from this registry rather than by importing the
 :class:`~flexops.unit_models.base.feed.Feed`/
 :class:`~flexops.unit_models.base.product.Product` classes. ``flexops.unit_models``
 imports ``flexops.core``, so the reverse would be circular.
+
+Resources
+---------
+
+.. currentmodule:: flexops.core.resources
+
+:class:`Resource` adds a resource node to a model: a property block, ``inlet`` and
+``outlet`` ports that Arcs reach, and a strict balance (what enters equals what
+leaves). A resource holds nothing: storage is a task. A stream resource carries material between
+tasks. A utility resource, on a ``SimpleUtility`` package, carries electricity or a
+fuel: units reach it through their ``utility_<name>`` ports, and a
+``GridConnection`` or ``GasConnection`` is the task that trades it with the outside.
+A ``resource`` element builds one. The functions around it:
+
+- :func:`stream_flow_rule` conserves flow over arcs on every unit and resource port
+  and checks each resource when arcs are expanded.
+- :func:`check_shared_ports` checks a port with several arcs carries a flow they share.
+- :func:`verify_resources` checks resources on demand.
+- :func:`connect_utilities` connects each unconnected utility port to its plant's
+  resource.
+
+See :doc:`/explanation/resources`.
+
+.. autoclass:: Resource
+
+.. autoclass:: ResourceData
+   :members: build
+
+.. autofunction:: stream_flow_rule
+
+.. autofunction:: conserve_flow
+
+.. autofunction:: sums_over_arcs
+
+.. autofunction:: check_shared_ports
+
+.. autofunction:: verify_resources
+
+.. autofunction:: check_stream_arcs
+
+.. autofunction:: check_utility_draws_connected
+
+.. autofunction:: utility_resources
+
+.. autofunction:: connect_utilities
+
+.. autoclass:: ErrorType
+   :members:
+

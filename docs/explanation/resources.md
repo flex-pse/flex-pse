@@ -1,0 +1,397 @@
+# Resources, tasks and utilities
+
+flex-pse can describe a plant as a resource-task network (RTN), a graph with two
+kinds of node. A **resource** is anything the plant exchanges: water, biogas,
+electricity. A **task** is an operation that takes resources in and puts resources
+out. In a pure network, tasks meet only at resources, so adding a task means
+connecting it to the resources it uses, with no edits to any other unit.
+
+Every unit is a task. Resources are the physical nodes, and they carry the
+balance.
+
+A pump, for example, takes raw water from one resource, puts treated water into
+another, and draws kW from the electricity resource. Where the plant meets the grid
+is a task too. Costing bills the `GridConnection` and `GasConnection` units there
+and never reads tasks.
+
+Nothing forces a model into this shape. Units can still connect straight to each
+other.
+
+## Where to start
+
+- To see a whole plant built in Python, read {ref}`the Python example <resources-python-example>`.
+- To see the same plant as a spec, read {ref}`the spec example <resources-spec-example>`.
+- To move a spec written before schema 0.3.0, read {ref}`migrating an older spec <resources-migrating>`.
+
+## Resources: streams and utilities
+
+A {class}`~flexops.core.resources.Resource` is a block with a property package,
+which sets its states and units, and two ports, `inlet` and `outlet`. What enters a
+resource equals what leaves it at every time step. There are two kinds:
+
+| Kind | Property package | What it carries | Units |
+| --- | --- | --- | --- |
+| **Stream** | any package with a flow, such as {class}`~flexops.properties.simple_aqueous.SimpleAqueousFlow` | Material that moves between units: raw water, treated water, biogas | the package's own |
+| **Utility** | {class}`~flexops.properties.simple_utility.SimpleUtility` | A signed draw: electricity or a fuel | fixed: kW for electricity, m³/hr for a fuel |
+
+```python
+m.water = fo.SimpleAqueousFlow()
+m.power = fo.SimpleUtility(resource="electricity")      # kW
+m.gas = fo.SimpleUtility(resource="natural_gas")        # m³/hr, any fuel name works
+
+m.plant.raw = fo.Resource(property_package=m.water)
+m.plant.electricity = fo.Resource(property_package=m.power)
+```
+
+Every utility flow uses the units its kind fixes
+({data}`~flexcore.nomenclature.UTILITY_UNITS`): `power` in kW for electricity,
+`fuel_volume_flow` in m³/hr for any fuel. Fuel is a volume, with no heating
+value applied; see {doc}`energy_nomenclature`.
+
+A resource holds nothing and has no limits or price of its own. Storage is a task,
+a `Tank` or a battery, whose ports connect to resources. Limits and prices belong
+to the tasks at the edge of the plant.
+
+## How units connect
+
+### Stream ports and arcs
+
+Units connect to a stream with ordinary Pyomo `Arc`s. A resource's `inlet` is an
+arc's destination and its `outlet` an arc's source. An arc writes an equality with
+no conversion, so every state on the resource's port must exist on the far port in
+the same units; anything else is an error when arcs are expanded.
+
+Many arcs can share a port. Each gets its own flow variable and the port's flow is
+their sum, so the split between arcs is free at every step. That works only for a
+flow, which can be summed. A port with several arcs and no summed state raises.
+
+A resource holds one value of every other state, such as pressure, temperature or
+composition: the inlet and outlet are held equal, and every connected port equals
+them. A resource does not mix or split those states. To mix streams at different
+states, use a `Mixer`.
+
+A side with no arcs carries zero flow, so a resource can't appear from nothing or
+vanish into nothing. Feeds and products are the tasks that do that work: a `Feed`
+supplies a resource through its `outlet_<name>` port, and a `Product` takes one
+through `inlet_<name>`. Leave `resource_name` unset on both. The resource they
+connect to names what they supply or take.
+
+### Utility ports and signed draws
+
+A unit that uses electricity or burns fuel gets a **utility port** for each, built
+from what it registers:
+
+| Registered with | Port | Carries |
+| --- | --- | --- |
+| `register_power(var, kind=ELECTRICAL)` | `utility_electricity` | the unit's draw, in kW |
+| `register_fuel_usage(var, fuel_name)` | `utility_<name>`, where name is the fuel name for a fuel | the unit's draw, in m³/hr |
+
+The port carries the unit's **draw**: positive when the unit takes the utility,
+negative when it supplies it. A pump draws +40 kW. A CHP, solar array or discharging
+battery draws a negative amount. Several registered variables on one unit sum on one
+port, converted to the fixed units. Thermal power has no port, because a heat duty
+carries a temperature and summing heat at different temperatures needs its own
+treatment.
+
+A utility port always connects **from the outlet** of a utility resource, whether
+the unit takes or supplies:
+
+```python
+m.plant.pump_power = Arc(
+    source=m.plant.electricity.outlet, destination=m.plant.pump.utility_electricity
+)
+```
+
+Because every draw leaves through the outlet and nothing enters the inlet, the
+resource's balance says the draws sum to zero at every step:
+
+```
+blower + pumps + ... + CHP + battery + connection = 0
+```
+
+The unit that closes the sum is the connection, described next. Its draw is minus
+its net import, so when the plant imports 150 kW the connection's term is -150. A utility port
+refuses an arc into an `inlet`, an arc to another unit, and an arc to a material
+stream. A utility resource refuses a unit's material port, a port for another
+utility, and a `Feed` or `Product`.
+
+## Utility connections: the plant boundary
+
+Electricity from the grid and fuel from the gas main come from outside the plant.
+Each crossing is a task on the utility's resource, like a `Feed` on a stream. This
+**connection** is a {class}`~flexops.unit_models.general.utility_connection.UtilityConnectionData`
+unit with two non-negative variables, an import and an export, both with optional
+per-period limits:
+
+| Unit | Utility | Variables (all time-indexed) | Units |
+| --- | --- | --- | --- |
+| {class}`~flexops.unit_models.general.utility_connection.GridConnection` | electricity | `grid_import`, `grid_export` | kW |
+| {class}`~flexops.unit_models.general.utility_connection.GasConnection` (`fuel="natural_gas"`) | the named fuel | `gas_import`, `gas_export` | m³/hr |
+
+Both take `min_import`, `max_import`, `min_export` and `max_export`, each a scalar, a
+length-T series or a time-indexed Pyomo component, and `None` for no limit. The
+connection's **net import** is `net_import[t] = import[t] - export[t]`. It supplies
+that to the resource, so its draw on its utility port is `-net_import[t]`.
+
+Put the limits on the connection: `max_import=0` makes an island, where on-site units
+must cover every kW, and `max_export=0` stops the plant selling. Fuel can be exported
+too, for a plant that makes it. A plant can have several connections for one
+utility, and costing sums their net imports.
+
+### What costing bills
+
+{class}`~flexops.costing.flex_costing.FlexCosting` bills each utility on the **net import** of its
+connections, and on nothing else. A unit's own draw is never billed. What the plant
+makes and uses on site balances inside the resource and never reaches the tariff.
+
+| Unit | kW |
+| --- | --- |
+| blower | +300 |
+| pumps | +200 |
+| CHP | -350 |
+| **grid net import, billed** | **150** |
+
+In one hour the plant uses 300 + 200 = 500 kW and the CHP makes 350 kW, so it buys
+300 + 200 - 350 = 150 kW.
+
+- **Electricity:** `aggregate_power[t, "electrical"]` is the sum of every
+  `GridConnection`'s `net_import`. With no `GridConnection`, the plant buys no
+  electricity, the electricity cost is 0 and no price is needed. With one, a price
+  or tariff is required.
+- **Fuel:** `aggregate_fuel_usage[t, fuel]` is the sum of that fuel's
+  `GasConnection` net imports. A fuel with no `GasConnection` is made on site, like
+  digester biogas. It isn't billed and needs no price.
+- **Export prices:** with `export_prices`, costing's `opex.import_<carrier>` and
+  `opex.export_<carrier>` are tied to the connections' own import and export
+  (`eq_import_<carrier>`, `eq_export_<carrier>`), not a split the solver chooses freely.
+- **Thermal power** is unchanged: it still sums what units register.
+
+A power purchase agreement (PPA) or any other contract on the plant's grid exchange belongs in the tariff,
+since it prices the same net import.
+
+### Default wiring
+
+Connecting every unit by hand is tedious, so
+{func}`~flexops.core.resources.connect_utilities` does it. For each unit in a plant
+that draws a utility and whose port has no arc yet, it adds an arc from the outlet
+of the plant's one resource for that utility. Given the model instead of a plant, it
+wires the units and resources that sit in no plant.
+
+- It raises when a unit it would connect draws a utility the plant has two
+  resources for, because which one is meant is ambiguous. Connect those units'
+  ports yourself.
+- It skips a unit whose draw is fixed at zero, and a unit that draws nothing.
+- Arcs you added yourself are left alone, so explicit wiring wins.
+- Each arc goes on the plant (or the model), named
+  `<unit>_<port>_to_<resource>`, such as `pump_utility_electricity_to_electricity`.
+  An indexed unit gets one indexed arc.
+
+`build_model` runs it for every plant and for the model root, after the spec's own
+connections. So in a spec, a plant with one electricity resource needs no
+`utility_electricity` connection on any unit.
+
+(resources-python-example)=
+### Example in Python
+
+A well feeds a pump, the pump fills a treated-water resource, and a product takes it.
+The pump's electricity comes from the grid.
+
+```python
+import pyomo.environ as pyo
+from pyomo.environ import units as pyunits
+from pyomo.network import Arc
+import flexops as fo
+from flexops.costing import currency_units
+
+m = pyo.ConcreteModel()
+m.time_block = fo.TimeBlock(
+    start_date="2025-01-01", end_date="2025-01-02", time_step=1 * pyunits.hr
+)
+m.water = fo.SimpleAqueousFlow()
+m.power = fo.SimpleUtility(resource="electricity")
+m.costing = fo.FlexCosting(
+    time_block=m.time_block,
+    energy_prices={"electrical": 0.12 * currency_units("USD") / pyunits.kWh},
+)
+p = m.plant = fo.PlantBlock(time_block=m.time_block)
+
+# resources: two streams and electricity
+p.raw = fo.Resource(property_package=m.water)
+p.treated = fo.Resource(property_package=m.water)
+p.electricity = fo.Resource(property_package=m.power)
+
+# tasks: a feed, a pump, a product and the grid connection
+p.well = fo.Feed(property_package=m.water, max_withdrawal=100 * pyunits.m**3 / pyunits.hr)
+p.pump = fo.Pump(
+    property_package=m.water,
+    energy_intensity=0.4 * pyunits.kWh / pyunits.m**3,
+    costing_package=m.costing,
+)
+p.sink = fo.Product(property_package=m.water, min_demand=50 * pyunits.m**3 / pyunits.hr)
+p.grid = fo.GridConnection(max_import=500 * pyunits.kW)
+
+p.well_to_raw = Arc(source=p.well.outlet_a, destination=p.raw.inlet)
+p.raw_to_pump = Arc(source=p.raw.outlet, destination=p.pump.inlet)
+p.pump_to_treated = Arc(source=p.pump.outlet, destination=p.treated.inlet)
+p.treated_to_sink = Arc(source=p.treated.outlet, destination=p.sink.inlet_a)
+fo.connect_utilities(p)  # pump and grid to the electricity outlet
+
+pyo.TransformationFactory("network.expand_arcs").apply_to(m)
+m.costing.cost_process()
+m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
+```
+
+At the 50 m³/hr minimum the pump draws 0.4 × 50 = 20 kW and the grid imports 20 kW.
+Over 24 hours that is 20 × 24 = 480 kWh, which costs 480 × 0.12 = 57.60 USD. Without the `GridConnection`
+nothing supplies the electricity resource: expanding the arcs warns with
+`FlexResourceWarning`, the pump can't draw, and the 50 m³/hr minimum makes the
+model infeasible.
+
+(resources-spec-example)=
+### Example as a spec
+
+The same plant as a spec (schema 0.3.0). The units that have no stream package set
+`"property_package": null` and `"costing_package": null`. Nothing connects the pump
+or the grid to `plant.electricity`, because default wiring does it. It builds the
+same plant and the same 57.60 USD bill as the Python example; its arcs are named
+after their ends, such as `plant.pump_inlet_to_raw`.
+
+```json
+{
+  "schema_version": "0.3.0",
+  "name": "site",
+  "elements": [
+    {"kind": "time", "start_date": "2025-01-01", "end_date": "2025-01-02",
+     "time_step": "1 h"},
+    {"kind": "property_package", "name": "water", "property_class": "SimpleAqueousFlow"},
+    {"kind": "property_package", "name": "power", "property_class": "SimpleUtility",
+     "options": {"resource": "electricity"}},
+    {"kind": "costing", "name": "costing", "currency": "USD",
+     "energy_prices": {"electrical": {"value": 0.12, "units": "USD/kWh"}}},
+    {"kind": "plant", "name": "plant"},
+    {"kind": "resource", "name": "plant.raw", "property_package": "water"},
+    {"kind": "resource", "name": "plant.treated", "property_package": "water"},
+    {"kind": "resource", "name": "plant.electricity", "property_package": "power"},
+    {"kind": "unit", "name": "plant.well", "unit_model_class": "Feed",
+     "construction_options": {"max_withdrawal": {"value": 100, "units": "m^3/h"}},
+     "connections": [{"port": "outlet_a", "to": "plant.raw"}]},
+    {"kind": "unit", "name": "plant.pump", "unit_model_class": "Pump",
+     "construction_options": {"energy_intensity": {"value": 0.4, "units": "kWh/m^3"}},
+     "connections": [{"port": "inlet", "to": "plant.raw"},
+                     {"port": "outlet", "to": "plant.treated"}]},
+    {"kind": "unit", "name": "plant.sink", "unit_model_class": "Product",
+     "construction_options": {"min_demand": {"value": 50, "units": "m^3/h"}},
+     "connections": [{"port": "inlet_a", "to": "plant.treated"}]},
+    {"kind": "unit", "name": "plant.grid", "unit_model_class": "GridConnection",
+     "property_package": null, "costing_package": null,
+     "construction_options": {"max_import": {"value": 500, "units": "kW"}}},
+    {"kind": "objective", "name": "objective"}
+  ]
+}
+```
+
+The `to` of an entry in a unit's `connections` list can name a resource. An inlet
+takes from it and an outlet supplies it, and every member of an indexed unit connects. With two electricity
+resources in one plant, name the one each unit uses:
+`{"port": "utility_electricity", "to": "plant.electricity_a"}`.
+
+## Checks
+
+### At arc expansion
+
+The checks run once per resource when arcs are expanded, after every arc exists, and
+not at solve. Expanding raises `FlexConfigError` when:
+
+- An arc to a resource runs the wrong way, or joins a port on another package class
+  or with different units.
+- An arc joins a deactivated unit.
+- A utility port's arc doesn't come from a utility resource's `outlet`, or the two
+  ends carry different utilities.
+- A `Feed` or `Product` connects to a utility resource.
+
+Expand arcs once, after every arc exists. A second expansion on a port that already
+has expanded arcs raises. `build_model` checks every arc on a resource before expanding
+({func}`~flexops.core.resources.check_stream_arcs`), and also raises on a port with several arcs and no state summed over them
+({func}`~flexops.core.resources.check_shared_ports`). Every unit and resource port
+sums its flow, so this only catches a port you built yourself.
+
+To switch a unit off, fix its flow to zero rather than deactivating it.
+Deactivating removes the unit's equations but leaves its flow on the arc, free to
+take any value, so a resource could appear from nothing.
+
+### verify_resources
+
+{func}`~flexops.core.resources.verify_resources` runs each resource's checks on
+demand, plus one more: **every unit whose draw isn't fixed at zero must have its utility port
+connected**. An unconnected draw would be neither supplied nor billed. The error
+names each unit and the resource to connect it from.
+{meth}`~flexops.costing.flex_costing.FlexCostingData.cost_process` makes this check too, so a model
+that never costs can still be built with an unconnected draw, but it can't be costed.
+A unit that draws nothing, such as a tank, a splitter or a `Product`, has no port to
+connect.
+
+A balance that forces its flows to zero is reported as a
+{class}`~flexcore.exceptions.FlexResourceWarning`, since it is normal while a model
+is being assembled. It means a stream has arcs on one side only, or a utility has
+nothing that can supply it. A utility has a supply when either of these connects to it:
+
+- a connection;
+- for electricity, a unit with `supplies_power = True` (`BatteryModel`,
+  `GenericRenewables`, `Combustor`).
+
+It has a taker when at least two units share it, since one unit can't balance
+itself.
+
+The warning is not raised for a resource with no arcs at all, or a utility whose only arcs reach connections. `error_type="error"` turns the
+warnings into errors.
+
+(resources-migrating)=
+## Migrating an older spec
+
+Schema 0.3.0 moves electricity and fuel onto resources. A 0.2.1 spec loads and is
+migrated by {data}`~flexcore.config.io.MIGRATIONS`, which adds, per plant, and on
+the model root when a unit sits there:
+
+- an `electricity` resource on a `SimpleUtility` package named
+  `electricity_utility`, and a `GridConnection` named `<plant>.grid` unless the plant
+  already has one;
+- for each fuel with an entry in `costing.energy_prices`, a resource `<plant>.<fuel>`
+  on a package named `<fuel>_utility`, and a `GasConnection` `<plant>.<fuel>_main`.
+
+On the root the names drop the `<plant>.` prefix: `electricity`, `grid`, `<fuel>` and
+`<fuel>_main`. A plant that already has a resource for a utility gets neither the
+resource nor the connection for it, and a name already taken gets a trailing `_`.
+Default wiring connects every unit to them, so the migrated spec builds the same
+model and the same bill. When the migration adds anything, the load emits a
+`FlexMigrationWarning`. Units with no stream package need `"property_package": null`
+and `"costing_package": null` in the spec.
+
+Two things need a hand edit. A fuel billed only through a tariff, with no
+`energy_prices` entry, gets no resource or `GasConnection`, so add them. And a unit
+on a network but in no plant gets nothing, so it needs its own utility resource and
+connection.
+
+## Costing across the model
+
+One `FlexCosting` block bills every utility connection and every unit in the model.
+Tariffs and demand response apply to utility connections; maintenance and other
+operating costs apply to units and tasks. Costing separate networks in one model is a
+later design.
+
+## Things to watch for
+
+Some balances repeat what other equations already say. Such a model has a redundant
+equation, and its constraint Jacobian is rank deficient. LP and MILP presolve drop
+the extra row, but IPOPT has no presolve and has to regularize around it. A closed recycle with no free
+boundary, like two pumps feeding each other, is the worst case: it has as many
+equalities as variables, so IPOPT can treat it as a square system and report an
+optimal solve for a point that doesn't minimize the objective. Break a recycle with a
+task that has a real degree of freedom, like a `Tank`.
+
+Parallel units on a package that carries pressure or temperature do the same thing.
+If two units pass pressure straight through between the same two resources, each one
+ties those states together, so one of the two equalities is redundant.
+
+`UnitModelTestHarness` skips these checks, since it tests a unit alone with no plant
+around it. A resource only adds a block, its constraints and the state and arc
+variables it needs. It never changes a unit's equations.

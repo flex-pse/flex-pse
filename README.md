@@ -50,12 +50,21 @@ m.waterfacility.plant = fo.ConstantEnergyIntensityModel(
 m.waterfacility.tank_to_plant = Arc(
     source=m.waterfacility.tank.outlet, destination=m.waterfacility.plant.inlet
 )
+m.electricity_utility = fo.SimpleUtility(resource="electricity")
+m.waterfacility.electricity = fo.Resource(property_package=m.electricity_utility)
+m.waterfacility.grid = fo.GridConnection()
+fo.connect_utilities(m.waterfacility)
 m.costing.cost_process()
 m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
 ```
 
-A runnable copy, with tariff fixtures and its config-driven twin, lives at
-[`src/flexops/tests/fixtures/api_freeze/`](src/flexops/tests/fixtures/api_freeze/).
+The electricity wiring (a resource, a `GridConnection` and `connect_utilities`)
+is the same as in the frozen script this example is cut down from. That script,
+with tariff fixtures and its config-driven twin, lives at
+[`src/flexops/tests/fixtures/api_freeze/`](src/flexops/tests/fixtures/api_freeze/),
+and a component test runs it unpatched on every pull request. The electricity
+resource and the grid connection are how the plant buys power: see
+[Resources, tasks and utilities](docs/explanation/resources.md).
 
 ## Documentation
 Hosted on [GitHub Pages](https://flex-pse.github.io/flex-pse/). Worked
