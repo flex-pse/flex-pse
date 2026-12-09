@@ -49,11 +49,13 @@ from flexops.core.fixing import element_points, time_of, variable_points
 from flexops.core.network_block import NetworkBlock
 from flexops.core.ops_block import OpsBlockData
 from flexops.core.plant_block import PlantBlock
+from flexops.core.resources import ResourceData
 from flexops.core.serialize import to_jsonable, units_to_str
 from flexops.core.sources import resolve_model_sources
 from flexops.core.time_block import find_time_block
 from flexops.costing import FlexCosting
 from flexops.properties import PROPERTY_PACKAGES
+from flexops.properties.simple_utility import SimpleUtilityData
 from flexops.surrogates import is_registered
 from flexops.surrogates.base import log_parameter_state
 
@@ -502,7 +504,13 @@ def _unit_element(unit, name: str, packages: dict, costings: dict) -> UnitElemen
                 "it can't be written to a spec.",
                 field=f"{name}.{field}",
             )
-        return AUTO if len(named) == 1 else matches[0]
+        # 'auto' never picks a utility package, so don't count those
+        candidates = [
+            other
+            for other in named.values()
+            if not isinstance(other, SimpleUtilityData)
+        ]
+        return AUTO if len(candidates) == 1 else matches[0]
 
     io_variables = [
         {
@@ -662,7 +670,7 @@ def _template(rest: str, member) -> str:
 
 
 def _connections(model, unit_elements: dict, units: dict, sets: dict) -> None:
-    """Add a connection to its source unit element for every Arc on the model.
+    """Add a connection to each unit element for every Arc.
 
     Args:
         model: The model.
@@ -671,19 +679,23 @@ def _connections(model, unit_elements: dict, units: dict, sets: dict) -> None:
         sets: Set elements by name, filled for arcs over their own set.
 
     Raises:
-        FlexConfigError: If an arc's ends are not unit ports, or no ``{i}``
-            template reproduces every member of an indexed arc.
+        FlexConfigError: If an arc's ends are not unit or resource ports, or no
+            ``{i}`` template reproduces every member of an indexed arc.
     """
     for arc in model.component_objects(Arc, active=None, descend_into=True):
         found = set()
         for member, data in arc.items() if arc.is_indexed() else [(None, arc)]:
             label = data.getname(fully_qualified=True)
             src, dst = (data.source, data.destination) if data.directed else data.ports
+            node = None
+            for end, other in ((src, dst), (dst, src)):
+                if isinstance(end.parent_block(), ResourceData):
+                    node, src = end.parent_block(), other
             src_path = src.getname(fully_qualified=True)
             dst_path = dst.getname(fully_qualified=True)
             source = find_unit(unit_elements, src_path)
             destination = find_unit(unit_elements, dst_path)
-            if source is None or destination is None:
+            if source is None or (destination is None and node is None):
                 raise FlexConfigError(
                     f"Arc {label} joins {src_path} and {dst_path}; both ends must be "
                     "ports of units to be written to a spec.",
@@ -700,9 +712,12 @@ def _connections(model, unit_elements: dict, units: dict, sets: dict) -> None:
                         field=label,
                     )
                 port = port.removeprefix("[{i}].")
-            end, end_rest = destination
-            to = end + ("" if end_rest.startswith("[") else ".")
-            to += _template(end_rest, member)
+            if node is not None:
+                to = node.getname(fully_qualified=True)
+            else:
+                end, end_rest = destination
+                to = end + ("" if end_rest.startswith("[") else ".")
+                to += _template(end_rest, member)
             found.add((unit, port, to))
             if len(found) > 1:
                 raise FlexConfigError(
@@ -718,6 +733,13 @@ def _connections(model, unit_elements: dict, units: dict, sets: dict) -> None:
             if not source_index.is_indexed() or (
                 source_index.index_set() is not arc.index_set()
             ):
+                if node is not None:
+                    raise FlexConfigError(
+                        f"Arc {arc.name} is indexed over its own set, but an arc to a "
+                        "resource can only be indexed over its unit, to be written "
+                        "to a spec.",
+                        field=arc.name,
+                    )
                 index = _set_element(arc, sets)
         unit_elements[unit].connections.append(
             Connection(
