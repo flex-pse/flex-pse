@@ -884,19 +884,44 @@ class FlexCostingData(FlowsheetCostingBlockData):
     def _build_power_aggregation(self, tb) -> None:
         """Build the indexed per-carrier kW aggregation (Var + Constraint).
 
-        Pulls every registered power draw from the model, buckets it by carrier
-        (``"electrical"`` / ``"thermal@<T>K"``), and defines
-        ``aggregate_power[t, carrier]`` in kW. ``pyunits.convert(v[t], kW)``
-        loudly rejects any draw that is not a power. Also exposes the API-freeze
+        Defines ``aggregate_power[t, carrier]`` in kW, one carrier per
+        ``"electrical"`` and ``"thermal@<T>K"``. ``pyunits.convert(v[t], kW)``
+        loudly rejects any term that is not a power. Also exposes the API-freeze
         ``aggregate_electrical_power`` (a Reference) and a temperature-blind
         ``aggregate_thermal_power`` total.
+
+        Electricity is a resource, and what the plant buys of it crosses the
+        boundary at its ``GridConnection`` units. So the electrical carrier is the
+        sum of their ``net_import``, not of the units' draws: power made and used on
+        site, by a CHP, solar or a battery, never reaches the tariff. With no
+        ``GridConnection`` the plant buys no electricity and the carrier is zero.
+        Thermal carriers are still the sum of the units' registered thermal draws.
+
+        Raises:
+            FlexConfigError: If a unit draws electricity or a fuel without
+                connecting its utility port to a resource.
         """
-        vars_by_carrier: dict[str, list] = {}
+        from flexops.core.resources import (  # deferred: resources imports units
+            check_utility_draws_connected,
+        )
+
+        check_utility_draws_connected(self.model())
+        self._connections: dict[str, list] = {}
+        for block in self.model().component_data_objects(
+            pyo.Block, active=True, descend_into=True
+        ):
+            if getattr(block, "trades_utility", False):
+                self._connections.setdefault(block.utility_name(), []).append(block)
+        grid = self._connections.get(nm.ELECTRICITY_RESOURCE, [])
+        vars_by_carrier: dict[str, list] = {"electrical": [c.net_import for c in grid]}
         for _block, registry in iter_io_registry(self.model()):
             for rec in registry.power:
-                vars_by_carrier.setdefault(self._carrier_key(rec), []).append(rec.var)
+                if rec.kind is not nm.PowerKind.ELECTRICAL:
+                    vars_by_carrier.setdefault(self._carrier_key(rec), []).append(
+                        rec.var
+                    )
 
-        carriers = sorted(set(vars_by_carrier) | {"electrical"})
+        carriers = sorted(vars_by_carrier)
         thermal_carriers = [c for c in carriers if c.startswith("thermal@")]
 
         self.aggregate_power = pyo.Var(
@@ -908,7 +933,7 @@ class FlexCostingData(FlowsheetCostingBlockData):
         )
 
         def _agg_rule(_b, t, carrier):
-            terms = vars_by_carrier.get(carrier, [])
+            terms = vars_by_carrier[carrier]
             return self.aggregate_power[t, carrier] == (
                 sum(pyunits.convert(v[t], pyunits.kW) for v in terms) + 0 * pyunits.kW
             )
@@ -942,18 +967,18 @@ class FlexCostingData(FlowsheetCostingBlockData):
     def _build_fuel_aggregation(self, tb) -> None:
         """Build the indexed per-fuel volumetric aggregation (Var + Constraint).
 
-        Pulls every registered fuel-usage flow from the model, buckets it by fuel
-        name, and defines ``aggregate_fuel_usage[t, fuel]`` directly in EECO's
-        m³/hr — so this Var *is* the series EECO bills, with no heating value
-        applied anywhere. ``pyunits.convert(v[t], m³/hr)`` loudly rejects a flow
-        that is not a volumetric rate. Fuels are discovered here rather than
-        declared, so a model with no fuel gets an empty Var and no gas leg.
+        A fuel is bought at its ``GasConnection`` units, so
+        ``aggregate_fuel_usage[t, fuel]`` is the sum of their ``net_import``, in
+        EECO's m³/hr, with no heating value applied. A fuel with no
+        ``GasConnection`` is made and used on site, like biogas, so it isn't billed
+        and needs no price. Runs after :meth:`_build_power_aggregation`, which finds
+        the connections and checks every draw is connected.
         """
-        vars_by_fuel: dict[str, list] = {}
-        for _block, registry in iter_io_registry(self.model()):
-            for rec in registry.fuel:
-                vars_by_fuel.setdefault(rec.fuel_name, []).append(rec.var)
-
+        vars_by_fuel = {
+            name: [c.net_import for c in connections]
+            for name, connections in self._connections.items()
+            if name != nm.ELECTRICITY_RESOURCE
+        }
         self._fuel_names = sorted(vars_by_fuel)
         self.aggregate_fuel_usage = pyo.Var(
             tb.time_index,
@@ -1089,11 +1114,18 @@ class FlexCostingData(FlowsheetCostingBlockData):
         opex = self.opex
 
         # --- electricity: a native price, or EECO against the tariff --------
-        self._require_priced("electrical", _ELECTRIC)
         opex.electricity_cost = pyo.Var(
             initialize=0.0, units=cur, doc="Electricity cost (base currency)."
         )
-        if "electrical" in self._prices:
+        # With no GridConnection the plant buys no electricity: no price needed.
+        grid = self._connections.get(nm.ELECTRICITY_RESOURCE, [])
+        if grid:
+            self._require_priced("electrical", _ELECTRIC)
+        if not grid:
+            opex.eq_electricity_cost = pyo.Constraint(
+                expr=opex.electricity_cost == 0 * cur
+            )
+        elif "electrical" in self._prices:
             opex.eq_electricity_cost = pyo.Constraint(
                 expr=opex.electricity_cost
                 == self._native_cost(
@@ -1102,6 +1134,7 @@ class FlexCostingData(FlowsheetCostingBlockData):
                     cur / pyunits.kWh,
                     tb,
                     dt_hours,
+                    connections=grid,
                 )
             )
         else:
@@ -1236,9 +1269,11 @@ class FlexCostingData(FlowsheetCostingBlockData):
         )
         opex.dr.eq_power_kW = pyo.Constraint(
             tb.time_index,
-            rule=lambda _b, t: opex.dr.power_kW[t]
-            == pyunits.convert(self.aggregate_power[t, "electrical"], pyunits.kW)
-            / pyunits.kW,
+            rule=lambda _b, t: (
+                opex.dr.power_kW[t]
+                == pyunits.convert(self.aggregate_power[t, "electrical"], pyunits.kW)
+                / pyunits.kW
+            ),
         )
         revenue = add_dr_revenue(opex.dr, opex.dr.power_kW, tb.datetime_index, program)
         n_binaries = sum(
@@ -1259,13 +1294,17 @@ class FlexCostingData(FlowsheetCostingBlockData):
             )
         opex.eq_dr_revenue = pyo.Constraint(expr=opex.dr_revenue == revenue * cur)
 
-    def _native_cost(self, series, carrier, per_quantity_units, tb, dt_hours):
+    def _native_cost(
+        self, series, carrier, per_quantity_units, tb, dt_hours, *, connections=()
+    ):
         """Return the native cost of one carrier's net series.
 
         With an ``export_prices`` entry, the series is split into non-negative
         ``opex.import_<carrier>`` and ``opex.export_<carrier>`` billed at the
         import and export prices; otherwise the net series is billed at the
-        import price.
+        import price. When the carrier is bought through ``connections``, the
+        split is their own imports and exports, so each connection's import and
+        export are the ones billed.
 
         Args:
             series: The carrier's time-indexed net rate (positive is import).
@@ -1274,6 +1313,8 @@ class FlexCostingData(FlowsheetCostingBlockData):
                 the metered quantity).
             tb: The TimeBlock.
             dt_hours: Timestep length in hours.
+            connections: The ``UtilityConnection`` units the carrier is bought
+                through, whose ``net_import`` sums to ``series``.
 
         Returns:
             The cost expression.
@@ -1304,13 +1345,31 @@ class FlexCostingData(FlowsheetCostingBlockData):
         )
         self.opex.add_component(f"import_{carrier}", imported)
         self.opex.add_component(f"export_{carrier}", exported)
-        self.opex.add_component(
-            f"eq_import_export_{carrier}",
-            pyo.Constraint(
-                tb.time_index,
-                rule=lambda _b, t: series[t] == imported[t] - exported[t],
-            ),
-        )
+        if connections:
+
+            def _side(t, var, name):
+                parts = [c.component(f"{c.prefix}_{name}") for c in connections]
+                return (
+                    var[t]
+                    == sum(pyunits.convert(p[t], units) for p in parts if p is not None)
+                    + 0 * units
+                )
+
+            for name, var in (("import", imported), ("export", exported)):
+                self.opex.add_component(
+                    f"eq_{name}_{carrier}",
+                    pyo.Constraint(
+                        tb.time_index, rule=lambda _b, t, v=var, n=name: _side(t, v, n)
+                    ),
+                )
+        else:
+            self.opex.add_component(
+                f"eq_import_export_{carrier}",
+                pyo.Constraint(
+                    tb.time_index,
+                    rule=lambda _b, t: series[t] == imported[t] - exported[t],
+                ),
+            )
         return self._priced_integral(
             imported, price, tb, dt_hours
         ) - self._priced_integral(exported, export_price, tb, dt_hours)
@@ -1392,7 +1451,14 @@ class FlexCostingData(FlowsheetCostingBlockData):
                 f"eq_fuel_cost_{name}",
                 pyo.Constraint(
                     expr=cost
-                    == self._native_cost(usage, name, cur / pyunits.m**3, tb, dt_hours)
+                    == self._native_cost(
+                        usage,
+                        name,
+                        cur / pyunits.m**3,
+                        tb,
+                        dt_hours,
+                        connections=self._connections[name],
+                    )
                 ),
             )
             return
