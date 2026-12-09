@@ -90,8 +90,12 @@ def _firing_rate(unit, t) -> float:
 
 
 def _port_names(unit) -> set[str]:
-    """Return the local names of the unit's ports."""
-    return {p.local_name for p in unit.component_objects(Port, descend_into=False)}
+    """Return the local names of the unit's material ports (not its utility ports)."""
+    return {
+        p.local_name
+        for p in unit.component_objects(Port, descend_into=False)
+        if not p.local_name.startswith(nm.UTILITY_PORT_PREFIX)
+    }
 
 
 def _relation_names(unit) -> set[str]:
@@ -153,6 +157,7 @@ def test_fired_boiler_has_feedwater_and_steam_ports_only_with_utility_fuel():
     """A utility-only fired boiler has no fuel or gas ports."""
     _, unit = _boiler()
     assert _port_names(unit) == {"inlet_feedwater", "outlet_steam"}
+    assert unit.find_component("utility_natural_gas") is not None
 
 
 @pytest.mark.unit
@@ -181,7 +186,7 @@ def test_fired_boiler_builds_with_inlet_fuel_only():
         utility_fuel_source=None,
         heating_values={"biogas": _BIOGAS_HV * _KWH_PER_M3},
     )
-    assert unit._io_registry.fuel == []
+    assert set(unit._io_registry.utility_draws) <= {"electricity"}
     assert unit.find_component("flow_in_biogas") is not None
 
 
@@ -241,9 +246,8 @@ def test_regressable_parameters_are_registered():
 def test_utility_fuel_is_registered_for_costing():
     """Each utility fuel registers its volumetric flow under its own name."""
     _, unit = _boiler()
-    records = unit._io_registry.fuel
-    assert [r.fuel_name for r in records] == ["natural_gas"]
-    assert records[0].var is unit.utility_flow_natural_gas
+    draws = unit._io_registry.utility_draws
+    assert draws["natural_gas"] == [unit.utility_flow_natural_gas]
 
 
 @pytest.mark.unit

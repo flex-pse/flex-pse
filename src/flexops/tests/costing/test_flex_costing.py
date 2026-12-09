@@ -26,7 +26,8 @@ import flexops as fo
 from flexcore import nomenclature as nm
 from flexcore.exceptions import FlexConfigError, FlexDataError
 from flexcore.solvers import ProblemClass, classify
-from flexops.core.registration import FuelUsageRecord, IORegistry, PowerRecord
+from flexops.core.registration import IORegistry, PowerRecord
+from flexops.core.resources import Resource, connect_utilities
 from flexops.core.time_block import TimeBlock
 from flexops.costing import (
     CapitalCostBreakdown,
@@ -42,7 +43,9 @@ from flexops.costing import (
 )
 from flexops.costing import opex as opex_mod
 from flexops.properties.simple_aqueous import SimpleAqueousFlow
-from flexops.unit_models import Pump, Tank
+from flexops.properties.simple_utility import SimpleUtility
+from flexops.tests.fixtures.utility_units import GasBurner, Load
+from flexops.unit_models import GasConnection, GridConnection, Pump, Tank
 
 _FIXTURES = Path(__file__).parent.parent / "fixtures"
 _TARIFF_JSON = _FIXTURES / "tariff_tou_demo.json"
@@ -151,6 +154,7 @@ def _pump_tank_costing(
         else:
             m.tank, m.pump = tank, pump
         m.arc = Arc(source=m.pump.outlet, destination=m.tank.inlet)
+        _add_utility(m, "electricity", GridConnection())
         pyo.TransformationFactory("network.expand_arcs").apply_to(m)
 
     if costing_first:
@@ -165,10 +169,29 @@ def _pump_tank_costing(
     return m
 
 
+def _add_utility(m, name: str, connection) -> None:
+    """Give the model a resource for a utility, its connection, and wire every unit.
+
+    Units sit on the model here, not in a plant, so the resource does too.
+    """
+    if m.component(name) is None:
+        m.add_component(f"{name}_utility", SimpleUtility(resource=name))
+        m.add_component(name, Resource(property_package=m.component(f"{name}_utility")))
+        m.add_component(f"{name}_main", connection)
+    connect_utilities(m)
+
+
+def _trade(connection, t, net: float) -> None:
+    """Set a connection's import and export to the sign split of ``net``."""
+    connection.imported[t].set_value(max(net, 0.0))
+    connection.exported[t].set_value(max(-net, 0.0))
+
+
 def _set_power(m: pyo.ConcreteModel, profile: dict[int, float]) -> None:
-    """Set the pump's ``power_electrical`` values directly (no solve)."""
+    """Set the pump's ``power_electrical`` and what the grid supplies (no solve)."""
     for t, val in profile.items():
         m.pump.power_electrical[t].set_value(val)
+        _trade(m.electricity_main, t, val)
 
 
 def _propagate(costing, passes: int = 8) -> None:
@@ -193,29 +216,19 @@ def _propagate(costing, passes: int = 8) -> None:
             calculate_variable_from_constraint(v, c)
 
 
-def _add_fuel_usage(
-    m,
-    fuel_name: str,
-    values: dict[int, float],
-    *,
-    units=pyunits.m**3 / pyunits.hr,
-    tag: str = "",
-):
-    """Attach a bare block carrying a registered volumetric fuel-usage Var, fixed."""
-    blk = pyo.Block()
-    setattr(m, f"burner_{fuel_name}{tag}", blk)
-    var = pyo.Var(m.time_block.time_index, initialize=0.0, units=units)
-    blk.add_component(f"{nm.FUEL_USAGE}_{fuel_name}", var)
-    blk._io_registry = IORegistry()
-    blk._io_registry.fuel.append(
-        FuelUsageRecord(
-            var=var,
-            name=f"{nm.FUEL_USAGE}_{fuel_name}",
-            fuel_name=fuel_name,
-        )
-    )
+def _add_fuel_usage(m, fuel_name: str, values: dict[int, float], *, tag: str = ""):
+    """Burn ``values`` of a fuel bought at its gas main; return the burn Var.
+
+    The gas main's import and export are set to match, as a solve would set them.
+    """
+    burner = GasBurner(fuel_name=fuel_name)
+    m.add_component(f"burner_{fuel_name}{tag}", burner)
+    _add_utility(m, fuel_name, GasConnection(fuel=fuel_name))
+    var = burner.component(f"{nm.FUEL_USAGE}_{fuel_name}")
+    main = m.component(f"{fuel_name}_main")
     for t, val in values.items():
         var[t].set_value(val)
+        _trade(main, t, pyo.value(main.net_import[t]) + val)
     return var
 
 
@@ -440,40 +453,40 @@ def test_power_units_normalized():
         10.0
     )
 
-    # A non-power (volumetric) var registered as electrical must raise at aggregation.
+    # A non-power (volumetric) var registered as electrical must raise.
     m2 = _pump_tank_costing(run_cost_process=False)
-    blk = pyo.Block()
-    m2.bad = blk
+    m2.bad = Load()
     bad = pyo.Var(m2.time_block.time_index, units=pyunits.m**3 / pyunits.hr)
-    blk.add_component(nm.POWER_ELECTRICAL, bad)
-    blk._io_registry = IORegistry()
-    blk._io_registry.power.append(
-        PowerRecord(var=bad, name=nm.POWER_ELECTRICAL, kind=nm.PowerKind.ELECTRICAL)
-    )
+    m2.bad.add_component("bad_flow", bad)
+    with pytest.raises(FlexConfigError, match="can't be converted"):
+        m2.bad.register_power(bad)
+
+    # A non-electrical power is still unit-checked when costing aggregates it.
+    m3 = _pump_tank_costing(run_cost_process=False)
+    m3.bad = Load()
+    bad3 = pyo.Var(m3.time_block.time_index, units=pyunits.m**3 / pyunits.hr)
+    m3.bad.add_component("bad_flow", bad3)
+    m3.bad.register_power(bad3, kind=nm.PowerKind.THERMAL, temperature=400 * pyunits.K)
     with pytest.raises(InconsistentUnitsError):
-        m2.costing.cost_process()
+        m3.costing.cost_process()
 
 
 @pytest.mark.unit
 def test_fuel_usage_units_normalized():
-    """A fuel flow in L/min normalizes to m3/hr; a non-volumetric flow raises."""
-    m = _pump_tank_costing(tariff=_two_utility_tariff(), run_cost_process=False)
-    # 1000 L/min = 60 m^3/hr.
-    _add_fuel_usage(
-        m,
-        "gas",
-        {t: 1000.0 for t in range(24)},
-        units=pyunits.L / pyunits.min,
+    """A fuel flow in L/min reaches its port in m3/hr; a non-volumetric flow raises."""
+    m = _time_model()
+    m.burner = GasBurner(fuel_name="gas")
+    m.burner.litres = pyo.Var(
+        m.time_block.time_index, initialize=1000.0, units=pyunits.L / pyunits.min
     )
-    m.costing.cost_process()
-    _propagate(m.costing)
-    assert pyo.value(m.costing.aggregate_fuel_usage[0, "gas"]) == pytest.approx(60.0)
+    m.burner.register_fuel_usage(m.burner.litres, fuel_name="gas")
+    # 1000 L/min = 60 m^3/hr, added to the burner's own (zero) usage.
+    draw = m.burner.utility_gas_draw.draw[0, nm.UTILITY_PHASE]
+    assert pyo.value(draw) == pytest.approx(60.0)
 
-    # A fuel usage var that is not a volumetric rate must raise at aggregation.
-    m2 = _pump_tank_costing(tariff=_two_utility_tariff(), run_cost_process=False)
-    _add_fuel_usage(m2, "natural_gas", {t: 1.0 for t in range(24)}, units=pyunits.kW)
-    with pytest.raises(InconsistentUnitsError):
-        m2.costing.cost_process()
+    m.burner.kw = pyo.Var(m.time_block.time_index, units=pyunits.kW)
+    with pytest.raises(FlexConfigError, match="can't be converted"):
+        m.burner.register_fuel_usage(m.burner.kw, fuel_name="gas")
 
 
 @pytest.mark.unit
@@ -1446,12 +1459,18 @@ def _export_priced_costing(**kwargs) -> pyo.ConcreteModel:
     """A natively priced costing model whose net electrical power is fixed."""
     kwargs.setdefault("export_prices", {"electrical": _EXPORT_PRICE})
     m = _pump_tank_costing(
-        no_tariff=True, energy_prices={"electrical": _IMPORT_PRICE}, **kwargs
+        no_tariff=True,
+        energy_prices={"electrical": _IMPORT_PRICE},
+        run_cost_process=False,
+        **kwargs,
     )
-    _propagate(m.costing)  # before fixing: it would overwrite the fixed power
-    m.costing.eq_aggregate_power.deactivate()
+    # Cut the pump's power from its flow; fix it at the net series.
+    m.pump.power_electrical_relation.deactivate()
     for t, kw in _NET_KW.items():
-        m.costing.aggregate_power[t, "electrical"].fix(kw)
+        m.pump.power_electrical[t].fix(kw)
+        _trade(m.electricity_main, t, kw)
+    m.costing.cost_process()
+    _propagate(m.costing)
     return m
 
 
@@ -1464,15 +1483,9 @@ def _fuel_export_costing() -> pyo.ConcreteModel:
         run_cost_process=False,
     )
     _add_fuel_usage(m, "biogas", _NET_BIOGAS).fix()
+    pyo.TransformationFactory("network.expand_arcs").apply_to(m)
     m.costing.cost_process()
     return m
-
-
-def _set_split(opex, carrier: str, net: dict[int, float]) -> None:
-    """Set a carrier's import/export Vars to the sign split of ``net`` (no solve)."""
-    for t, value in net.items():
-        opex.find_component(f"import_{carrier}")[t].set_value(max(value, 0.0))
-        opex.find_component(f"export_{carrier}")[t].set_value(max(-value, 0.0))
 
 
 @pytest.mark.unit
@@ -1549,7 +1562,6 @@ def test_export_priced_constraints_are_unit_consistent():
 def test_fuel_export_price_bills_the_split():
     """A fuel with an export price is billed import x price - export x export price."""
     m = _fuel_export_costing()
-    _set_split(m.costing.opex, "biogas", _NET_BIOGAS)
     _propagate(m.costing)
 
     # 12 h x 10 m3/hr x $0.50 - 12 h x 4 m3/hr x $0.20 = 60 - 9.6
@@ -1572,7 +1584,6 @@ def test_report_cost_split_imports_exports():
 def test_report_cost_split_covers_fuels():
     """Each natively priced fuel gets its own import/export entry."""
     m = _fuel_export_costing()
-    _set_split(m.costing.opex, "biogas", _NET_BIOGAS)
     _propagate(m.costing)
 
     split = m.costing.report_cost(m, split_imports_exports=True).operating
@@ -1595,11 +1606,17 @@ def test_report_cost_split_defaults_off():
 @pytest.mark.unit
 def test_report_cost_split_single_price_splits_by_sign():
     """With one price the split falls out of the sign of the net power."""
-    m = _pump_tank_costing(no_tariff=True, energy_prices={"electrical": _IMPORT_PRICE})
-    _propagate(m.costing)  # before fixing: it would overwrite the fixed power
-    m.costing.eq_aggregate_power.deactivate()
+    m = _pump_tank_costing(
+        no_tariff=True,
+        energy_prices={"electrical": _IMPORT_PRICE},
+        run_cost_process=False,
+    )
+    m.pump.power_electrical_relation.deactivate()
     for t, kw in _NET_KW.items():
-        m.costing.aggregate_power[t, "electrical"].fix(kw)
+        m.pump.power_electrical[t].fix(kw)
+        _trade(m.electricity_main, t, kw)
+    m.costing.cost_process()
+    _propagate(m.costing)
 
     split = m.costing.report_cost(m, split_imports_exports=True).operating
     assert split.imports == pytest.approx({"electrical": 120.0})
