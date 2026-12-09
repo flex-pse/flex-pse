@@ -10,11 +10,21 @@ from flexops.core.fixing import FixReport, FixViolation
 from flexops.core.network_block import NetworkBlock
 from flexops.core.plant_block import PlantBlock
 from flexops.core.registration import BoundaryKind, RelaxDirection
+from flexops.core.resources import (
+    Resource,
+    connect_utilities,
+    resource_graph,
+    task_problems,
+    validate_rtn,
+    verify_resources,
+)
 from flexops.core.stages import apply_spec
+from flexops.core.task_block import Task
 from flexops.core.time_block import TimeBlock
 from flexops.costing import FlexCosting
 from flexops.properties.simple_aqueous import SimpleAqueousFlow
 from flexops.properties.simple_gas import SimpleGasFlow
+from flexops.properties.simple_utility import SimpleUtility, UtilityUnits
 from flexops.unit_models import (
     BatteryModel,
     Boiler,
@@ -26,6 +36,7 @@ from flexops.unit_models import (
     Electrolyzer,
     Exchanger,
     Feed,
+    GasConnection,
     GenericRenewables,
     GridConnection,
     Mixer,
@@ -69,11 +80,19 @@ __all__ = [
     "FixViolation",
     "FlexCosting",
     "GenericRenewables",
+    "GasConnection",
     "GridConnection",
     "Mixer",
     "MixerTemperatureRule",
     "NetworkBlock",
     "PlantBlock",
+    "Resource",
+    "Task",
+    "resource_graph",
+    "task_problems",
+    "validate_rtn",
+    "verify_resources",
+    "connect_utilities",
     "PowerKind",
     "Product",
     "ProductPhase",
@@ -86,6 +105,8 @@ __all__ = [
     "SpaceCooling",
     "SimpleAqueousFlow",
     "SimpleGasFlow",
+    "SimpleUtility",
+    "UtilityUnits",
     "Splitter",
     "Tank",
     "TimeBlock",
