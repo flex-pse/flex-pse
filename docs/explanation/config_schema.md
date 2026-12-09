@@ -35,11 +35,13 @@ A spec ({class}`~flexcore.config.spec.FlowsheetSpec`) is a header (the
 
 So this scrambled spec is valid. It is the frozen API example, with the
 objective listed before the units it optimizes and the plant after the units
-inside it:
+inside it. The plant buys its electricity through `waterfacility.grid`, and
+no connection names `waterfacility.electricity`, because default wiring connects
+the plant's units to it:
 
 ```json
 {
-  "schema_version": "0.2.1",
+  "schema_version": "0.3.0",
   "name": "waterfacility",
   "elements": [
     {"kind": "unit", "name": "waterfacility.plant",
@@ -48,6 +50,12 @@ inside it:
     {"kind": "objective", "name": "objective", "expression": "cost"},
     {"kind": "unit", "name": "waterfacility.tank", "unit_model_class": "Tank",
      "connections": [{"port": "outlet", "to": "waterfacility.plant.inlet"}]},
+    {"kind": "unit", "name": "waterfacility.grid", "unit_model_class": "GridConnection",
+     "property_package": null, "costing_package": null},
+    {"kind": "resource", "name": "waterfacility.electricity",
+     "property_package": "electricity_utility"},
+    {"kind": "property_package", "name": "electricity_utility",
+     "property_class": "SimpleUtility", "options": {"resource": "electricity"}},
     {"kind": "costing", "name": "costing", "tariff_source": "tariff.json"},
     {"kind": "plant", "name": "waterfacility"},
     {"kind": "time", "start_date": "2025-01-01", "end_date": "2025-01-30",
@@ -88,6 +96,7 @@ stage, and is either **mutable** (it can be changed on a built model) or not:
 | `startup_delay` | logic | no |
 | `conditional` | logic | no |
 | `parallel_group` | logic | no |
+| `resource` | topology | no |
 | `dispatch` | state | yes |
 | `fix` | state | yes |
 | `unfix` | state | yes |
@@ -96,11 +105,16 @@ stage, and is either **mutable** (it can be changed on a built model) or not:
 
 Within the logic stage, kinds build in {data}`~flexops.core.stages.LOGIC_ORDER`:
 status first, because startup, conditional and parallel logic hang off a
-status binary, and logic between units last. Degradation builds before
-surrogates, so a `surrogate` element can replace the wear relations it registers.
-**Costing is processed last
-because `cost_process` aggregates whatever is registered when it runs**: every
-power term a unit, a surrogate or an extension registers has to exist by then.
+status binary, and logic between units last. Resources build with the topology,
+utilities included, because connections need their ports: a unit's draw of a
+utility reaches its resource through the unit's `utility_<name>` port. After the
+connections a spec lists, each unit's unconnected utility port is connected to its
+plant's one resource for that utility, so a unit only needs a `utility_<name>`
+connection when a plant has more than one. Degradation builds
+before surrogates, so a `surrogate` element can replace the wear relations it
+registers. **Costing is processed last because `cost_process` aggregates
+whatever is registered when it runs**: every power term a unit, a surrogate or
+an extension registers has to exist by then.
 
 ## Mutable and immutable kinds
 
@@ -511,6 +525,15 @@ placeholder `{"events_source": ...}` with a full demand-response program (see
 names an events file cannot be translated, so loading it raises a
 `FlexConfigError` that says to write the program.
 
+Version 0.3.0 makes electricity and fuels resources that are billed where they
+cross the plant boundary (see {doc}`resources`). A 0.2.1 spec still loads: each
+plant gets an `electricity` resource and a `GridConnection` named `<plant>.grid`,
+and each fuel in `costing.energy_prices` gets a resource and a `GasConnection`
+named `<plant>.<fuel>_main`. Units on the model root get the same, named
+`electricity`, `grid`, `<fuel>` and `<fuel>_main`. A unit's utility port connects to its plant's one
+resource for that utility by default, so the migrated spec builds the same model
+and the same bill. Loading it emits a `FlexMigrationWarning`.
+
 ## The FlexParameterize and FlexOps seam
 
 The spec is also the contract between FlexParameterize and FlexOps.
@@ -590,6 +613,10 @@ rebuilds it.
 
 ```{eval-rst}
 .. flexops-config-table:: flexcore.config.spec.ParallelGroupElement
+```
+
+```{eval-rst}
+.. flexops-config-table:: flexcore.config.spec.ResourceElement
 ```
 
 ```{eval-rst}

@@ -238,8 +238,9 @@ FlexCosting block
 
 ``FlexCosting`` subclasses IDAES ``FlowsheetCostingBlockData`` and
 **delegates all tariff and energy operating cost to EECO**, in two ways. It
-hands EECO the aggregate electrical power (as a bare kW magnitude, via a
-dimensionless ``opex.eeco_aggregate_electrical_power`` normalization Var) plus
+hands EECO the aggregate electrical power, which is the sum of the
+``GridConnection`` units' net import (as a bare kW magnitude, via a
+dimensionless ``opex.eeco_aggregate_electrical_power`` normalization Var), plus
 the tariff to build the convex relaxed in-objective cost
 (:func:`~flexops.costing.add_electricity_cost`), and after solving calls
 EECO's evaluator (:func:`~flexops.costing.evaluate_cost`) for the reported
@@ -269,38 +270,50 @@ Every cost lives in one of two sub-blocks built by
 
 .. note:: **Power aggregation, indexed per carrier.**
 
-   :meth:`~FlexCostingData.cost_process` pulls every registered power draw
-   from the model and defines ``aggregate_power[t, carrier]`` in kW, where
-   ``carrier`` is ``"electrical"`` or a thermal label tied to a specific
-   temperature, ``"thermal@<T>K"``. Every draw is normalized to kW with
-   ``pyunits.convert`` at aggregation, so a draw that is not a power, or does
-   not convert to kW, fails **loudly**. Thermal duties at **different
-   temperatures are never summed** together. Each temperature is its own
-   carrier. ``aggregate_thermal_power`` is a total that ignores temperature,
-   kept for backward compatibility.
+   :meth:`~FlexCostingData.cost_process` defines ``aggregate_power[t, carrier]``
+   in kW, where ``carrier`` is ``"electrical"`` or a thermal label tied to a
+   specific temperature, ``"thermal@<T>K"``. Electricity is billed where it
+   crosses the plant boundary: ``aggregate_power[t, "electrical"]`` is the sum
+   of every :class:`~flexops.unit_models.GridConnection`'s ``net_import``
+   (import less export), never the sum of the units' own draws. Power made and
+   used on site, by a CHP, solar or a battery, balances inside the plant's
+   electricity resource and never reaches the tariff. With no
+   ``GridConnection`` the plant buys no electricity: the electrical carrier is
+   0, ``opex.electricity_cost`` is 0 and no price is needed. Thermal carriers
+   still sum the thermal draws units registered, normalized to kW with
+   ``pyunits.convert``, so a draw that does not convert to kW fails **loudly**.
+   Thermal duties at **different temperatures are never summed** together.
+   Each temperature is its own carrier. ``aggregate_thermal_power`` is a total
+   that ignores temperature, kept for backward compatibility.
+
+   ``cost_process`` raises :class:`~flexcore.exceptions.FlexConfigError`
+   naming every unit whose electricity or fuel draw is not connected to a
+   resource (see :doc:`/explanation/resources`), since that draw would be
+   neither supplied nor billed.
 
 .. note:: **Fuel is a volume, not a power.**
 
-   A combustible fuel is metered and billed on **volume**, so it is
-   aggregated separately from power. ``cost_process`` pulls every fuel usage
-   flow a unit registered with
-   :meth:`~flexops.core.ops_block.OpsBlockData.register_fuel_usage` and
-   defines ``aggregate_fuel_usage[t, fuel]`` directly in EECO's **m³/hr** (a
-   flow that is not a volumetric rate fails **loudly** there). Each fuel is
-   billed through :func:`~flexops.costing.add_fuel_cost` against the **same
-   tariff** loaded at construction, on its own ``opex.fuel_<name>`` sub-block
-   so EECO's ``gas_*`` components never collide. That happens via that
-   sub-block's dimensionless ``eeco_aggregate_fuel_usage`` Var, which carries
-   the m³/hr aggregate as a bare magnitude.
+   A combustible fuel is measured and billed on **volume**, so it is
+   aggregated separately from power. A fuel is bought at its
+   :class:`~flexops.unit_models.GasConnection` units, and
+   ``aggregate_fuel_usage[t, fuel]`` is the sum of their ``net_import``,
+   defined directly in EECO's **m³/hr**. Each fuel is billed through
+   :func:`~flexops.costing.add_fuel_cost` against the **same tariff** loaded at
+   construction, on its own ``opex.fuel_<name>`` sub-block so EECO's ``gas_*``
+   components never collide. That happens via that sub-block's dimensionless
+   ``eeco_aggregate_fuel_usage`` Var, which carries the m³/hr aggregate as a
+   bare magnitude.
 
-   Fuels are **discovered from the model**, so there is nothing to declare on
-   the costing block. A model with no fuel flow builds no gas leg, and
-   ``opex.fuel_cost`` is ``0``. flex-pse applies **no heating value** and
-   does **no** fuel type recognition. A fuel priced in the tariff sheet's
-   rows for the ``gas`` utility just works, a tariff missing those rows
-   surfaces EECO's own validation error, and if a tariff prices gas on an
-   energy basis, converting it is EECO's job (it applies its own assumption
-   about fuel heating value).
+   Fuels are **discovered from the model's GasConnection units**, so there is
+   nothing to declare on the costing block. A fuel with no ``GasConnection``
+   is made and used on site, like digester biogas, so it is not billed and
+   needs no price. A model with no ``GasConnection`` builds no gas leg, and
+   ``opex.fuel_cost`` is ``0``. flex-pse applies **no heating value** and does
+   **no** fuel type recognition. A fuel priced in the tariff sheet's rows for
+   the ``gas`` utility just works, a tariff missing those rows surfaces EECO's
+   own validation error, and if a tariff prices gas on an energy basis,
+   converting it is EECO's job (it applies its own assumption about fuel
+   heating value).
 
 .. note:: **Scalar costs for flows that are not energy are native, never
    through EECO.**
@@ -371,7 +384,7 @@ Every cost lives in one of two sub-blocks built by
    **Units are explicit or inferred.** A price may carry Pyomo units
    (``0.12 * currency_units("USD") / pyunits.kWh``), which must reconcile
    with the base currency or the check for unit consistency raises. A bare
-   number is read in the currency over the carrier's metered quantity,
+   number is read in the currency over the quantity that carrier is billed on,
    ``kWh`` for a power carrier and ``m³`` for a fuel. So
    ``{"electrical": 0.12}`` means 0.12 per kWh and ``{"natural_gas": 0.50}``
    means 0.50 per m³, both in the base currency.
@@ -446,7 +459,7 @@ Every cost lives in one of two sub-blocks built by
 .. note:: **Export prices.**
 
    By default exports are credited at the import price, because an export is a
-   negative net series (net metering). To sell for less than you buy, give
+   negative net import (net metering). To sell for less than you buy, give
    ``export_prices``, keyed like ``energy_prices``, for any natively priced
    carrier: electricity or a fuel the site sells::
 
@@ -457,17 +470,21 @@ Every cost lives in one of two sub-blocks built by
        )
 
    Each export price takes the same forms and units as its ``energy_prices``
-   entry. The carrier's net series is then split into non-negative
-   ``opex.import_<carrier>`` and ``opex.export_<carrier>``, with
-   ``net[t] == import[t] - export[t]``, and the carrier costs
+   entry. The carrier's billed series is then split into non-negative
+   ``opex.import_<carrier>`` and ``opex.export_<carrier>``. For a carrier
+   bought through connections these are tied to the connections' own import and
+   export (``eq_import_<carrier>`` and ``eq_export_<carrier>``), so the
+   connections' ``grid_import`` and ``grid_export`` (``gas_import`` and
+   ``gas_export`` for a fuel) are what get priced. The
+   carrier costs
    ``Σ_t (import_price[t] × import[t] − export_price[t] × export[t]) × dt``.
    Because an export price may not exceed its import price, the optimizer never
    imports and exports in the same period, so the model stays an LP with no
    binaries. An export price above the import price at any time point raises
    :class:`~flexcore.exceptions.FlexConfigError` (the check skips a price
    component that has no value yet), as does an ``export_prices`` key with no
-   ``energy_prices`` entry. The split Vars can carry import and export limits
-   directly.
+   ``energy_prices`` entry. Set import and export limits on the connections
+   (``max_import``, ``max_export``).
 
 .. note:: **Exports on the tariff path.**
 
@@ -491,7 +508,7 @@ Every cost lives in one of two sub-blocks built by
    **after solving**, never read off the solver objective (a relaxed or
    scalarized proxy). Operating electricity and fuel are EECO evaluations
    computed after the fact on the realized dispatch (fuel on the realized
-   ``aggregate_fuel_usage``, ``0`` when the model burns none), and fixed is
+   ``aggregate_fuel_usage``, ``0`` when the model has no ``GasConnection``), and fixed is
    the config constant. ``dr_revenue`` is EECO's demand-response settlement
    on the realized power plus the meter history (``0`` without a program). The
    ``capital`` breakdown is still a zero placeholder. Pass ``split_imports_exports=True`` to ``report_cost`` to
