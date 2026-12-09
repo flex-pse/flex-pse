@@ -67,6 +67,15 @@ class RelaxationPolicy(enum.StrEnum):
     RELAXED = "relaxed"
 
 
+def _is_power(units) -> bool:
+    """Return whether ``units`` measure power, like kW."""
+    try:
+        pyunits.convert_value(1.0, from_units=units, to_units=pyunits.kW)
+    except UnitsError:
+        return False
+    return True
+
+
 def _unit_config_domain(value):
     """ConfigValue domain: accept only a validated ``UnitConfig`` or ``None``."""
     if value is None or isinstance(value, UnitConfig):
@@ -472,7 +481,7 @@ class OpsBlockData(UnitModelBlockData):
             name: The component name to attach the Var under.
             value: The initial value, either a units-carrying Pyomo expression
                 (converted into ``units``) or a bare number, taken to be in
-                ``units`` already.
+                ``units`` already. A nonzero power must carry units.
             units: The Var's Pyomo units.
             doc: The Var's ``doc=`` string; required, since the generated docs
                 render it.
@@ -484,12 +493,23 @@ class OpsBlockData(UnitModelBlockData):
 
         Returns:
             The created, fixed scalar ``Var``.
+
+        Raises:
+            FlexConfigError: If ``value`` is a nonzero bare number and ``units``
+                is a power.
         """
-        magnitude = (
-            float(value)
-            if isinstance(value, numbers.Real) and not isinstance(value, bool)
-            else float(pyo.value(pyunits.convert(value, units)))
-        )
+        if isinstance(value, numbers.Real) and not isinstance(value, bool):
+            magnitude = float(value)
+            # A bare power is ambiguous (kW? MW?), so it must carry units.
+            if magnitude != 0.0 and _is_power(units):
+                raise FlexConfigError(
+                    f"{self.name}: {name}={value} is a power and needs units, "
+                    f"e.g. {value} * pyunits.kW.",
+                    field=name,
+                    value=value,
+                )
+        else:
+            magnitude = float(pyo.value(pyunits.convert(value, units)))
         self.add_component(
             name,
             pyo.Var(initialize=magnitude, bounds=bounds, units=units, doc=doc),

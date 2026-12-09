@@ -557,6 +557,33 @@ def test_declare_process_parameter_accepts_a_bare_number(dummy_model):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("units", [pyunits.kW, pyunits.MW])
+def test_declare_process_parameter_rejects_a_bare_power(dummy_model, units):
+    """A nonzero power without units is an error, since kW and MW both fit."""
+    with pytest.raises(FlexConfigError, match="needs units"):
+        dummy_model.unit.declare_process_parameter("rating", 500.0, units, "A rating.")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "value, units, expected",
+    [
+        (0.5 * pyunits.MW, pyunits.kW, 500.0),
+        (0.0, pyunits.kW, 0.0),
+        (5.0, pyunits.kWh, 5.0),
+    ],
+)
+def test_declare_process_parameter_accepts_power_with_units_or_zero(
+    dummy_model, value, units, expected
+):
+    """A power with units, a zero power, and a bare energy are all accepted."""
+    var = dummy_model.unit.declare_process_parameter(
+        "rating", value, units, "A rating."
+    )
+    assert var.value == pytest.approx(expected)
+
+
+@pytest.mark.unit
 def test_declare_process_parameter_not_regressable(dummy_model):
     """regressable=False is forwarded so FlexParameterize will not fit it."""
     dummy_model.unit.declare_process_parameter(
