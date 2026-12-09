@@ -195,10 +195,10 @@ class _AggregatingFlowsheet(FlowsheetBlockData):
                 name,
                 (time_index,),
                 doc,
-                lambda t, _terms=terms: sum(
-                    pyunits.convert(term[t], pyunits.kW) for term in _terms
-                )
-                + 0 * pyunits.kW,
+                lambda t, _terms=terms: (
+                    sum(pyunits.convert(term[t], pyunits.kW) for term in _terms)
+                    + 0 * pyunits.kW
+                ),
             )
 
         fuel_terms = self._fuel_terms()
@@ -207,12 +207,14 @@ class _AggregatingFlowsheet(FlowsheetBlockData):
                 self,
                 nm.TOTAL_FUEL_USAGE,
                 (sorted(fuel_terms), time_index),
-                "Sum of the registered fuel-usage flows, by fuel name (m^3/hr).",
-                lambda fuel, t, _f=fuel_terms: sum(
-                    pyunits.convert(get(t), pyunits.m**3 / pyunits.hr)
-                    for get in _f[fuel]
-                )
-                + 0 * pyunits.m**3 / pyunits.hr,
+                "Sum of the units' fuel draws, by fuel name (m^3/hr).",
+                lambda fuel, t, _f=fuel_terms: (
+                    sum(
+                        pyunits.convert(get(t), pyunits.m**3 / pyunits.hr)
+                        for get in _f[fuel]
+                    )
+                    + 0 * pyunits.m**3 / pyunits.hr
+                ),
             )
 
         feed_terms = self._feed_terms()
@@ -275,12 +277,13 @@ class PlantBlockData(_AggregatingFlowsheet):
         return terms
 
     def _fuel_terms(self) -> dict[str, list]:
-        """Return every child unit's registered fuel-usage flows, by fuel name.
+        """Return every child unit's fuel draws, by fuel name.
 
         Getters rather than Vars, for the same reason as
         :meth:`_product_terms`: a network's contributions come from a
         two-dimensional ``total_fuel_usage[fuel, t]``, not from a
-        time-indexed component of its own.
+        time-indexed component of its own. A ``GasConnection`` buys fuel rather
+        than burning it, so it is left out.
 
         Returns:
             ``{fuel_name: [getters]}``, each ``getter(t) -> flow``, for this
@@ -289,11 +292,16 @@ class PlantBlockData(_AggregatingFlowsheet):
         terms: dict[str, list] = {}
         for block in self.component_data_objects(pyo.Block, descend_into=True):
             registry = getattr(block, "_io_registry", None)
-            if isinstance(registry, IORegistry):
-                for rec in registry.fuel:
-                    terms.setdefault(rec.fuel_name, []).append(
-                        lambda t, _var=rec.var: _var[t]
-                    )
+            if not isinstance(registry, IORegistry) or getattr(
+                block, "trades_utility", False
+            ):
+                continue
+            for name, draws in registry.utility_draws.items():
+                if name == nm.ELECTRICITY_RESOURCE:
+                    continue
+                terms.setdefault(name, []).extend(
+                    lambda t, _var=var: _var[t] for var in draws
+                )
         return terms
 
     def _boundary_terms(self, kind: BoundaryKind) -> dict[str, list]:
