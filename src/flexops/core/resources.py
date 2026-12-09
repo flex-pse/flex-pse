@@ -5,6 +5,8 @@ import re
 import warnings
 import weakref
 from collections.abc import Iterator
+from dataclasses import dataclass
+from typing import Any
 
 import pyomo.environ as pyo
 from idaes.core import UnitModelBlockData, declare_process_block_class
@@ -16,10 +18,19 @@ from pyomo.util.check_units import check_units_equivalent
 from flexcore import nomenclature as nm
 from flexcore.exceptions import FlexConfigError, FlexResourceWarning
 from flexops.core.plant_block import PlantBlockData
-from flexops.core.task_block import TaskData, task_of
+from flexops.core.task_block import Task, TaskData, join, task_of
+from flexops.core.task_block import _plant_of as _task_plant
 from flexops.core.time_block import find_time_block
 from flexops.logic._records import record
 from flexops.properties.simple_utility import SimpleUtilityData
+
+
+class ResourceKind(enum.StrEnum):
+    """How a resource in the graph is conserved."""
+
+    STREAM = "stream"
+    UTILITY = "utility"
+    ARC = "arc"
 
 
 class ErrorType(enum.StrEnum):
@@ -27,6 +38,76 @@ class ErrorType(enum.StrEnum):
 
     WARN = "warn"
     ERROR = "error"
+
+
+@dataclass
+class ResourceEdge:
+    """One edge of a :class:`ResourceGraph`: a task's flow into or out of a resource.
+
+    Attributes:
+        resource: Name of the resource.
+        var: The variable carrying the arc's flow, or ``None`` until arcs are
+            expanded when the arc shares a port with others.
+        coeff: ``+1`` when the task supplies the resource, ``-1`` when it takes it.
+            Every unit on a utility draws from its outlet, so it is ``-1`` there
+            and ``var`` carries the signed draw (negative for a supplier). Either
+            way the ``coeff * var`` of a resource's edges sum to its balance.
+        unit: The unit at the task's end of the arc, or the ``Task`` when the arc
+            reaches one of its task ports.
+    """
+
+    resource: str
+    var: Any
+    coeff: float
+    unit: Any
+
+
+@dataclass
+class GraphResource:
+    """One resource node of a :class:`ResourceGraph`.
+
+    Attributes:
+        kind: How the resource is conserved.
+        edges: Signed contribution of each task to the resource.
+    """
+
+    kind: ResourceKind
+    edges: list[ResourceEdge]
+
+
+@dataclass
+class ResourceGraph:
+    """The bipartite graph of tasks and resources under a block.
+
+    Attributes:
+        tasks: Task blocks, or lone units serving as tasks, with at least one edge,
+            in model order.
+        resources: Resources by name. A stream, a utility or an Arc between two
+            tasks appears under its own block's name.
+    """
+
+    tasks: list
+    resources: dict[str, GraphResource]
+
+    def connections(self, task) -> set[tuple[str, bool]]:
+        """Return the resource connections a task presents.
+
+        Args:
+            task: An entry of :attr:`tasks`.
+
+        Returns:
+            A ``(resource name, whether the task supplies it)`` pair for each
+            connection. A task with the same set can replace this one. On a
+            utility, where every edge takes, a ``UtilityConnection`` is the one
+            that supplies.
+        """
+        return {
+            (name, edge.coeff > 0 or _trades_utility(edge.unit))
+            for name, entry in self.resources.items()
+            if entry.kind is not ResourceKind.ARC
+            for edge in entry.edges
+            if task_of(edge.unit) is task
+        }
 
 
 def _live_arcs(block) -> Iterator:
@@ -199,6 +280,13 @@ def unit_port(port):
     if isinstance(task, TaskData):
         return task.port_units.get(port.local_name, port)
     return port
+
+
+def _trades_utility(block) -> bool:
+    """Return whether a unit, or any unit of a task, trades a utility outside."""
+    if isinstance(block, TaskData):
+        return any(getattr(unit, "trades_utility", False) for unit in block.units)
+    return getattr(block, "trades_utility", False)
 
 
 def _task_link(first, second) -> bool:
@@ -791,6 +879,105 @@ def _inside_one_task(first, second) -> bool:
     return isinstance(task, TaskData) and task is task_of(second)
 
 
+def _is_under(candidate, block) -> bool:
+    """Return whether ``candidate`` is ``block`` or sits somewhere below it."""
+    while candidate is not None:
+        if candidate is block:
+            return True
+        candidate = candidate.parent_block()
+    return False
+
+
+def _arc_flow(arc, port):
+    """Return the variable carrying an arc's flow, seen from one of its ports.
+
+    Args:
+        arc: The arc.
+        port: The port on the arc to read a one-to-one flow from.
+
+    Returns:
+        The arc's own flow if expansion made one, or the port's flow if the arc is
+        the only one on both its ports, or ``None`` if it isn't known yet.
+    """
+    utility = getattr(port, "_flex_utility", None)
+    package = _port_package(port)
+    if utility is not None:
+        name = nm.UTILITY_FLOWS[utility[1]]
+    else:
+        name = None if package is None else package.get_flow_basis_var_name()
+    block = arc.expanded_block
+    own = None if block is None or name is None else block.component(name)
+    if own is not None:
+        return own
+    shared = any(len(end.arcs(active=None)) > 1 for end in arc.ports)
+    return None if shared or name is None else port.vars.get(name)
+
+
+def resource_graph(block) -> ResourceGraph:
+    """Return the tasks, resources and edges under ``block``.
+
+    Every edge is an arc. An arc between a task and a resource is an edge of that
+    resource, an arc between two tasks is a private two-edge ``ARC`` resource, and
+    an arc inside one ``Task`` isn't in the graph. On a utility every unit draws
+    from the outlet, so every edge has ``coeff`` ``-1`` and its flow is the signed
+    draw (negative for a supplier); the edges of a resource sum to its balance.
+
+    Args:
+        block: A plant, network or the whole model.
+
+    Returns:
+        The graph. A resource's edges are the arcs that reach units or resources
+        under ``block``, wherever the resource sits.
+    """
+    resources = {
+        node.name: GraphResource(
+            ResourceKind.STREAM if node.utility is None else ResourceKind.UTILITY, []
+        )
+        for node in block.component_data_objects(
+            pyo.Block, active=True, descend_into=True
+        )
+        if isinstance(node, ResourceData)
+    }
+    for arc in _live_arcs(block.model()):
+        source, destination = arc.ports
+        ends = ((source, 1.0), (destination, -1.0))
+        if not any(_is_under(port.parent_block(), block) for port, _ in ends):
+            continue
+        owners = [port.parent_block() for port, _ in ends]
+        if _inside_one_task(*owners):
+            continue
+        if not any(isinstance(owner, ResourceData) for owner in owners):
+            resources[arc.name] = GraphResource(
+                ResourceKind.ARC,
+                [
+                    ResourceEdge(
+                        arc.name, _arc_flow(arc, port), coeff, port.parent_block()
+                    )
+                    for port, coeff in ends
+                ],
+            )
+            continue
+        for port, coeff in ends:
+            owner = port.parent_block()
+            if isinstance(owner, ResourceData):
+                far = source if port is destination else destination
+                # what leaves a port's far end enters the resource, and vice versa
+                resources.setdefault(
+                    owner.name, GraphResource(ResourceKind.STREAM, [])
+                ).edges.append(
+                    ResourceEdge(
+                        owner.name, _arc_flow(arc, far), -coeff, far.parent_block()
+                    )
+                )
+    tasks = dict.fromkeys(
+        task_of(edge.unit)
+        for entry in resources.values()
+        for edge in entry.edges
+        if not isinstance(edge.unit, ResourceData)
+    )
+    return ResourceGraph(list(tasks), resources)
+
+
 def _units_of(block) -> list:
     """Return the units a lone unit or a ``Task`` stands for."""
     return list(block.units) if isinstance(block, TaskData) else [block]
@@ -847,7 +1034,7 @@ def validate_rtn(model) -> None:
     Raises:
         FlexConfigError: If a unit or ``Task`` isn't a task (see
             :func:`task_problems`), or an Arc joins two resources. The message
-            lists them all.
+            lists them all; :func:`group_tasks` groups directly connected units.
     """
     model.rtn_validated = False
     problems = []
@@ -868,10 +1055,53 @@ def validate_rtn(model) -> None:
         )
     if problems:
         raise FlexConfigError(
-            "Not a pure resource-task network:\n- " + "\n- ".join(problems),
+            "Not a pure resource-task network:\n- "
+            + "\n- ".join(problems)
+            + "\ngroup_tasks(model) puts each set of directly connected units in "
+            "one task.",
             field="rtn",
         )
     model.rtn_validated = True
+
+
+def direct_arcs(model) -> list[list]:
+    """Return the direct arcs between tasks, grouped by the units they join.
+
+    A direct arc joins two units; a resource arc joins a task and a resource. In a
+    resource-task network the only direct arcs are those between the units of one
+    ``Task``. Every other direct arc joins units that belong in one task, and
+    arcs that share a unit belong in the same one.
+
+    Args:
+        model: The whole model.
+
+    Returns:
+        One list of arcs per task :func:`group_tasks` would make or extend, each in
+        name order; empty when the model is a resource-task network.
+    """
+    found = [
+        arc
+        for arc in _live_arcs(model)
+        if not any(isinstance(port.parent_block(), ResourceData) for port in arc.ports)
+        and not _inside_one_task(*(port.parent_block() for port in arc.ports))
+    ]
+    parent: dict[int, int] = {}  # union-find over units, by id
+
+    def root(key: int) -> int:
+        while parent.setdefault(key, key) != key:
+            key = parent[key]
+        return key
+
+    for arc in found:
+        first, second = (root(id(port.parent_block())) for port in arc.ports)
+        parent[first] = second
+    groups: dict[int, list] = {}
+    for arc in found:
+        groups.setdefault(root(id(arc.ports[0].parent_block())), []).append(arc)
+    return sorted(
+        (sorted(group, key=lambda a: a.name) for group in groups.values()),
+        key=lambda group: group[0].name,
+    )
 
 
 def _drop_arc(arc) -> None:
@@ -991,3 +1221,78 @@ def _free_name(block, name: str) -> str:
     while block.component(name) is not None:
         name = f"{name}_"
     return name
+
+
+def group_tasks(model) -> list:
+    """Group directly connected units into tasks, making the network bipartite.
+
+    Each group from :func:`direct_arcs` becomes a ``Task`` naming its units, on
+    their plant, named after them, as ``pump_tank``. No unit is renamed and no arc
+    changes: the direct arcs become the task's own. A unit already in a task brings
+    the units it connects to into that task. Then the model is checked with
+    :func:`validate_rtn`.
+
+    Args:
+        model: The whole model.
+
+    Returns:
+        The tasks made or extended, empty if there were no direct arcs between
+        tasks.
+
+    Raises:
+        FlexConfigError: Before changing anything, if a group's units span two
+            plants, sit in no plant, or are already in two different tasks; or
+            after grouping, if :func:`validate_rtn` still finds a problem.
+    """
+    plans, problems = [], []
+    for group in direct_arcs(model):
+        units = sorted(
+            {
+                id(p.parent_block()): p.parent_block() for a in group for p in a.ports
+            }.values(),
+            key=lambda unit: unit.name,
+        )
+        names = ", ".join(repr(unit.name) for unit in units)
+        plants = {id(_task_plant(unit)): _task_plant(unit) for unit in units}
+        tasks = {
+            id(task): task for task in map(task_of, units) if isinstance(task, TaskData)
+        }
+        if len(plants) != 1 or None in plants.values():
+            problems.append(f"{names} aren't all on one plant")
+        elif len(tasks) > 1:
+            problems.append(f"{names} are in different tasks")
+        else:
+            plans.append((units, next(iter(plants.values())), [*tasks.values()]))
+    if problems:
+        raise FlexConfigError(
+            "Can't group these directly connected units into one task; connect "
+            "them through a Resource instead:\n- " + "\n- ".join(problems),
+            field="arc",
+        )
+    grouped = []
+    for units, plant, tasks in plans:
+        if tasks:
+            task = tasks[0]
+            for unit in units:
+                if getattr(unit, "_flex_task", None) is not task:
+                    task.units.append(unit)
+                    join(unit, task)
+        else:
+            name = "_".join(
+                dict.fromkeys(
+                    re.sub(
+                        r"\W+",
+                        "_",
+                        unit.getname(fully_qualified=True, relative_to=plant),
+                    ).strip("_")
+                    for unit in units
+                )
+            )
+            while plant.component(name) is not None:
+                name = f"{name}_"
+            task = Task(units=units)
+            plant.add_component(name, task)
+        if task not in grouped:
+            grouped.append(task)
+    validate_rtn(model)
+    return grouped

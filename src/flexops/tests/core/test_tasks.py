@@ -15,9 +15,11 @@ from flexops import (
     NetworkBlock,
     PlantBlock,
     Resource,
+    SimpleUtility,
     Task,
     build_model,
     emit_model,
+    resource_graph,
     validate_rtn,
 )
 from flexops.core.compare import assert_models_equivalent
@@ -26,6 +28,12 @@ from flexops.testing import dummy_time_block
 from flexops.unit_models import Feed, Product, Pump
 
 INTENSITY = 0.5 * pyunits.kWh / pyunits.m**3
+
+
+def graph_supplies(graph, task, resource):
+    """Return whether ``task`` supplies ``resource``, or None if it isn't linked."""
+    sides = {supplies for name, supplies in graph.connections(task) if name == resource}
+    return next(iter(sides)) if len(sides) == 1 else None
 
 
 def _pump(m, block, name):
@@ -139,6 +147,27 @@ def test_a_plant_totals_the_power_of_units_in_a_task():
         assert id(unit.power_electrical[0]) in found
 
 
+@pytest.mark.unit
+def test_units_in_a_task_draw_a_utility_through_their_own_ports():
+    m = _plant()
+    task = _two_unit_task(m, "task")
+    m.power = SimpleUtility(resource="electricity")
+    p = m.plant
+    p.grid = Feed(property_package=m.power)
+    p.electricity = Resource(property_package=m.power)
+    p.from_grid = Arc(source=p.grid.outlet_a, destination=p.electricity.inlet)
+    for unit in task.units:
+        p.add_component(
+            f"{unit.local_name}_power",
+            Arc(source=p.electricity.outlet, destination=unit.utility_electricity),
+        )
+
+    edges = resource_graph(p).resources["plant.electricity"].edges
+
+    assert {edge.unit for edge in edges} >= set(task.units)
+    assert graph_supplies(resource_graph(p), task, "plant.electricity") is False
+
+
 # --- the spec -----------------------------------------------------------------
 
 
@@ -224,6 +253,61 @@ def test_emit_writes_a_task_element_and_build_rebuilds_the_task():
 
 
 # --- the graph ---------------------------------------------------------------
+
+
+@pytest.mark.unit
+def test_graph_counts_a_multi_unit_task_as_one_task():
+    m = _plant()
+    task = _two_unit_task(m, "task")
+
+    graph = resource_graph(m.plant)
+
+    assert task in graph.tasks
+    assert task.units[0] not in graph.tasks
+    assert task.units[1] not in graph.tasks
+
+
+@pytest.mark.unit
+def test_graph_counts_a_lone_unit_as_its_own_task():
+    m = _plant()
+    pump = _one_unit_task(m, "pump")
+
+    assert pump in resource_graph(m.plant).tasks
+
+
+@pytest.mark.unit
+def test_graph_leaves_out_arcs_inside_a_task():
+    m = _plant()
+    _two_unit_task(m, "task")
+
+    assert "plant.task.link" not in resource_graph(m.plant).resources
+
+
+@pytest.mark.unit
+def test_an_alternative_task_presents_the_same_connections_with_different_units():
+    m = _plant()
+    single = _one_unit_task(m, "single")
+    double = _two_unit_task(m, "double")
+
+    graph = resource_graph(m.plant)
+
+    assert graph.connections(single) == graph.connections(double)
+    assert ("plant.raw", False) in graph.connections(double)
+    assert ("plant.treated", True) in graph.connections(double)
+
+
+@pytest.mark.unit
+def test_a_task_on_other_resources_presents_different_connections():
+    m = _plant()
+    m.plant.other = Resource(property_package=m.properties)
+    single = _one_unit_task(m, "single")
+    moved = _pump(m, m.plant, "moved")
+    m.plant.moved_in = Arc(source=m.plant.other.outlet, destination=moved.inlet)
+    m.plant.moved_out = Arc(source=moved.outlet, destination=m.plant.treated.inlet)
+
+    graph = resource_graph(m.plant)
+
+    assert graph.connections(single) != graph.connections(moved)
 
 
 # --- the opt-in validator ----------------------------------------------------
@@ -316,6 +400,21 @@ def test_validation_still_sees_arcs_after_expansion():
 
     with pytest.raises(FlexConfigError, match=r"plant\.link"):
         validate_rtn(m)
+
+
+@pytest.mark.unit
+def test_feeds_and_products_are_tasks_of_the_network():
+    """A Feed or Product is a task beside the resource it supplies or takes."""
+    m = _plant()
+    _one_unit_task(m, "single")
+
+    graph = resource_graph(m.plant)
+
+    assert m.plant.well in graph.tasks
+    assert m.plant.sink in graph.tasks
+    assert graph.connections(m.plant.well) == {("plant.raw", True)}
+    assert graph.connections(m.plant.sink) == {("plant.treated", False)}
+    validate_rtn(m)
 
 
 @pytest.mark.unit

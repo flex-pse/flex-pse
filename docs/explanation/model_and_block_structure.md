@@ -89,7 +89,8 @@ unless both units are in one `Task`. A unit that registers a power
 or fuel draw gets a `utility_<name>` port carrying that signed draw, and a
 {class}`~flexops.unit_models.general.utility_connection.GridConnection` or
 {class}`~flexops.unit_models.general.utility_connection.GasConnection` is the task
-where a utility crosses the plant boundary and gets billed. See {doc}`resources`.
+where a utility crosses the plant boundary and gets billed. {func}`~flexops.core.resources.resource_graph`
+returns the tasks, resources and edges under a block. See {doc}`resources`.
 
 ### Property packages, a parameter block plus state blocks
 

@@ -30,8 +30,10 @@ from flexops import (
 from flexops.core.resources import (
     ErrorType,
     Resource,
+    ResourceKind,
     check_shared_ports,
     connect_utilities,
+    resource_graph,
     verify_resources,
 )
 from flexops.testing import dummy_time_block
@@ -542,6 +544,23 @@ def test_a_pump_beside_a_battery_needs_no_feed(recwarn):
     verify_resources(m, error_type="error")
 
 
+@pytest.mark.unit
+def test_graph_shows_a_utilitys_edges_from_its_arcs():
+    m = _powered_pump(2)
+
+    graph = resource_graph(m.plant)
+
+    power = graph.resources["plant.power"]
+    assert power.kind is ResourceKind.UTILITY
+    assert sorted((e.unit.name, e.coeff) for e in power.edges) == [
+        ("plant.grid", -1.0),
+        ("plant.pump", -1.0),
+    ]
+    assert "electricity" not in graph.resources
+    assert graph.connections(m.plant.grid) == {("plant.power", True)}
+    assert graph.connections(m.plant.pump) >= {("plant.power", False)}
+
+
 # --- shared ports -----------------------------------------------------------
 
 
@@ -939,6 +958,30 @@ def test_a_node_gives_its_ports_one_shared_intensive_state():
     m.plant.node = Resource(property_package=m.pressurized)
 
     assert len(m.plant.node.pressure_equal) == 3
+
+
+@pytest.mark.unit
+def test_graph_does_not_also_report_a_connected_feeds_total_as_open():
+    m = dummy_time_block(3)
+    m.plant = PlantBlock(time_block=m.time_block)
+    m.plant.feed = Feed(property_package=m.properties)
+    m.plant.node = Resource(property_package=m.properties)
+    m.plant.into = Arc(source=m.plant.feed.outlet_a, destination=m.plant.node.inlet)
+
+    assert "water" not in resource_graph(m.plant).resources
+
+
+@pytest.mark.unit
+def test_graph_still_reports_arcs_after_expansion():
+    m = _water_plant(3)
+    first, second = _pump(m, "first"), _pump(m, "second")
+    m.plant.link = Arc(source=first.outlet, destination=second.inlet)
+    _expand(m)
+
+    graph = resource_graph(m.plant)
+
+    assert graph.resources["plant.link"].kind is ResourceKind.ARC
+    assert len(graph.resources["plant.line"].edges) == 2
 
 
 @pytest.mark.unit
@@ -1428,6 +1471,38 @@ def test_an_arc_to_a_node_over_its_own_index_cannot_be_emitted():
 
     with pytest.raises(FlexConfigError, match="plant.indexed"):
         emit_model(m, check=False)
+
+
+@pytest.mark.unit
+def test_graph_edges_on_a_shared_port_are_the_arc_flows():
+    m = dummy_time_block(2)
+    p = m.plant = PlantBlock(time_block=m.time_block)
+    p.node = Resource(property_package=m.properties)
+    first, second = _pump(m, "a"), _pump(m, "b")
+    p.one = Arc(source=first.outlet, destination=p.node.inlet)
+    p.two = Arc(source=second.outlet, destination=p.node.inlet)
+
+    before = resource_graph(p).resources["plant.node"].edges
+    _expand(m)
+    after = resource_graph(p).resources["plant.node"].edges
+
+    assert [edge.var for edge in before] == [None, None]
+    assert after[0].var is p.one_expanded.flow_vol_phase
+    assert after[1].var is p.two_expanded.flow_vol_phase
+
+
+@pytest.mark.unit
+def test_graph_of_a_plant_shows_a_node_outside_it_that_its_units_reach():
+    m = dummy_time_block(2)
+    m.plant = PlantBlock(time_block=m.time_block)
+    m.raw = Resource(property_package=m.properties)
+    pump = _pump(m, "pump")
+    m.one = Arc(source=m.raw.outlet, destination=pump.inlet)
+
+    graph = resource_graph(m.plant)
+
+    assert graph.resources["raw"].kind is ResourceKind.STREAM
+    assert [edge.unit for edge in graph.resources["raw"].edges] == [pump]
 
 
 def _one_sided_stream(side):

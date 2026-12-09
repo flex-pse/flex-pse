@@ -87,8 +87,9 @@ plant. A unit is in at most one task. {func}`~flexops.core.task_block.task_of` t
 a unit, or any block inside one, and returns its `Task`, or the block it was given
 if the unit is in none. The plant's totals count each unit once.
 
-A task's place in the network is the set of resource connections it presents.
-Another task with the same set can replace it, whatever units it holds.
+A task's place in the network is the set of resource connections it presents,
+which `resource_graph(block).connections(task)` returns. Another task with the same
+set can replace it, whatever units it holds.
 
 In a spec, a `task` element lists the units:
 
@@ -410,6 +411,30 @@ model as it is when called and nothing checks again at solve, so call it again
 after changing the model. A model that isn't a pure network is still valid for
 building, expanding arcs and costing; only `validate_rtn` complains.
 
+### resource_graph
+
+{func}`~flexops.core.resources.resource_graph` returns a
+{class}`~flexops.core.resources.ResourceGraph`: its `tasks` (`Task` blocks and lone
+units) and its `resources`, by name. Each entry is a
+{class}`~flexops.core.resources.GraphResource` with a
+{class}`~flexops.core.resources.ResourceKind`, `stream`, `utility` or `arc`, and its
+edges. For an `Arc` between two tasks, such as `plant.pump_to_tank`, the graph holds a
+private resource named after the arc, with one edge for each task. An arc inside one
+`Task` is left out, and so is a task port's link to its unit. A `Task` with task
+ports is one entry of `tasks`, and the edge of each of its resource arcs has the
+`Task` itself as its unit.
+
+Each edge is a {class}`~flexops.core.resources.ResourceEdge` with the resource name,
+the variable carrying the arc's flow (`None` before arcs are expanded when the arc
+shares a port), a `coeff` and the unit at the task's end. On a stream, `coeff` is +1
+for a task that supplies the resource and -1 for one that takes it. On a utility,
+every arc leaves the outlet, so every edge has `coeff` -1, a connection's included,
+and the sign of the draw is in the variable: a connection's variable is its draw,
+`-net_import`. On every resource, stream or utility, the edges' `coeff * var` sum to
+the balance. Because `coeff` no longer says which side a utility task is on,
+`ResourceGraph.connections(task)` reports a `UtilityConnection` as supplying its
+utility (`True`) and every other unit on a utility as taking it.
+
 (resources-make-rtn)=
 ## The resource-task view
 
@@ -461,19 +486,49 @@ fo.connect_utilities(p)
 
 fo.add_task_ports(m)     # task ports pump_inlet, pump_utility_electricity, tank_outlet
 fo.validate_rtn(m)       # raises FlexConfigError unless the model is a pure network
+
+sorted(fo.resource_graph(p).connections(p.treatment))
+# [('plant.electricity', False), ('plant.raw', False), ('plant.treated', True)]
 ```
 
-`add_task_ports`
+`connections` returns a set; `sorted` gives the order shown. `add_task_ports`
 replaces `p.raw_to_pump` and `p.tank_to_treated` with
 `p.treatment_pump_inlet_to_raw` and `p.treatment_tank_outlet_to_treated`, and the
 pump's default utility arc with `p.treatment_pump_utility_electricity_to_electricity`.
 
-The task ports are the task's boundary: it takes from `plant.raw` and
+The last line is the task's boundary: it takes from `plant.raw` and
 `plant.electricity` and supplies `plant.treated`, whatever units sit inside. The
 `pump_to_tank` arc is inside the task and isn't part of the boundary.
 
 The ports add only linear equalities. The model that solves, the objective and the
 bill are the same with and without them.
+
+### Helpers
+
+| Function | What it does |
+| --- | --- |
+| {func}`~flexops.core.resources.validate_rtn` | Raises, listing the problems, unless the model is a pure network. |
+| {func}`~flexops.core.resources.direct_arcs` | Returns the direct arcs that sit between tasks, grouped by the units they join. Empty for a pure network. |
+| {func}`~flexops.core.resources.group_tasks` | Puts each group's units into one `Task`, then runs `validate_rtn`. Returns the tasks made or extended. |
+
+`build_model` does not call `group_tasks`. It is for a model assembled in Python
+whose units are joined directly. For a feed, a pump, a tank and a product joined by
+arcs with no resource between them:
+
+```python
+fo.validate_rtn(m)   # raises FlexConfigError: each unit connects straight to another
+fo.direct_arcs(m)    # one group: [[p.feed_to_pump, p.pump_to_tank, p.tank_to_product]]
+fo.group_tasks(m)    # [p.feed_product_pump_tank], a new Task
+```
+
+The chain is one group, so the four units become one task. Its name is the units'
+names, sorted and joined by `_`, on their plant; a `_` is added at the end if that
+name is taken. Arcs and unit names don't change, and `task_of(p.pump)` returns the
+new task. `group_tasks` adds no task ports; call `add_task_ports` after it for those. A unit already in a `Task` pulls the units it connects to into that task.
+It raises before changing anything when a group spans two plants, has a unit in no
+plant, or touches two existing tasks; connect those units through a `Resource`
+instead. After grouping it runs `validate_rtn`, which still raises on a problem
+grouping can't fix, such as an `Arc` joining two resources.
 
 (resources-migrating)=
 ## Migrating an older spec

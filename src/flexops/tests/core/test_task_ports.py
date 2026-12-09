@@ -18,6 +18,7 @@ from flexops import (
     add_task_ports,
     build_model,
     emit_model,
+    resource_graph,
     validate_rtn,
 )
 from flexops.core.compare import assert_models_equivalent
@@ -401,6 +402,23 @@ def test_a_code_built_task_port_model_emits_and_rebuilds_equivalent():
 
 
 @pytest.mark.unit
+def test_resource_graph_gives_the_task_its_boundary():
+    m = _plant(ports=True)
+
+    graph = resource_graph(m.p)
+
+    assert sorted(graph.connections(m.p.treatment)) == [
+        ("p.clean", True),
+        ("p.electricity", False),
+        ("p.raw", False),
+    ]
+    unported = _plant()
+    assert graph.connections(m.p.treatment) == resource_graph(unported.p).connections(
+        unported.p.treatment
+    )
+
+
+@pytest.mark.unit
 def test_a_grid_connection_in_a_task_with_ports_still_supplies():
     """The task port stands for the GridConnection behind it, which supplies."""
     m = _plant(task=False)
@@ -408,6 +426,9 @@ def test_a_grid_connection_in_a_task_with_ports_still_supplies():
     p.supply = Task(units=[p.grid])
     add_task_ports(m)
 
+    graph = resource_graph(p)
+
+    assert graph.connections(p.supply) == {("p.electricity", True)}
     with warnings.catch_warnings():
         warnings.simplefilter("error", FlexResourceWarning)
         pyo.TransformationFactory("network.expand_arcs").apply_to(m)

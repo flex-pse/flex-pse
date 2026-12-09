@@ -226,8 +226,14 @@ A ``resource`` element builds one. The functions around it:
 - :func:`verify_resources` checks resources on demand.
 - :func:`connect_utilities` connects each unconnected utility port to its plant's
   resource.
+- :func:`resource_graph` returns the tasks, resources and :class:`ResourceEdge`
+  edges under a block.
 - :func:`task_problems` says why a unit or ``Task`` isn't a task.
 - :func:`validate_rtn` checks a model is a pure resource-task network.
+- :func:`direct_arcs` finds the direct arcs between tasks, grouped by the units they
+  join.
+- :func:`group_tasks` puts each such group's units into one ``Task``. It is a helper;
+  ``build_model`` does not call it.
 - :func:`add_task_ports` gives each ``Task`` a port for every member-unit port that
   reaches a resource, and moves the resource arcs onto them.
 
@@ -259,11 +265,27 @@ See :doc:`/explanation/resources`.
 .. autoclass:: ErrorType
    :members:
 
+.. autofunction:: resource_graph
+
+.. autoclass:: ResourceGraph
+   :members: connections
+
+.. autoclass:: GraphResource
+
+.. autoclass:: ResourceEdge
+
 .. autofunction:: task_problems
 
 .. autofunction:: validate_rtn
 
+.. autofunction:: direct_arcs
+
+.. autofunction:: group_tasks
+
 .. autofunction:: add_task_ports
+
+.. autoclass:: ResourceKind
+   :members:
 
 Tasks
 -----
