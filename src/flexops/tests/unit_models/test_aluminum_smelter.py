@@ -157,6 +157,10 @@ def test_power_alumina_and_aluminum_are_registered(fidelity):
     if fidelity == "etp":
         swappable.add("power_electrical_relation")
     assert {r.name for r in registry.relations} == swappable
+    # Unlike Electrolyzer, no relation may be relaxed: the bath balance reads both
+    # power_electrical and production_aluminum, so a relaxed relation would be useful
+    # to the solver and unphysical.
+    assert all(record.relax is None for record in registry.relations)
     # The alumina balance is stoichiometry, not a closure: it is never swappable.
     assert not hasattr(unit, "alumina_feed_relation")
     assert hasattr(unit, "alumina_feed_balance")

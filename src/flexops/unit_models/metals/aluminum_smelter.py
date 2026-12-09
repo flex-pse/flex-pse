@@ -1025,6 +1025,11 @@ class AluminumSmelterData(OpsBlockData):
 
         # LINEAR takes the power before step 0 from this same law at initial_current,
         # which no swapped closure can supply, so only ETP may swap it.
+        # Unlike Electrolyzer, neither this relation nor the Faraday one takes
+        # relax=...: the bath balance reads power_electrical (and, in ETP, the
+        # aluminum made), so moving either off its relation would let the solver heat
+        # the bath with power that no current draws, or absorb less reaction heat
+        # than the current's metal would.
         if cfg.fidelity is SmelterFidelity.ETP:
             self.register_relation(self.power_electrical_relation, power)
 
