@@ -72,6 +72,27 @@ on the model.
    NetworkBlock
    NetworkBlockData
 
+Connecting ports
+----------------
+
+.. currentmodule:: flexops.core.connect
+
+``port.connect_to(other)``, or ``fo.connect(port, other)``, builds the ``Arc``
+between two ports, or between a port and a resource. It puts the arc on the
+closest block holding both ends and names it the way a spec names that
+connection (see :doc:`../../how_to/build_a_plant`). Every port on a flex-pse unit,
+resource, or task is a :class:`FlexPort`, which is where ``connect_to`` comes
+from. Pyomo's own ``Port`` is left alone.
+
+.. autofunction:: connect
+
+.. autoclass:: FlexPort
+   :members: connect_to
+
+.. autoclass:: FlexPortsMixin
+
+.. autofunction:: as_flex_port
+
 Config-driven build
 -------------------
 
@@ -190,7 +211,6 @@ This registry holds the records that FlexParameterize and the docs generator con
    IOVariableRecord
    ParameterRecord
    PowerRecord
-   FuelUsageRecord
    RelationRecord
    BoundaryRecord
    BoundaryKind
@@ -207,3 +227,100 @@ enclosing plant discovers it from this registry rather than by importing the
 :class:`~flexops.unit_models.base.feed.Feed`/
 :class:`~flexops.unit_models.base.product.Product` classes. ``flexops.unit_models``
 imports ``flexops.core``, so the reverse would be circular.
+
+Resources
+---------
+
+.. currentmodule:: flexops.core.resources
+
+:class:`Resource` adds a resource node to a model: a property block, ``inlet`` and
+``outlet`` ports that Arcs reach, and a strict balance (what enters equals what
+leaves). A resource holds nothing: storage is a task. A stream resource carries material between
+tasks. A utility resource, on a ``SimpleUtility`` package, carries electricity or a
+fuel: units reach it through their ``utility_<name>`` ports, and a
+``GridConnection`` or ``GasConnection`` is the task that trades it with the outside.
+A ``resource`` element builds one. The functions around it:
+
+- :func:`stream_flow_rule` conserves flow over arcs on every unit and resource port
+  and checks each resource when arcs are expanded.
+- :func:`check_shared_ports` checks a port with several arcs carries a flow they share.
+- :func:`verify_resources` checks resources on demand.
+- :func:`connect_utilities` connects each unconnected utility port to its plant's
+  resource.
+- :func:`resource_graph` returns the tasks, resources and :class:`ResourceEdge`
+  edges under a block.
+- :func:`task_problems` says why a unit or ``Task`` isn't a task.
+- :func:`validate_rtn` checks a model is a pure resource-task network.
+- :func:`direct_arcs` finds the direct arcs between tasks, grouped by the units they
+  join.
+- :func:`group_tasks` puts each such group's units into one ``Task``. It is a helper;
+  ``build_model`` does not call it.
+- :func:`add_task_ports` gives each ``Task`` a port for every member-unit port that
+  reaches a resource, and moves the resource arcs onto them.
+
+See :doc:`/explanation/resources`.
+
+.. autoclass:: Resource
+
+.. autoclass:: ResourceData
+   :members: build
+
+.. autofunction:: stream_flow_rule
+
+.. autofunction:: conserve_flow
+
+.. autofunction:: sums_over_arcs
+
+.. autofunction:: check_shared_ports
+
+.. autofunction:: verify_resources
+
+.. autofunction:: check_stream_arcs
+
+.. autofunction:: check_utility_draws_connected
+
+.. autofunction:: utility_resources
+
+.. autofunction:: connect_utilities
+
+.. autoclass:: ErrorType
+   :members:
+
+.. autofunction:: resource_graph
+
+.. autoclass:: ResourceGraph
+   :members: connections
+
+.. autoclass:: GraphResource
+
+.. autoclass:: ResourceEdge
+
+.. autofunction:: task_problems
+
+.. autofunction:: validate_rtn
+
+.. autofunction:: direct_arcs
+
+.. autofunction:: group_tasks
+
+.. autofunction:: add_task_ports
+
+.. autoclass:: ResourceKind
+   :members:
+
+Tasks
+-----
+
+.. currentmodule:: flexops.core.task_block
+
+:class:`Task` is a unit-model block that names units of one plant that act and swap as
+one task, and can carry task ports (see :func:`~flexops.core.resources.add_task_ports`);
+the units keep their names, and :func:`task_of` returns a unit's task. See
+:doc:`/explanation/resources`.
+
+.. autoclass:: Task
+
+.. autoclass:: TaskData
+   :members: build
+
+.. autofunction:: task_of

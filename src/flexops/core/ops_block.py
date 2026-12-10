@@ -43,10 +43,10 @@ from flexcore.config.schema import (
     UnitConfig,
 )
 from flexcore.exceptions import FlexConfigError
+from flexops.core.connect import FlexPort, FlexPortsMixin
 from flexops.core.registration import (
     BoundaryKind,
     BoundaryRecord,
-    FuelUsageRecord,
     IORegistry,
     IOVariableRecord,
     ParameterRecord,
@@ -55,7 +55,9 @@ from flexops.core.registration import (
     RelaxDirection,
     same_variable,
 )
+from flexops.core.resources import conserve_flow, stream_flow_rule
 from flexops.core.time_block import TimeBlockData, find_time_block
+from flexops.core.units import parse_units
 from flexops.surrogates import Surrogate, surrogate_from_spec
 from flexops.surrogates.base import log_parameter_state
 
@@ -137,7 +139,7 @@ def _relaxation_domain(value):
 
 
 @declare_process_block_class("OpsBlock")
-class OpsBlockData(UnitModelBlockData):
+class OpsBlockData(FlexPortsMixin, UnitModelBlockData):
     """Base class of every flex-pse unit model (see module docstring)."""
 
     CONFIG = UnitModelBlockData.CONFIG()
@@ -219,6 +221,14 @@ class OpsBlockData(UnitModelBlockData):
     #: Whether a spec ``status`` element may target this unit; ``False`` for
     #: units that manage their own status.
     allows_status_element: ClassVar[bool] = True
+
+    #: Whether this unit can supply electrical power on site, by generating or
+    #: discharging, so something has to balance it.
+    supplies_power: ClassVar[bool] = False
+
+    #: Whether this unit trades a utility with the outside (a ``UtilityConnection``):
+    #: it supplies the utility's resource, and costing bills it, not the units.
+    trades_utility: ClassVar[bool] = False
 
     def create_stream_naming_convention(self, naming_dict: dict[str, str]) -> None:
         """Register this unit's role -> Pyomo component name mapping.
@@ -345,7 +355,7 @@ class OpsBlockData(UnitModelBlockData):
         if not isinstance(kind, nm.PowerKind):
             allowed = ", ".join(f"PowerKind.{k.name}" for k in nm.PowerKind)
             raise FlexConfigError(
-                f"Power kind must be a PowerKind member ({allowed}), got " f"{kind!r}.",
+                f"Power kind must be a PowerKind member ({allowed}), got {kind!r}.",
                 field="kind",
                 value=kind,
             )
@@ -388,6 +398,12 @@ class OpsBlockData(UnitModelBlockData):
     ) -> None:
         """Register a power-draw variable for plant/costing aggregation.
 
+        An electrical draw also goes on the unit's ``utility_electricity`` port
+        (see ``_add_utility_draw``), which connects to an electricity
+        :class:`~flexops.core.resources.Resource`; costing bills electricity at the
+        ``GridConnection``, not on this draw. A thermal draw is still summed by
+        costing.
+
         Args:
             var: The Pyomo ``Var`` (kW) to register.
             kind: The :class:`~flexcore.nomenclature.PowerKind` of the draw.
@@ -408,10 +424,69 @@ class OpsBlockData(UnitModelBlockData):
                 temperature=temperature,
             )
         )
+        if kind is nm.PowerKind.ELECTRICAL:
+            self._add_utility_draw(nm.ELECTRICITY_RESOURCE, nm.UtilityKind.POWER, var)
         # Forward the association to a FlexCosting block when one was given
         costing_package = self.config.costing_package
         if costing_package is not None:
             costing_package.register_unit_power(self, var, kind)
+
+    def _add_utility_draw(self, resource: str, kind: nm.UtilityKind, var) -> None:
+        """Add ``var`` to the draw on this unit's port for a utility.
+
+        The port, ``utility_<resource>``, carries the unit's total draw in the
+        utility's fixed units, so an ``Arc`` from a utility
+        :class:`~flexops.core.resources.Resource`'s outlet connects it without a
+        conversion. A unit that supplies the utility draws a negative amount.
+
+        Args:
+            resource: The utility's name, e.g. ``"electricity"``.
+            kind: What the utility carries, which fixes the flow's name and units.
+            var: The time-indexed variable drawn, convertible to those units.
+
+        Raises:
+            FlexConfigError: If ``var`` can't be converted to the utility's units.
+        """
+        flow_name = nm.UTILITY_FLOWS[kind]
+        units = parse_units(nm.UTILITY_UNITS[kind])
+
+        def draw(t):
+            try:
+                return pyunits.convert(var[t], to_units=units)
+            except UnitsError as exc:
+                raise FlexConfigError(
+                    f"{self.name!r}: {var.name!r} has units "
+                    f"{pyunits.get_units(var[t])}, which can't be converted to "
+                    f"{nm.UTILITY_UNITS[kind]!r}, the units a {kind.value} utility "
+                    "is held in.",
+                    field="units",
+                    value=var.name,
+                ) from exc
+
+        draws = self._io_registry.utility_draws.setdefault(resource, [])
+        draws.append(var)
+        port_name = f"{nm.UTILITY_PORT_PREFIX}{resource}"
+        holder = self.component(f"{port_name}_draw")
+        if holder is not None:
+            for t, p in holder.draw:
+                holder.draw[t, p].set_value(holder.draw[t, p].expr + draw(t))
+            return
+        time_index = self._find_time_block().time_index
+        # a scalar block, so the port's keys are (None, t, phase) like a state block's
+        holder = pyo.Block(doc=f"What this unit draws of {resource!r}.")
+        self.add_component(f"{port_name}_draw", holder)
+        holder.draw = pyo.Expression(
+            time_index,
+            [nm.UTILITY_PHASE],
+            rule=lambda _, t, p: draw(t),
+            doc=f"What this unit draws of {resource!r} "
+            f"({nm.UTILITY_UNITS[kind]}); negative when it supplies it.",
+        )
+        port = FlexPort(doc=f"Draw of the utility {resource!r}.")
+        self.add_component(port_name, port)
+        port.add(pyo.Reference(holder[:].draw[:, :]), flow_name, rule=stream_flow_rule)
+        port._flex_utility = (resource, kind)
+        self._io_registry.port_coeffs[port_name] = -1.0
 
     def declare_power(
         self,
@@ -500,42 +575,37 @@ class OpsBlockData(UnitModelBlockData):
         return var
 
     def register_fuel_usage(self, var, fuel_name: str) -> None:
-        """Register a fuel-usage variable — a volumetric flow — for costing.
+        """Declare that this unit burns a fuel, and build its port for it.
 
-        Fuel is metered and billed on **volume**, not as a kW power draw, so a
-        unit that burns fuel registers its usage flow here rather than through
-        :meth:`register_power`. ``var`` is typically an existing process
-        variable: for a stream built from
-        :class:`~flexops.properties.simple_gas.SimpleGasFlow` (whose
-        ``flow_vol_phase`` is already m³/hr), that is
-        ``pyo.Reference(self.inlet_state.flow_vol_phase[:, "Vap"])``.
-
-        FlexCosting pulls every registered flow from the model and sums it into
-        ``aggregate_fuel_usage[t, fuel_name]`` in EECO's m³/hr, converting with
-        ``pyunits.convert`` — so a ``var`` that is not a volumetric rate fails
-        loudly there, the same contract a power draw has. flex-pse applies no
-        heating value; energy-basis tariff conversion is EECO's job.
+        Adds ``var`` to the unit's ``utility_<fuel_name>`` port, in m³/hr. The port
+        connects to a fuel :class:`~flexops.core.resources.Resource`, and a
+        ``GasConnection`` on that resource is what buys the fuel and is billed for
+        it. Fuel is a volume, not a power, so it isn't registered through
+        :meth:`register_power`. ``var`` is usually an existing process variable:
+        for a :class:`~flexops.properties.simple_gas.SimpleGasFlow` stream, whose
+        ``flow_vol_phase`` is already m³/hr, that is
+        ``pyo.Reference(self.inlet_state.flow_vol_phase[:, "Vap"])``. flex-pse
+        applies no heating value.
 
         Args:
             var: The time-indexed Pyomo ``Var``/``Reference`` carrying the fuel's
                 volumetric flow (convertible to m³/hr).
-            fuel_name: The fuel's name (e.g. ``"natural_gas"``), the key its flow
-                aggregates and bills under.
+            fuel_name: The fuel's name (e.g. ``"natural_gas"``), which names the
+                port and the resource it connects to.
 
         Raises:
-            FlexConfigError: If ``fuel_name`` is empty.
+            FlexConfigError: If ``fuel_name`` is empty, or ``var`` can't be
+                converted to m³/hr.
         """
         if not fuel_name:
             raise FlexConfigError(
                 "register_fuel_usage requires a non-empty fuel_name (e.g. "
-                "'natural_gas'); it is the key the flow aggregates and bills "
-                "under.",
+                "'natural_gas'); it names the unit's port and the resource it "
+                "connects to.",
                 field="fuel_name",
                 value=fuel_name,
             )
-        self._io_registry.fuel.append(
-            FuelUsageRecord(var=var, name=var.local_name, fuel_name=fuel_name)
-        )
+        self._add_utility_draw(fuel_name, nm.UtilityKind.FUEL, var)
 
     def register_boundary_flow(self, var, *, resource: str, kind: BoundaryKind) -> None:
         """Register a total flow crossing the facility boundary, for aggregation.
@@ -577,11 +647,43 @@ class OpsBlockData(UnitModelBlockData):
 
     # -- stream state blocks + ports (property package) --------------------
 
+    def add_inlet_port(self, name=None, block=None, doc=None):
+        """Build an inlet port whose flow is conserved over arcs, and record its sign.
+
+        Args:
+            name: Name of the port; ``None`` takes the IDAES default.
+            block: Control volume or state block the port exposes.
+            doc: Port description.
+
+        Returns:
+            The new port.
+        """
+        port = super().add_inlet_port(name=name, block=block, doc=doc)
+        conserve_flow(port, block.params.get_flow_basis_var_name())
+        self._io_registry.port_coeffs[port.local_name] = -1.0
+        return port
+
+    def add_outlet_port(self, name=None, block=None, doc=None):
+        """Build an outlet port whose flow is conserved over arcs, and record its sign.
+
+        Args:
+            name: Name of the port; ``None`` takes the IDAES default.
+            block: Control volume or state block the port exposes.
+            doc: Port description.
+
+        Returns:
+            The new port.
+        """
+        port = super().add_outlet_port(name=name, block=block, doc=doc)
+        conserve_flow(port, block.params.get_flow_basis_var_name())
+        self._io_registry.port_coeffs[port.local_name] = 1.0
+        return port
+
     def add_stream_ports(
         self,
         inlet_ports: Sequence[str] = ("inlet",),
         outlet_ports: Sequence[str] = ("outlet",),
-        io_vars: Sequence[str] = ("flow_vol_phase",),
+        io_vars: Sequence[str] | None = None,
     ) -> None:
         """Build the configured stream state blocks and expose them as ports.
 
@@ -603,9 +705,9 @@ class OpsBlockData(UnitModelBlockData):
             outlet_ports: Names of the outlet ports to build (default one
                 ``"outlet"``).
             io_vars: State-block variable names to register as process IO on
-                every port (default the volumetric ``"flow_vol_phase"``). Which
-                variables are the meaningful IO is property-package dependent,
-                so the caller chooses them.
+                every port (default the package's flow, e.g. ``"flow_vol_phase"``
+                or a utility's ``"power"``). Which variables are the meaningful
+                IO is property-package dependent, so the caller chooses them.
 
         Raises:
             FlexConfigError: If the unit has no ``property_package`` configured.
@@ -618,6 +720,8 @@ class OpsBlockData(UnitModelBlockData):
                 field="property_package",
                 value=None,
             )
+        if io_vars is None:
+            io_vars = (pkg.get_flow_basis_var_name(),)
         tb = self._find_time_block()
         for port_name in inlet_ports:
             self._add_stream_port(pkg, tb, port_name, io_vars, role="input")
@@ -809,8 +913,9 @@ class OpsBlockData(UnitModelBlockData):
             relation_name,
             pyo.Constraint(
                 tb.time_index,
-                rule=lambda b, t: power[t]
-                == pyunits.convert(intensity_var * flow[t], pyunits.kW),
+                rule=lambda b, t: (
+                    power[t] == pyunits.convert(intensity_var * flow[t], pyunits.kW)
+                ),
                 doc=f"{relation_name}: power == {nm.INTENSITY_VARS[kind]} * "
                 "flow. kWh/m^3 * m^3/hr = kW "
                 "exactly, no fudge factor. FlexParameterize swaps this "
@@ -991,8 +1096,9 @@ class OpsBlockData(UnitModelBlockData):
             auxiliary Vars).
 
         Raises:
-            FlexConfigError: If ``relation_name`` was never registered, or a
-                declared input variable is not found on the unit.
+            FlexConfigError: If ``relation_name`` was never registered, a
+                declared input variable is not found on the unit, or the unit
+                counts trains and ``surrogate`` has a constant term.
         """
         record = self._relation_record(relation_name)
         if not getattr(surrogate, "replaces_relation", True):
@@ -1401,7 +1507,7 @@ class OpsBlockData(UnitModelBlockData):
         )
         if record is None:
             raise FlexConfigError(
-                f"Block {block_name!r} is not a surrogate block on " f"{self.name!r}.",
+                f"Block {block_name!r} is not a surrogate block on {self.name!r}.",
                 field="block_name",
                 value=block_name,
             )

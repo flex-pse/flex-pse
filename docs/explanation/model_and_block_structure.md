@@ -21,7 +21,8 @@ kinds.
 ```
 ConcreteModel
 ├── TimeBlock                      the discrete-time substrate (exactly one)
-├── <PropertyPackage>              a parameter block (SimpleAqueousFlow, SimpleGasFlow, …)
+├── <PropertyPackage>              a parameter block (SimpleAqueousFlow, SimpleUtility, …)
+├── <resource> : Resource          a node units connect to (a stream, or a utility)
 └── <unit>  : OpsBlock             one per process unit
     ├── power_electrical[t]        base power Var(s), kW, indexed by time
     ├── power_thermal[t]
@@ -70,6 +71,26 @@ one to three balance constraints as difference equations against
   `flow_vol_phase`, since which variables count as meaningful IO depends on
   the property package), and exposes the ports through the inherited IDAES
   `add_inlet_port`/`add_outlet_port` helpers.
+
+### Resources and tasks
+
+A plant can be a resource-task network, a description that marks where tasks and
+resources begin and end without changing the solved model. A
+{class}`~flexops.core.resources.Resource` is a node that units reach through
+ports: what enters equals what leaves. Water streams and utilities (electricity, a
+fuel) are both resources. A unit in no {class}`~flexops.core.task_block.Task` is a
+task by itself. A `Task` is a unit-model block: it names several units of one plant
+without moving or renaming them, and it can carry task ports.
+{func}`~flexops.core.resources.add_task_ports` gives each task a port for every
+member-unit port that reaches a resource, so resource, task port and unit port are
+linked by linear equalities. Units can still connect straight to each other: such a direct arc is
+allowed in any model, and {func}`~flexops.core.resources.validate_rtn` reports it
+unless both units are in one `Task`. A unit that registers a power
+or fuel draw gets a `utility_<name>` port carrying that signed draw, and a
+{class}`~flexops.unit_models.general.utility_connection.GridConnection` or
+{class}`~flexops.unit_models.general.utility_connection.GasConnection` is the task
+where a utility crosses the plant boundary and gets billed. {func}`~flexops.core.resources.resource_graph`
+returns the tasks, resources and edges under a block. See {doc}`resources`.
 
 ### Property packages, a parameter block plus state blocks
 

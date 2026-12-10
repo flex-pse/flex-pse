@@ -1,6 +1,5 @@
 """The ordered build stages build_model runs, and apply_spec."""
 
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -29,12 +28,22 @@ from flexcore.config.spec import (
 )
 from flexcore.exceptions import FlexConfigError
 from flexops import logic
+from flexops.core.connect import claim_arc_name, derive_arc_name
 from flexops.core.extensions import resolve_extension
 from flexops.core.fixing import FixReport, apply_state
 from flexops.core.network_block import NetworkBlock
 from flexops.core.ops_block import OpsBlockData
 from flexops.core.plant_block import PlantBlock
+from flexops.core.resources import (
+    Resource,
+    add_task_ports,
+    check_shared_ports,
+    check_stream_arcs,
+    connect_utilities,
+    validate_rtn,
+)
 from flexops.core.sources import resolve_model_sources
+from flexops.core.task_block import Task
 from flexops.core.time_block import TimeBlock
 from flexops.core.units import parse_quantity, parse_units
 from flexops.costing import FlexCosting
@@ -67,12 +76,16 @@ class BuildContext:
     Attributes:
         base_dir: The spec file's directory, for relative source paths.
         expand_arcs: Whether the topology stage expands arcs.
+        rtn: Whether the topology stage builds a resource-task network: task
+            ports (:func:`~flexops.core.resources.add_task_ports`), then
+            :func:`~flexops.core.resources.validate_rtn`.
         members: Each unit element's name mapped to its block data: one for a
             scalar unit, one per index for an indexed unit.
     """
 
     base_dir: Path | None
     expand_arcs: bool = False
+    rtn: bool = False
     members: dict[str, list[OpsBlockData]] = field(default_factory=dict)
 
 
@@ -156,13 +169,23 @@ def stage_declare(model, spec: FlowsheetSpec, ctx: BuildContext) -> None:
 def stage_topology(model, spec: FlowsheetSpec, ctx: BuildContext) -> None:
     """Build networks, plants, sets, units and connections, expanding arcs if asked.
 
+    After the connections the spec lists, each unit's unconnected utility port is
+    connected to its plant's one resource for that utility (or, for a unit in no
+    plant, the model's). With ``ctx.rtn``, each task then gets its ports and the
+    network is checked.
+
     Args:
         model: The model with its declared blocks.
         spec: The validated spec.
         ctx: The shared build context; its ``units`` and ``members`` are filled.
 
     Raises:
-        FlexConfigError: If a connection endpoint is not a port.
+        FlexConfigError: If a connection endpoint is not a port, a unit to be wired
+            by default draws a utility its plant has two resources for, an arc to a
+            resource fails its checks, or a port with several arcs sums nothing;
+            with ``ctx.rtn``, if the spec has no task element, an arc to move onto
+            a task port is expanded, or :func:`~flexops.core.resources.validate_rtn`
+            fails.
     """
     for element in elements_of(spec, "network"):
         _attach(model, element.name, NetworkBlock(time_block=model.time_block))
@@ -173,9 +196,34 @@ def stage_topology(model, spec: FlowsheetSpec, ctx: BuildContext) -> None:
     units = elements_of(spec, "unit")
     for element in units:
         _build_unit(model, spec, element, ctx)
+    for element in elements_of(spec, "task"):
+        members = [m for ref in element.units for m in _members(model, ctx, ref)]
+        _attach(model, element.name, Task(units=members))
+    nodes = {node.name: node for node in elements_of(spec, "resource")}
+    for node in nodes.values():
+        _attach(model, node.name, _resource(model, node))
     for element in units:
         for connection in sorted(element.connections, key=lambda c: (c.port, c.to)):
-            _build_connection(model, element.name, connection, ctx)
+            if connection.to in nodes:
+                _build_node_connection(model, element.name, connection, ctx)
+            else:
+                _build_connection(model, element.name, connection, ctx)
+    # a unit's utility port needs no connection when its plant has one resource for it
+    for element in elements_of(spec, "plant"):
+        connect_utilities(model.find_component(element.name))
+    connect_utilities(model)
+    if ctx.rtn:
+        if not elements_of(spec, "task"):
+            raise FlexConfigError(
+                "rtn is true but the spec has no task element; add at least one "
+                "task, or build with rtn false.",
+                field="rtn",
+            )
+        add_task_ports(model)
+        validate_rtn(model)
+    model._flex_rtn = ctx.rtn
+    check_stream_arcs(model)
+    check_shared_ports(model)
     if ctx.expand_arcs:
         pyo.TransformationFactory("network.expand_arcs").apply_to(model)
 
@@ -355,6 +403,11 @@ def _pairs(model, ctx: BuildContext, first: str, second: str) -> list[tuple]:
             value=first,
         )
     return list(zip(firsts, seconds, strict=True))
+
+
+def _resource(model, element):
+    """Return the Resource block a resource element describes."""
+    return Resource(property_package=model.find_component(element.property_package))
 
 
 def stage_state(model, spec: FlowsheetSpec, ctx: BuildContext) -> None:
@@ -641,7 +694,7 @@ def _build_unit(model, spec: FlowsheetSpec, element: UnitElement, ctx: BuildCont
         ("costing_package", "costing", element.costing_package),
     ):
         if choice is not None:
-            name = spec.of_kind(kind)[0].name if choice == AUTO else choice
+            name = spec.auto_candidates(kind)[0] if choice == AUTO else choice
             runtime[key] = model.find_component(name)
     unit_config = UnitConfig(
         unit_model_class=element.unit_model_class,
@@ -686,6 +739,70 @@ def _port(model, ctx: BuildContext, unit_name: str, path: str):
     return port
 
 
+def _arc_place(model, conn: Connection, first: str, second: str, tail: str):
+    """Return the block an arc between two elements sits on, and the arc's name.
+
+    Args:
+        model: The model.
+        conn: The connection, whose ``name`` wins over a derived one.
+        first: Element name of one end.
+        second: Element name of the other end.
+        tail: Text ending the derived name.
+
+    Returns:
+        The closest block holding both ends, and the name to give the arc.
+
+    Raises:
+        FlexConfigError: If the name is taken.
+    """
+    shared = []
+    for a, b in zip(first.split(".")[:-1], second.split(".")[:-1], strict=False):
+        if a != b:
+            break
+        shared.append(a)
+    parent = ".".join(shared)
+    block = model.find_component(parent) if parent else model
+    start = len(parent) + 1 if parent else 0
+    name = conn.name or derive_arc_name(first[start:], conn.port, second[start:], tail)
+    claim_arc_name(
+        block,
+        name,
+        f"Set an explicit 'name' on the connection {conn.port!r} -> {conn.to!r}.",
+    )
+    return block, name
+
+
+def _build_node_connection(
+    model, unit_name: str, conn: Connection, ctx: BuildContext
+) -> None:
+    """Build the arc between a unit's port and a resource.
+
+    Args:
+        model: The model with every unit and resource built.
+        unit_name: Element name of the unit.
+        conn: The connection, whose ``to`` names the resource.
+        ctx: The shared build context.
+
+    Raises:
+        FlexConfigError: If the port is missing, or the arc's name is taken.
+    """
+    node = model.find_component(conn.to)
+    block, name = _arc_place(model, conn, unit_name, conn.to, "")
+    unit = model.find_component(unit_name)
+
+    def ends(member):
+        port = _port(model, ctx, unit_name, f"{member.name}.{conn.port}")
+        if member._io_registry.port_coeffs[conn.port] < 0:
+            return {"source": node.outlet, "destination": port}
+        return {"source": port, "destination": node.inlet}
+
+    if unit.is_indexed():
+        arc = Arc(unit.index_set(), rule=lambda _, i: ends(unit[i]), doc=conn.doc)
+    else:
+        arc = Arc(**ends(unit), doc=conn.doc)
+    block.add_component(name, arc)
+
+
 def _build_connection(
     model, unit_name: str, conn: Connection, ctx: BuildContext
 ) -> None:
@@ -706,30 +823,9 @@ def _build_connection(
     else:
         index_set = source_unit.index_set() if source_unit.is_indexed() else None
     destination_unit, destination_port = find_unit(ctx.members, conn.to)
-    shared = []
-    for a, b in zip(
-        unit_name.split(".")[:-1], destination_unit.split(".")[:-1], strict=False
-    ):
-        if a != b:
-            break
-        shared.append(a)
-    parent = ".".join(shared)
-    block = model.find_component(parent) if parent else model
-    start = len(parent) + 1 if parent else 0
-    derived = (
-        f"{unit_name[start:]}_{conn.port}_to_{destination_unit[start:]}"
-        f"_{destination_port}"
+    block, name = _arc_place(
+        model, conn, unit_name, destination_unit, f"_{destination_port}"
     )
-    # Drop indices and {i} so the derived name is a plain Pyomo name.
-    name = conn.name or re.sub(r"\[[^\]]*\]|\{i\}", "", derived).replace(".", "_")
-    if block.find_component(name) is not None:
-        raise FlexConfigError(
-            f"Cannot name the arc {name!r} on {parent or 'the model'!r}: that name "
-            f"is taken. Set an explicit 'name' on the connection {conn.port!r} -> "
-            f"{conn.to!r}.",
-            field="name",
-            value=name,
-        )
     source_template = f"{unit_name}.{conn.port}"
     if source_unit.is_indexed():
         source_template = f"{unit_name}[{{i}}].{conn.port}"

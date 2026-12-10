@@ -94,6 +94,18 @@ class FlexEmitWarning(UserWarning):
     """
 
 
+class FlexResourceWarning(UserWarning):
+    """A resource balance is legal but forces its flows to zero."""
+
+
+class FlexConnectionWarning(UserWarning):
+    """Warned when an arc runs the wrong way, such as out of a unit's inlet.
+
+    Raise it to an error with ``warnings.simplefilter("error", FlexConnectionWarning)``
+    to stop on any reversed connection.
+    """
+
+
 class FlexFixWarning(UserWarning):
     """Warned when a fix value outside a variable's bounds is fixed anyway or skipped.
 

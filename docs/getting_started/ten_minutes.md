@@ -2,10 +2,10 @@
 
 Here is the frozen public API, start to finish. You'll build a facility with a
 storage tank, a treatment plant modeled as one energy intensity surrogate, and
-a battery sitting behind the meter. You'll schedule it against a tariff that
-changes through the day, for one month at 15 minute steps. A component test
-runs this exact script on every pull request. It cannot drift from the
-library.
+a battery on site. You'll schedule it against a tariff that
+changes through the day, for one month at 15 minute steps. The script below is the
+frozen script, line for line. A component test runs it unpatched on every pull
+request, so this page cannot drift from the library.
 
 ## 1. Install
 
@@ -23,7 +23,6 @@ it loads by name.
 ```python
 import pyomo.environ as pyo
 from pyomo.environ import units as pyunits
-from pyomo.network import Arc
 import flexops as fo
 
 m = pyo.ConcreteModel()
@@ -42,17 +41,19 @@ m.waterfacility.plant = fo.ConstantEnergyIntensityModel(
     energy_intensity=0.5 * pyunits.kWh / pyunits.m**3,
     costing_package=m.costing,
 )
-m.waterfacility.tank_to_plant = Arc(
-    source=m.waterfacility.tank.outlet, destination=m.waterfacility.plant.inlet
-)
+m.waterfacility.tank.outlet.connect_to(m.waterfacility.plant.inlet)
 m.waterfacility.battery = fo.BatteryModel(
     energy_capacity=1 * pyunits.kWh, costing_package=m.costing
 )
+m.electricity_utility = fo.SimpleUtility(resource="electricity")
+m.waterfacility.electricity = fo.Resource(property_package=m.electricity_utility)
+m.waterfacility.grid = fo.GridConnection()
+fo.connect_utilities(m.waterfacility)
 m.costing.cost_process()
 m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
 ```
 
-Five things are worth noticing in those thirty lines.
+Seven things are worth noticing in that script.
 
 - **The `TimeBlock` is the substrate.** 29 days at 15 minutes gives you 2 784
   discrete time points, an ordered integer set. It's not a DAE. See
@@ -61,6 +62,15 @@ Five things are worth noticing in those thirty lines.
   to `cost_process()`, so you can hand it units that don't exist yet.
 - **`PlantBlock` composes units.** If you have several facilities, compose
   *plants* in a `NetworkBlock` instead. See [how](../how_to/build_a_plant.md).
+- **The plant buys electricity at its grid connection.** Electricity is a
+  resource, the `GridConnection` is where it crosses the plant boundary, and
+  `connect_utilities` connects every unit that draws power. Without that wiring,
+  `cost_process()` raises. The tariff bills the
+  connection's net import, so the battery's discharge offsets what the plant
+  buys. See [resources](../explanation/resources.md).
+- **`connect_to` builds the arc.** `tank.outlet.connect_to(plant.inlet)` adds
+  the Pyomo `Arc` to the plant and names it `tank_outlet_to_plant_inlet`, so you
+  never build one by hand. See [build a plant](../how_to/build_a_plant.md).
 - **Units carry units.** Every physical quantity is a `pyunits` carrying
   expression. Get the dimensions wrong and it fails loudly instead of
   silently rescaling.

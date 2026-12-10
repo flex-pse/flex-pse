@@ -17,9 +17,11 @@ from flexcore.config.spec import SCHEMA_VERSION, SurrogateElement
 from flexcore.exceptions import FlexConfigError, FlexEmitWarning
 from flexops import apply_spec, build_model, emit_model, logic
 from flexops.core.compare import assert_models_equivalent
+from flexops.core.resources import _utility_ports
 from flexops.core.stages import INTENSITY_PARAMETER
 from flexops.costing import currency_units, load_tariff
 from flexops.surrogates import MultilinearSurrogate
+from flexops.tests.fixtures.utility_units import add_grid
 
 FIXTURES = Path(__file__).parent.parent / "fixtures"
 USD_PER_KWH = currency_units("USD") / pyunits.kWh
@@ -49,6 +51,8 @@ def base_model(n_hours: int = 3, **costing_options) -> pyo.ConcreteModel:
 def emit_quietly(model, **kwargs):
     """Process costing as build_model does, then emit; fail on any FlexEmitWarning."""
     if model.costing.find_component("aggregate_operating_cost") is None:
+        if any(True for _ in _utility_ports(model)):
+            add_grid(model.p)
         model.costing.cost_process()
     with warnings.catch_warnings():
         warnings.simplefilter("error", FlexEmitWarning)
@@ -84,7 +88,10 @@ def test_emits_time_package_costing_plant_and_units():
         "2025-01-01T03:00",
         "1 h",
     )
-    assert set(elements(spec, "property_package")) == {"properties"}
+    assert set(elements(spec, "property_package")) == {
+        "properties",
+        "electricity_utility",
+    }
     assert elements(spec, "costing")["costing"].energy_prices["electrical"].units == (
         "USD/kWh"
     )
@@ -297,6 +304,7 @@ def test_cost_objective_is_emitted():
         energy_intensity=INTENSITY,
         costing_package=m.costing,
     )
+    add_grid(m.p)
     m.costing.cost_process()
     m.obj = pyo.Objective(expr=m.costing.aggregate_operating_cost, sense=pyo.maximize)
 
@@ -314,6 +322,7 @@ def test_extra_constraint_warns_from_the_check():
     m = base_model()
     m.p.tank = fo.Tank(property_package=m.properties)
     m.p.extra = pyo.Constraint(expr=m.p.tank.volume[0] >= 1)
+    add_grid(m.p)
     m.costing.cost_process()
 
     with pytest.warns(FlexEmitWarning, match=r"p\.extra"):
@@ -344,6 +353,7 @@ def test_custom_surrogate_object_warns():
         "power_electrical_relation",
         Custom(MultilinearSurrogate.make_spec(**SURROGATE_DATA)),
     )
+    add_grid(m.p)
 
     with pytest.warns(FlexEmitWarning, match="custom Surrogate object"):
         emit_model(m, check=False)
@@ -702,6 +712,7 @@ def test_bounds_changed_in_code_warn():
     m.p.pump = fo.ConstantEnergyIntensityModel(
         property_package=m.properties, energy_intensity=INTENSITY
     )
+    add_grid(m.p)
     m.costing.cost_process()
     m.p.pump.flow_in[0].setub(5.0)
 
@@ -740,6 +751,7 @@ def test_sources_reference_the_file_an_option_was_read_from(tmp_path):
 
 def _processed(model):
     """Return ``model`` with its costing processed."""
+    add_grid(model.p)
     model.costing.cost_process()
     return model
 

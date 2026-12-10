@@ -1,0 +1,404 @@
+"""connect() and port.connect_to(): arcs named and placed the way a spec does it."""
+
+import copy
+import pickle
+import warnings
+
+import pyomo.environ as pyo
+import pytest
+from pyomo.network import Arc, Port
+from pyomo.network.port import PortData, ScalarPort
+
+import flexops as fo
+from flexcore.exceptions import FlexConfigError, FlexConnectionWarning
+from flexops import (
+    FlexPort,
+    PlantBlock,
+    Resource,
+    Task,
+    add_task_ports,
+    build_model,
+    connect,
+    connect_utilities,
+    emit_model,
+    validate_rtn,
+)
+from flexops.core.connect import as_flex_port
+from flexops.properties.simple_utility import SimpleUtility
+from flexops.testing import dummy_time_block
+from flexops.tests.core.test_assembler import pump, spec_dict, unit
+from flexops.tests.core.test_task_ports import INTENSITY, _solve
+from flexops.tests.core.test_task_ports import _plant as _arc_plant
+from flexops.tests.fixtures.utility_units import add_grid, grid_elements
+from flexops.unit_models import Feed, GridConnection, Product, Pump, Tank
+
+
+def _connected_plant(*, task=True, ports=False):
+    """The plant of test_task_ports._plant, wired with connect_to, not Arc."""
+    m = dummy_time_block(3)
+    p = m.p = PlantBlock(time_block=m.time_block)
+    p.raw = Resource(property_package=m.properties)
+    p.clean = Resource(property_package=m.properties)
+    p.well = Feed(property_package=m.properties)
+    p.sink = Product(property_package=m.properties)
+    p.pump = Pump(property_package=m.properties, energy_intensity=INTENSITY)
+    p.tank = Tank(property_package=m.properties)
+    p.well.outlet_a.connect_to(p.raw)
+    p.pump.inlet.connect_to(p.raw)
+    p.pump.outlet.connect_to(p.tank.inlet)
+    p.tank.outlet.connect_to(p.clean)
+    p.sink.inlet_a.connect_to(p.clean)
+    if task:
+        p.treatment = Task(units=[p.pump, p.tank])
+    add_grid(p, expand=False)
+    if ports:
+        add_task_ports(m)
+    return m
+
+
+def _plain_plant():
+    """A plant with a pump and a tank and nothing wired."""
+    m = dummy_time_block(3)
+    p = m.p = PlantBlock(time_block=m.time_block)
+    p.pump = Pump(property_package=m.properties, energy_intensity=INTENSITY)
+    p.tank = Tank(property_package=m.properties)
+    return m
+
+
+def _stream_arcs(model) -> set:
+    """Each arc that isn't a utility's, as (block, name, source, destination)."""
+    found = set()
+    for arc in model.component_objects(Arc, descend_into=True):
+        if "utility" in arc.local_name:
+            continue
+        found.add(
+            (
+                arc.parent_block().name,
+                arc.local_name,
+                arc.source.name,
+                arc.destination.name,
+            )
+        )
+    return found
+
+
+def _without_connections(elements) -> list:
+    elements = copy.deepcopy(elements)
+    for element in elements:
+        element.pop("connections", None)
+    return elements
+
+
+# --- every flex-pse port is a FlexPort ------------------------------------------
+
+
+@pytest.mark.unit
+def test_unit_resource_utility_and_task_ports_are_all_flex_ports():
+    m = _connected_plant(ports=True)
+    p = m.p
+
+    ports = list(m.component_data_objects(Port, descend_into=True))
+    assert ports
+    assert all(type(port) is FlexPort for port in ports)
+    assert all(isinstance(port, ScalarPort) for port in ports)
+    for port in (
+        p.pump.inlet,  # a stream port
+        p.pump.utility_electricity,  # a utility port, not built by IDAES
+        p.raw.outlet,  # a resource's port
+        p.treatment.pump_inlet,  # a task's port
+        p.grid.utility_electricity,
+    ):
+        assert isinstance(port, FlexPort), port.name
+
+
+@pytest.mark.unit
+def test_the_class_swap_keeps_what_flex_pse_stores_on_a_port():
+    m = _connected_plant(ports=True)
+
+    assert m.p.pump.utility_electricity._flex_utility[0] == "electricity"
+    assert m.p.treatment.pump_utility_electricity._flex_utility[0] == "electricity"
+    assert m.p.pump.inlet.vars
+
+
+@pytest.mark.unit
+def test_pyomo_ports_are_left_alone():
+    """connect_to lives on FlexPort only; Pyomo's own Port is not patched."""
+    assert not hasattr(PortData, "connect_to")
+    assert not hasattr(Port, "connect_to")
+    m = pyo.ConcreteModel()
+    m.x = pyo.Var()
+    m.port = Port(initialize={"x": m.x})
+    assert type(m.port) is ScalarPort
+
+
+@pytest.mark.unit
+def test_a_flex_port_survives_clone_and_pickle():
+    m = _plain_plant()
+
+    clone = m.clone()
+    arc = clone.p.pump.outlet.connect_to(clone.p.tank.inlet)
+    assert type(clone.p.pump.outlet) is FlexPort
+    assert arc.source is clone.p.pump.outlet
+    assert arc.destination is clone.p.tank.inlet
+
+    small = pyo.ConcreteModel()
+    small.x = pyo.Var()
+    small.port = as_flex_port(Port(initialize={"x": small.x}))
+    small.port.construct()
+    assert type(pickle.loads(pickle.dumps(small)).port) is FlexPort
+
+
+# --- unit to unit ---------------------------------------------------------------
+
+
+@pytest.mark.unit
+def test_connect_to_names_and_places_the_arc_like_a_spec_in_one_plant():
+    elements = [
+        {"kind": "plant", "name": "p"},
+        *grid_elements("p"),
+        unit("p.tank", connections=[{"port": "outlet", "to": "p.pump.inlet"}]),
+        pump("p.pump"),
+    ]
+    from_spec = build_model(spec_dict(*elements), expand_arcs=False)
+
+    m = build_model(spec_dict(*_without_connections(elements)), expand_arcs=False)
+    arc = m.p.tank.outlet.connect_to(m.p.pump.inlet)
+
+    assert arc.parent_block() is m.p
+    assert arc.local_name == "tank_outlet_to_pump_inlet"
+    assert _stream_arcs(m) == _stream_arcs(from_spec)
+
+
+@pytest.mark.unit
+def test_connect_puts_a_cross_plant_arc_on_the_network_like_a_spec():
+    elements = [
+        {"kind": "network", "name": "net"},
+        {"kind": "plant", "name": "net.a"},
+        *grid_elements("net.a"),
+        {"kind": "plant", "name": "net.b"},
+        *grid_elements("net.b", packages=False),
+        pump("net.a.pump", connections=[{"port": "outlet", "to": "net.b.tank.inlet"}]),
+        unit("net.a.tank", connections=[{"port": "outlet", "to": "net.a.pump.inlet"}]),
+        pump("net.b.pump"),
+        unit("net.b.tank", connections=[{"port": "outlet", "to": "net.b.pump.inlet"}]),
+    ]
+    from_spec = build_model(spec_dict(*elements, name="net"), expand_arcs=False)
+
+    m = build_model(
+        spec_dict(*_without_connections(elements), name="net"), expand_arcs=False
+    )
+    cross = connect(m.net.a.pump.outlet, m.net.b.tank.inlet)
+    m.net.a.tank.outlet.connect_to(m.net.a.pump.inlet)
+    m.net.b.tank.outlet.connect_to(m.net.b.pump.inlet)
+
+    assert cross.parent_block() is m.net
+    assert cross.local_name == "a_pump_outlet_to_b_tank_inlet"
+    assert _stream_arcs(m) == _stream_arcs(from_spec)
+
+
+@pytest.mark.unit
+def test_a_model_wired_with_connect_to_round_trips_through_a_spec():
+    elements = [
+        {"kind": "plant", "name": "p"},
+        *grid_elements("p"),
+        unit("p.tank"),
+        pump("p.pump"),
+    ]
+    m = build_model(spec_dict(*elements), expand_arcs=False)
+    m.p.tank.outlet.connect_to(m.p.pump.inlet, doc="Feed line.")
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        spec = emit_model(m)
+    rebuilt = build_model(spec, expand_arcs=False)
+
+    assert _stream_arcs(rebuilt) == _stream_arcs(m)
+    assert rebuilt.p.tank_outlet_to_pump_inlet.doc == "Feed line."
+
+
+@pytest.mark.unit
+def test_connect_passes_its_name_and_arc_arguments_on():
+    m = _plain_plant()
+
+    named = m.p.pump.outlet.connect_to(m.p.tank.inlet, name="feed", doc="Feed line.")
+    undirected = fo.connect(m.p.tank.outlet, m.p.pump.inlet, directed=False)
+
+    assert m.p.feed is named
+    assert named.doc == "Feed line."
+    assert named.directed
+    assert not undirected.directed
+    assert set(undirected.ports) == {m.p.tank.outlet, m.p.pump.inlet}
+
+
+@pytest.mark.unit
+def test_members_of_an_indexed_unit_get_their_own_arcs():
+    m = dummy_time_block(3)
+    p = m.p = PlantBlock(time_block=m.time_block)
+    p.pumps = Pump([1, 2], property_package=m.properties, energy_intensity=INTENSITY)
+    p.tanks = Tank([1, 2], property_package=m.properties)
+
+    first = p.pumps[1].outlet.connect_to(p.tanks[1].inlet)
+    second = p.pumps[2].outlet.connect_to(p.tanks[2].inlet)
+
+    assert first.local_name == "pumps_1_outlet_to_tanks_1_inlet"
+    assert second.local_name == "pumps_2_outlet_to_tanks_2_inlet"
+    assert second.destination is p.tanks[2].inlet
+
+
+# --- unit to resource -----------------------------------------------------------
+
+
+@pytest.mark.unit
+def test_a_resource_end_takes_its_side_from_the_unit_port():
+    m = _connected_plant(task=False)
+    p = m.p
+
+    # an inlet draws from the resource's outlet; an outlet feeds its inlet
+    assert p.pump_inlet_to_raw.source is p.raw.outlet
+    assert p.pump_inlet_to_raw.destination is p.pump.inlet
+    assert p.tank_outlet_to_clean.source is p.tank.outlet
+    assert p.tank_outlet_to_clean.destination is p.clean.inlet
+    assert p.well_outlet_a_to_raw.destination is p.raw.inlet
+
+
+@pytest.mark.unit
+def test_the_resource_or_its_port_either_way_round_give_one_arc():
+    ways = [
+        lambda p: p.pump.inlet.connect_to(p.raw),
+        lambda p: connect(p.raw, p.pump.inlet),
+        lambda p: p.raw.outlet.connect_to(p.pump.inlet),
+        lambda p: p.pump.inlet.connect_to(p.raw.outlet),
+    ]
+    arcs = set()
+    for way in ways:
+        m = _plain_plant()
+        m.p.raw = Resource(property_package=m.properties)
+        arc = way(m.p)
+        arcs.add((arc.parent_block().name, arc.local_name, arc.source.name))
+
+    assert arcs == {("p", "pump_inlet_to_raw", "p.raw.outlet")}
+
+
+@pytest.mark.unit
+def test_a_utility_port_connects_to_its_resource_like_connect_utilities():
+    m = _plain_plant()
+    p = m.p
+    m.electricity_utility = SimpleUtility(resource="electricity")
+    p.electricity = Resource(property_package=m.electricity_utility)
+    p.grid = GridConnection()
+
+    arc = p.pump.utility_electricity.connect_to(p.electricity)
+    added = connect_utilities(p)
+
+    assert arc.local_name == "pump_utility_electricity_to_electricity"
+    assert arc.source is p.electricity.outlet
+    # connect_utilities leaves the hand-wired port alone and wires the rest
+    assert [a.local_name for a in added] == ["grid_utility_electricity_to_electricity"]
+
+
+# --- the RTN works on arcs built with connect_to --------------------------------
+
+
+@pytest.mark.component
+@pytest.mark.needs_highs
+def test_a_plant_wired_with_connect_to_solves_like_one_wired_by_hand():
+    assert _solve(_connected_plant()) == pytest.approx(_solve(_arc_plant()))
+
+
+@pytest.mark.component
+@pytest.mark.needs_highs
+def test_task_ports_move_arcs_built_with_connect_to():
+    m = _connected_plant(ports=True)
+
+    validate_rtn(m)
+    assert m.p.treatment.port_units["pump_inlet"] is m.p.pump.inlet
+    assert m.p.find_component("pump_inlet_to_raw") is None  # moved onto the task
+    assert _solve(m) == pytest.approx(_solve(_arc_plant(ports=True)))
+
+
+# --- mistakes -------------------------------------------------------------------
+
+
+@pytest.mark.unit
+def test_connecting_the_same_ports_twice_asks_for_a_name():
+    m = _plain_plant()
+    m.p.pump.outlet.connect_to(m.p.tank.inlet)
+
+    with pytest.raises(FlexConfigError, match="name="):
+        m.p.pump.outlet.connect_to(m.p.tank.inlet)
+    m.p.pump.outlet.connect_to(m.p.tank.inlet, name="second_line")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("ends", "match"),
+    [
+        (lambda p: (p.pump.outlet, p.tank), "is neither|joins two ports"),
+        (lambda p: (p.pump.outlet, p.pump.outlet), "both ends"),
+        (lambda p: (p.raw, p.raw.inlet), "both resources"),
+    ],
+)
+def test_connect_refuses_ends_it_cant_join(ends, match):
+    m = _plain_plant()
+    m.p.raw = Resource(property_package=m.properties)
+
+    with pytest.raises(FlexConfigError, match=match):
+        connect(*ends(m.p))
+
+
+@pytest.mark.unit
+def test_connect_refuses_ports_on_two_models_and_ends_in_its_arguments():
+    first, second = _plain_plant(), _plain_plant()
+
+    with pytest.raises(FlexConfigError, match="different models"):
+        connect(first.p.pump.outlet, second.p.tank.inlet)
+    with pytest.raises(FlexConfigError, match="sets the arc's ends"):
+        connect(first.p.pump.outlet, first.p.tank.inlet, ports=())
+
+
+@pytest.mark.unit
+def test_a_resource_needs_a_side_when_the_port_has_no_direction():
+    m = _connected_plant(ports=True)
+    p = m.p
+    p.spare = Resource(property_package=m.properties)
+
+    # a task's port records no direction, so the resource's side must be named
+    with pytest.raises(FlexConfigError, match="spare.outlet or"):
+        p.treatment.pump_inlet.connect_to(p.spare)
+
+
+# --- the direction warning ------------------------------------------------------
+
+
+@pytest.mark.unit
+def test_an_arc_out_of_an_inlet_warns():
+    m = _plain_plant()
+
+    with pytest.warns(FlexConnectionWarning, match="runs backwards") as caught:
+        m.p.tank.inlet.connect_to(m.p.pump.outlet)
+
+    assert "'p.tank.inlet' is an inlet and 'p.pump.outlet' is an outlet" in str(
+        caught[0].message
+    )
+    assert caught[0].filename == __file__  # points at the caller's line
+
+
+@pytest.mark.unit
+def test_a_resource_side_against_the_unit_port_warns():
+    m = _plain_plant()
+    m.p.raw = Resource(property_package=m.properties)
+
+    with pytest.warns(FlexConnectionWarning, match="is an inlet"):
+        m.p.pump.inlet.connect_to(m.p.raw.inlet)
+
+
+@pytest.mark.unit
+def test_arcs_the_right_way_or_undirected_do_not_warn():
+    m = _plain_plant()
+    m.p.raw = Resource(property_package=m.properties)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", FlexConnectionWarning)
+        m.p.pump.outlet.connect_to(m.p.tank.inlet)
+        m.p.tank.outlet.connect_to(m.p.pump.inlet, directed=False)
+        m.p.pump.inlet.connect_to(m.p.raw)

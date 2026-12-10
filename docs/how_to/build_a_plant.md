@@ -1,21 +1,30 @@
 # Build a plant
 
-A flex-pse model builds in one order. **TimeBlock, property package, costing,
-plant, units, arcs, `cost_process()`, objective.** Costing comes *before* the
-units on purpose. `FlexCosting` aggregates power at `cost_process()` time, so
-you can construct it while the plant is still empty. Plant totals are
-deferred for the same reason.
+A flex-pse model builds in one order:
 
-The script below follows exactly this order. A component test runs it on
-every pull request. If a change breaks it, that change breaks the public
-API.
+1. the `TimeBlock`
+2. property packages
+3. costing
+4. the plant and its units
+5. the electricity resource and grid connection
+6. connections between units
+7. `cost_process()`
+8. the objective
+
+Costing comes *before* the units on purpose. `FlexCosting` aggregates power at
+`cost_process()` time, so you can construct it while the plant is still empty. Plant
+totals are deferred for the same reason.
+
+The script below builds the same model as the frozen API script, which a component
+test runs unpatched on every pull request. If a change breaks the frozen script,
+that change breaks the public API. The frozen script still builds its arc with
+Pyomo's `Arc` directly, which keeps working.
 
 ## The imperative path
 
 ```python
 import pyomo.environ as pyo
 from pyomo.environ import units as pyunits
-from pyomo.network import Arc
 import flexops as fo
 
 m = pyo.ConcreteModel()
@@ -37,16 +46,24 @@ m.waterfacility.plant = fo.ConstantEnergyIntensityModel(
     energy_intensity=0.5 * pyunits.kWh / pyunits.m**3,
     costing_package=m.costing,
 )
-m.waterfacility.tank_to_plant = Arc(
-    source=m.waterfacility.tank.outlet, destination=m.waterfacility.plant.inlet
-)
+m.waterfacility.tank.outlet.connect_to(m.waterfacility.plant.inlet)
 m.waterfacility.battery = fo.BatteryModel(
     energy_capacity=1 * pyunits.kWh, costing_package=m.costing
 )
+m.electricity_utility = fo.SimpleUtility(resource="electricity")
+m.waterfacility.electricity = fo.Resource(property_package=m.electricity_utility)
+m.waterfacility.grid = fo.GridConnection()
+fo.connect_utilities(m.waterfacility)
 
 m.costing.cost_process()
 m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
 ```
+
+The plant buys its electricity through `GridConnection`, and
+`connect_utilities` joins it and every unit that draws power to the plant's
+electricity resource. Costing bills the connection's net import, so a plant with no
+`GridConnection` has no electricity cost. A fuel works the same way with a fuel
+resource and a `GasConnection`. See {doc}`../explanation/resources`.
 
 Arc expansion and the solve stay explicit. No library code applies the
 transformation for you.
@@ -62,13 +79,40 @@ After solving, read the **reported** cost, never the raw objective, from
 `m.costing.report_cost(m)`. It returns a categorized breakdown, operating
 against capital, each itemized.
 
+## Connecting units
+
+`tank.outlet.connect_to(plant.inlet)` builds the Pyomo `Arc` from the tank's outlet
+to the plant's inlet, so you never build one by hand. Every port on a flex-pse unit,
+resource, or task has `connect_to`. `fo.connect(a, b)` does the same thing, and also
+works on ports from outside flex-pse. Both return the arc.
+
+- **The arc is placed for you.** It goes on the closest block that holds both units:
+  the plant for two units in one plant, the network for units in two plants, and the
+  model for units in no plant.
+- **The arc is named for you.** It's called `<unit>_<port>_to_<unit>_<port>`, here
+  `tank_outlet_to_plant_inlet`, the same name a config gives that connection. Pass
+  `name="feed"` to choose your own. Connecting the same two ports twice raises a
+  `FlexConfigError` that asks for a name.
+- **Arc options pass through.** Any other keyword, such as `doc="Feed line"`, goes to
+  the `Arc`. `directed=False` builds an undirected arc.
+- **A resource can be either end.** `pump.utility_electricity.connect_to(
+  plant.electricity)` connects the pump to the electricity resource. The port picks
+  the side: a port that draws (an inlet or a utility port) connects from the
+  resource's `outlet`, and any other port to its `inlet`. See
+  {doc}`../explanation/resources`.
+- **A backwards arc warns.** An arc out of an inlet, or into an outlet, raises a
+  `FlexConnectionWarning` that says which end is wrong. Turn it into an error with
+  `warnings.simplefilter("error", FlexConnectionWarning)`.
+
+`connect_to` doesn't expand the arc, and neither does anything else in flex-pse.
+
 ## Bracketing the plant with Feed and Product
 
 Nothing above owns the streams that cross the facility boundary, the raw
 water coming in and the potable water going out. `Feed` and `Product` are
 the two unit models that do. A `Feed` is a source, with zero inlets and N
 named outlets. A `Product` is a sink, with N named inlets and zero outlets.
-Each one meters the total resource crossing the boundary. Each one can bound
+Each one measures the total resource crossing the boundary. Each one can bound
 that resource over time, and each one can price it.
 
 ```python
@@ -85,18 +129,14 @@ m.waterfacility.potable = fo.Product(
     price=-1.20,                      # negative price = revenue
     costing_package=m.costing,
 )
-m.waterfacility.feed_to_tank = Arc(
-    source=m.waterfacility.raw_water.outlet_a,
-    destination=m.waterfacility.tank.inlet,
-)
-m.waterfacility.plant_to_product = Arc(
-    source=m.waterfacility.plant.outlet,
-    destination=m.waterfacility.potable.inlet_a,
-)
+m.waterfacility.raw_water.outlet_a.connect_to(m.waterfacility.tank.inlet)
+m.waterfacility.plant.outlet.connect_to(m.waterfacility.potable.inlet_a)
 ```
 
-The plant **discovers** these the same way it discovers power and fuel. You
-don't register anything. It sums them into `total_feed["raw_water", t]` and
+The plant **discovers** these by reading what each unit registered, the same way it
+finds power (from `registry.power`, thermal power included) and fuel draws (from
+`registry.utility_draws`, leaving out a `GasConnection`, which buys fuel and does
+not burn it). You don't register anything. It sums them into `total_feed["raw_water", t]` and
 `total_product["potable_water", t]`. `resource_name` is the aggregation key,
 and it's independent of the Pyomo block name. Two `Feed` blocks with
 different names give you two rows. Two blocks sharing one `resource_name`
@@ -154,7 +194,7 @@ for t in m.time_block.time_index:
 On the horizon basis there's just one period, so the same rewrite becomes
 `withdrawal_max.set_value(v)` with no index.
 
-An *exact* profile isn't a limit at all. Fix the metered flow with the
+An *exact* profile isn't a limit at all. Fix the measured flow with the
 inherited external dispatch hook instead.
 
 ```python
@@ -172,7 +212,9 @@ independent. Put a `Mixer` upstream if you want a single blended stream.
 Nothing that matters has to live only in imperative code. You can build the
 same model from one version-controlled JSON file. The config twin of the
 script above is `api_freeze_config.json`, and a component test holds the two
-to the same solved objective.
+to the same solved objective. The twin is a 0.2.1 spec, so loading it migrates it to
+the current schema, adding the electricity resource and grid connection (see
+{doc}`../explanation/resources`).
 
 ```python
 m = fo.build_model("api_freeze_config.json")
@@ -234,7 +276,7 @@ network's summed flow.
 
 Linking one plant's product to another's feed needs no new API. `add_link`
 takes any two quantities indexed by time, so you pass a plant total as a
-`Reference` alongside a boundary block's own meter.
+`Reference` alongside a boundary block's own flow.
 
 ```python
 m.campus.add_link(
