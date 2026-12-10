@@ -322,7 +322,14 @@ def desalination() -> pyo.ConcreteModel:
         3 * RATED_FEED * 0.5 * m3_hr,
     )
     post_treatment_recuperation(m, steps=RECUP_STEPS)
-    register_parallel_group([plant.ro[i] for i in plant.trains])
+    # min_uptime is 3, so a per-step status order would drop feasible
+    # schedules. The trains stay one group and order recovery instead, which
+    # desalination() unfixes above, so the ordering binds without copying status.
+    register_parallel_group(
+        [plant.ro[i] for i in plant.trains],
+        variables=["recovery"],
+        order_status=False,
+    )
     add_conditional(plant.ro[0], plant.ro[1], then="on")
 
     set_demand(m, volume=20000.0)
