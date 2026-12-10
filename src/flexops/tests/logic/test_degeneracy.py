@@ -339,8 +339,8 @@ def test_order_status_false_orders_a_degenerate_split_deterministically():
 def _two_pumps(n: int = 6):
     """Two pumps on one time block, each with a status Var.
 
-    Every caller in this module attaches status immediately, so the status
-    Vars come back with the model.
+    The helper attaches status on both pumps, so the status Vars come back
+    with the model.
     """
     m = dummy_time_block(n)
     m.a = Pump(property_package=m.properties)
