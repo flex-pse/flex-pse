@@ -23,7 +23,6 @@ it loads by name.
 ```python
 import pyomo.environ as pyo
 from pyomo.environ import units as pyunits
-from pyomo.network import Arc
 import flexops as fo
 
 m = pyo.ConcreteModel()
@@ -42,9 +41,7 @@ m.waterfacility.plant = fo.ConstantEnergyIntensityModel(
     energy_intensity=0.5 * pyunits.kWh / pyunits.m**3,
     costing_package=m.costing,
 )
-m.waterfacility.tank_to_plant = Arc(
-    source=m.waterfacility.tank.outlet, destination=m.waterfacility.plant.inlet
-)
+m.waterfacility.tank.outlet.connect_to(m.waterfacility.plant.inlet)
 m.waterfacility.battery = fo.BatteryModel(
     energy_capacity=1 * pyunits.kWh, costing_package=m.costing
 )
@@ -56,7 +53,7 @@ m.costing.cost_process()
 m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
 ```
 
-Six things are worth noticing in that script.
+Seven things are worth noticing in that script.
 
 - **The `TimeBlock` is the substrate.** 29 days at 15 minutes gives you 2 784
   discrete time points, an ordered integer set. It's not a DAE. See
@@ -71,6 +68,9 @@ Six things are worth noticing in that script.
   `cost_process()` raises. The tariff bills the
   connection's net import, so the battery's discharge offsets what the plant
   buys. See [resources](../explanation/resources.md).
+- **`connect_to` builds the arc.** `tank.outlet.connect_to(plant.inlet)` adds
+  the Pyomo `Arc` to the plant and names it `tank_outlet_to_plant_inlet`, so you
+  never build one by hand. See [build a plant](../how_to/build_a_plant.md).
 - **Units carry units.** Every physical quantity is a `pyunits` carrying
   expression. Get the dimensions wrong and it fails loudly instead of
   silently rescaling.

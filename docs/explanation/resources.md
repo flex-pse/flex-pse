@@ -63,7 +63,8 @@ to the tasks at the edge of the plant.
 - A **direct arc** joins two units.
 - A **resource arc** joins a task and a resource.
 
-Both are ordinary Pyomo `Arc`s, or a spec's `connections`. You don't mark either
+Both are ordinary Pyomo `Arc`s, built with `connect_to`, or a spec's `connections`.
+You don't mark either
 kind; it is read from what the arc's ends are.
 
 ## Tasks
@@ -79,7 +80,7 @@ plant go through resources.
 
 ```python
 p.pretreat = fo.Task(units=[p.floc, p.filter])
-p.link = Arc(source=p.floc.outlet, destination=p.filter.inlet)
+p.floc.outlet.connect_to(p.filter.inlet)
 ```
 
 A `Task` is built directly on a `PlantBlock`, and every unit in it must be on that
@@ -104,8 +105,12 @@ The element is optional. A spec with no `task` element is as valid as before, an
 
 ### Stream ports and arcs
 
-Units connect to a stream with ordinary Pyomo `Arc`s. A resource's `inlet` is an
-arc's destination and its `outlet` an arc's source. An arc writes an equality with
+Units connect to a stream with Pyomo `Arc`s. Build them with `connect_to`, which
+names and places each arc (see {doc}`../how_to/build_a_plant`): `p.pump.inlet.
+connect_to(p.raw)` connects the resource `raw` to the pump. A resource's `inlet` is
+an arc's destination and its `outlet` an arc's source, and `connect_to` picks the
+side from the unit's port: an inlet connects from the resource's `outlet`, an outlet
+to its `inlet`. An arc writes an equality with
 no conversion, so every state on the resource's port must exist on the far port in
 the same units; anything else is an error when arcs are expanded.
 
@@ -145,10 +150,11 @@ A utility port always connects **from the outlet** of a utility resource, whethe
 the unit takes or supplies:
 
 ```python
-m.plant.pump_power = Arc(
-    source=m.plant.electricity.outlet, destination=m.plant.pump.utility_electricity
-)
+m.plant.pump.utility_electricity.connect_to(m.plant.electricity)
 ```
+
+That builds the arc from `m.plant.electricity.outlet` to the pump's utility port,
+named `pump_utility_electricity_to_electricity`.
 
 Because every draw leaves through the outlet and nothing enters the inlet, the
 resource's balance says the draws sum to zero at every step:
@@ -227,7 +233,7 @@ wires the units and resources that sit in no plant.
 
 - It raises when a unit it would connect draws a utility the plant has two
   resources for, because which one is meant is ambiguous. Connect those units'
-  ports yourself.
+  ports yourself, such as `p.pump.utility_electricity.connect_to(p.east)`.
 - It skips a unit whose draw is fixed at zero, and a unit that draws nothing.
 - Arcs you added yourself are left alone, so explicit wiring wins.
 - Each arc goes on the plant (or the model), named
@@ -247,7 +253,6 @@ The pump's electricity comes from the grid.
 ```python
 import pyomo.environ as pyo
 from pyomo.environ import units as pyunits
-from pyomo.network import Arc
 import flexops as fo
 from flexops.costing import currency_units
 
@@ -278,10 +283,10 @@ p.pump = fo.Pump(
 p.sink = fo.Product(property_package=m.water, min_demand=50 * pyunits.m**3 / pyunits.hr)
 p.grid = fo.GridConnection(max_import=500 * pyunits.kW)
 
-p.well_to_raw = Arc(source=p.well.outlet_a, destination=p.raw.inlet)
-p.raw_to_pump = Arc(source=p.raw.outlet, destination=p.pump.inlet)
-p.pump_to_treated = Arc(source=p.pump.outlet, destination=p.treated.inlet)
-p.treated_to_sink = Arc(source=p.treated.outlet, destination=p.sink.inlet_a)
+p.well.outlet_a.connect_to(p.raw)
+p.pump.inlet.connect_to(p.raw)
+p.pump.outlet.connect_to(p.treated)
+p.sink.inlet_a.connect_to(p.treated)
 fo.connect_utilities(p)  # pump and grid to the electricity outlet
 
 fo.validate_rtn(m)
@@ -418,7 +423,7 @@ building, expanding arcs and costing; only `validate_rtn` complains.
 units) and its `resources`, by name. Each entry is a
 {class}`~flexops.core.resources.GraphResource` with a
 {class}`~flexops.core.resources.ResourceKind`, `stream`, `utility` or `arc`, and its
-edges. For an `Arc` between two tasks, such as `plant.pump_to_tank`, the graph holds a
+edges. For an `Arc` between two tasks, such as `plant.pump_outlet_to_tank_inlet`, the graph holds a
 private resource named after the arc, with one edge for each task. An arc inside one
 `Task` is left out, and so is a task port's link to its unit. A `Task` with task
 ports is one entry of `tasks`, and the edge of each of its resource arcs has the
@@ -473,14 +478,15 @@ In a spec:
 ]}
 ```
 
-In Python, take {ref}`the example above <resources-python-example>` up to its
-arcs, and put a tank between the pump and `plant.treated` in place of
-`p.pump_to_treated`. The pump and the tank are one task, `treatment`:
+In Python, take {ref}`the example above <resources-python-example>` up to, but not
+including, `fo.connect_utilities(p)`, and put a tank between the pump and `plant.treated` in
+place of `p.pump.outlet.connect_to(p.treated)`. The pump and the tank are one task,
+`treatment`:
 
 ```python
 p.tank = fo.Tank(property_package=m.water)
-p.pump_to_tank = Arc(source=p.pump.outlet, destination=p.tank.inlet)  # inside the task
-p.tank_to_treated = Arc(source=p.tank.outlet, destination=p.treated.inlet)
+p.pump.outlet.connect_to(p.tank.inlet)  # inside the task
+p.tank.outlet.connect_to(p.treated)
 p.treatment = fo.Task(units=[p.pump, p.tank])
 fo.connect_utilities(p)
 
@@ -492,13 +498,13 @@ sorted(fo.resource_graph(p).connections(p.treatment))
 ```
 
 `connections` returns a set; `sorted` gives the order shown. `add_task_ports`
-replaces `p.raw_to_pump` and `p.tank_to_treated` with
+replaces `p.pump_inlet_to_raw` and `p.tank_outlet_to_treated` with
 `p.treatment_pump_inlet_to_raw` and `p.treatment_tank_outlet_to_treated`, and the
 pump's default utility arc with `p.treatment_pump_utility_electricity_to_electricity`.
 
 The last line is the task's boundary: it takes from `plant.raw` and
 `plant.electricity` and supplies `plant.treated`, whatever units sit inside. The
-`pump_to_tank` arc is inside the task and isn't part of the boundary.
+`pump_outlet_to_tank_inlet` arc is inside the task and isn't part of the boundary.
 
 The ports add only linear equalities. The model that solves, the objective and the
 bill are the same with and without them.

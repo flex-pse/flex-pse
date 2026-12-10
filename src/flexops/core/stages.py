@@ -1,6 +1,5 @@
 """The ordered build stages build_model runs, and apply_spec."""
 
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -29,6 +28,7 @@ from flexcore.config.spec import (
 )
 from flexcore.exceptions import FlexConfigError
 from flexops import logic
+from flexops.core.connect import claim_arc_name, derive_arc_name
 from flexops.core.extensions import resolve_extension
 from flexops.core.fixing import FixReport, apply_state
 from flexops.core.network_block import NetworkBlock
@@ -763,17 +763,12 @@ def _arc_place(model, conn: Connection, first: str, second: str, tail: str):
     parent = ".".join(shared)
     block = model.find_component(parent) if parent else model
     start = len(parent) + 1 if parent else 0
-    derived = f"{first[start:]}_{conn.port}_to_{second[start:]}{tail}"
-    # Drop indices and {i} so the derived name is a plain Pyomo name.
-    name = conn.name or re.sub(r"\[[^\]]*\]|\{i\}", "", derived).replace(".", "_")
-    if block.find_component(name) is not None:
-        raise FlexConfigError(
-            f"Cannot name the arc {name!r} on {parent or 'the model'!r}: that name "
-            f"is taken. Set an explicit 'name' on the connection {conn.port!r} -> "
-            f"{conn.to!r}.",
-            field="name",
-            value=name,
-        )
+    name = conn.name or derive_arc_name(first[start:], conn.port, second[start:], tail)
+    claim_arc_name(
+        block,
+        name,
+        f"Set an explicit 'name' on the connection {conn.port!r} -> {conn.to!r}.",
+    )
     return block, name
 
 

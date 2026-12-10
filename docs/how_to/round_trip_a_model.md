@@ -39,7 +39,6 @@ level, and the pump is fixed off at the first step.
 ```python
 import pyomo.environ as pyo
 from pyomo.environ import units as pyunits
-from pyomo.network import Arc
 
 import flexops as fo
 from flexops import logic
@@ -64,7 +63,7 @@ m.site.pump = fo.ConstantEnergyIntensityModel(
     energy_intensity=0.5 * pyunits.kWh / pyunits.m**3,
     costing_package=m.costing,
 )
-m.site.tank_to_pump = Arc(source=m.site.tank.outlet, destination=m.site.pump.inlet)
+m.site.tank.outlet.connect_to(m.site.pump.inlet)
 m.site.electricity = fo.Resource(property_package=m.power)
 m.site.grid = fo.GridConnection()
 fo.connect_utilities(m.site)  # the pump and the grid draw from the electricity resource

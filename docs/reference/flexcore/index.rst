@@ -330,6 +330,8 @@ Exceptions
 
 .. autoexception:: FlexResourceWarning
 
+.. autoexception:: FlexConnectionWarning
+
 .. autoexception:: FlexFixWarning
 
 Logging

@@ -43,6 +43,7 @@ from flexcore.config.schema import (
     UnitConfig,
 )
 from flexcore.exceptions import FlexConfigError
+from flexops.core.connect import FlexPort, FlexPortsMixin
 from flexops.core.registration import (
     BoundaryKind,
     BoundaryRecord,
@@ -138,7 +139,7 @@ def _relaxation_domain(value):
 
 
 @declare_process_block_class("OpsBlock")
-class OpsBlockData(UnitModelBlockData):
+class OpsBlockData(FlexPortsMixin, UnitModelBlockData):
     """Base class of every flex-pse unit model (see module docstring)."""
 
     CONFIG = UnitModelBlockData.CONFIG()
@@ -481,7 +482,7 @@ class OpsBlockData(UnitModelBlockData):
             doc=f"What this unit draws of {resource!r} "
             f"({nm.UTILITY_UNITS[kind]}); negative when it supplies it.",
         )
-        port = Port(doc=f"Draw of the utility {resource!r}.")
+        port = FlexPort(doc=f"Draw of the utility {resource!r}.")
         self.add_component(port_name, port)
         port.add(pyo.Reference(holder[:].draw[:, :]), flow_name, rule=stream_flow_rule)
         port._flex_utility = (resource, kind)

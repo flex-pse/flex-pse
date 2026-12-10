@@ -72,6 +72,27 @@ on the model.
    NetworkBlock
    NetworkBlockData
 
+Connecting ports
+----------------
+
+.. currentmodule:: flexops.core.connect
+
+``port.connect_to(other)``, or ``fo.connect(port, other)``, builds the ``Arc``
+between two ports, or between a port and a resource. It puts the arc on the
+closest block holding both ends and names it the way a spec names that
+connection (see :doc:`../../how_to/build_a_plant`). Every port on a flex-pse unit,
+resource, or task is a :class:`FlexPort`, which is where ``connect_to`` comes
+from. Pyomo's own ``Port`` is left alone.
+
+.. autofunction:: connect
+
+.. autoclass:: FlexPort
+   :members: connect_to
+
+.. autoclass:: FlexPortsMixin
+
+.. autofunction:: as_flex_port
+
 Config-driven build
 -------------------
 

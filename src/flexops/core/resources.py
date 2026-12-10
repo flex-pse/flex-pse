@@ -17,6 +17,7 @@ from pyomo.util.check_units import check_units_equivalent
 
 from flexcore import nomenclature as nm
 from flexcore.exceptions import FlexConfigError, FlexResourceWarning
+from flexops.core.connect import FlexPortsMixin
 from flexops.core.plant_block import PlantBlockData
 from flexops.core.task_block import Task, TaskData, join, task_of
 from flexops.core.task_block import _plant_of as _task_plant
@@ -456,7 +457,7 @@ def conserve_flow(port, flow_name: str) -> None:
 
 
 @declare_process_block_class("Resource")
-class ResourceData(UnitModelBlockData):
+class ResourceData(FlexPortsMixin, UnitModelBlockData):
     """A resource node: what enters it equals what leaves it at every step.
 
     A resource has no limits and no price. Where the process meets the outside, a

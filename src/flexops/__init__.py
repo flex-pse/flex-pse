@@ -4,6 +4,7 @@ from importlib.metadata import version as _dist_version
 
 from flexcore.nomenclature import PowerKind
 from flexops.core.build import build_model
+from flexops.core.connect import FlexPort, connect
 from flexops.core.emit import emit_model
 from flexops.core.extensions import extension
 from flexops.core.fixing import FixReport, FixViolation
@@ -82,6 +83,7 @@ __all__ = [
     "FixReport",
     "FixViolation",
     "FlexCosting",
+    "FlexPort",
     "GenericRenewables",
     "GasConnection",
     "GridConnection",
@@ -96,6 +98,7 @@ __all__ = [
     "task_problems",
     "validate_rtn",
     "verify_resources",
+    "connect",
     "connect_utilities",
     "direct_arcs",
     "group_tasks",

@@ -179,7 +179,6 @@ swap a detailed-model flow curve onto `steam_flow_relation`.
 
 ```python
 import pyomo.environ as pyo
-from pyomo.network import Arc
 import flexops as fo
 
 m = pyo.ConcreteModel()
@@ -198,7 +197,7 @@ m.hrsg = fo.Boiler(
     utility_fuel_source="natural_gas",  # duct firing
     heating_values={"natural_gas": 10.5 * pyo.units.kWh / pyo.units.m**3},
 )
-m.flue = Arc(source=m.chp.outlet, destination=m.hrsg.inlet_hot_gas)
+m.chp.outlet.connect_to(m.hrsg.inlet_hot_gas, name="flue")
 
 # duct-firing gas comes from the gas main: a resource, a connection and the boiler's port
 m.gas_utility = fo.SimpleUtility(resource="natural_gas")
