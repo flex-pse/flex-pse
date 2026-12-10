@@ -337,23 +337,24 @@ def test_order_status_false_orders_a_degenerate_split_deterministically():
 
 
 def _two_pumps(n: int = 6):
-    """Two pumps on one time block, with no logic attached yet."""
+    """Two pumps on one time block, each with a status Var.
+
+    Every caller in this module attaches status immediately, so the status
+    Vars come back with the model.
+    """
     m = dummy_time_block(n)
     m.a = Pump(property_package=m.properties)
     m.b = Pump(property_package=m.properties)
-    return m
-
-
-def _statuses(m):
-    """Attach a status on each pump and return the two Vars."""
-    return [add_status(unit, unit.power_electrical, 0.0, 100.0) for unit in (m.a, m.b)]
+    statuses = [
+        add_status(unit, unit.power_electrical, 0.0, 100.0) for unit in (m.a, m.b)
+    ]
+    return m, statuses
 
 
 @pytest.mark.unit
 def test_status_order_refuses_a_minimum_uptime_longer_than_one_step():
     """min_uptime > 1 makes a per-step status order cut feasible schedules."""
-    m = _two_pumps()
-    statuses = _statuses(m)
+    m, statuses = _two_pumps()
     for unit, status in zip((m.a, m.b), statuses, strict=True):
         add_startup_shutdown(unit, status, min_uptime=4)
 
@@ -370,8 +371,7 @@ def test_status_order_refuses_a_minimum_uptime_longer_than_one_step():
 @pytest.mark.unit
 def test_status_order_names_the_unit_with_the_long_minimum_downtime():
     """Only the unit whose minimum exceeds one step is named."""
-    m = _two_pumps()
-    statuses = _statuses(m)
+    m, statuses = _two_pumps()
     add_startup_shutdown(m.b, statuses[1], min_downtime=3)
 
     with pytest.raises(FlexConfigError, match=r"min_down=3.*'b'"):
@@ -381,8 +381,7 @@ def test_status_order_names_the_unit_with_the_long_minimum_downtime():
 @pytest.mark.unit
 def test_startup_shutdown_after_the_group_refuses_a_longer_minimum():
     """The Python API can add the minimum after the group; that raises too."""
-    m = _two_pumps()
-    statuses = _statuses(m)
+    m, statuses = _two_pumps()
     register_parallel_group([m.a, m.b])
 
     with pytest.raises(FlexConfigError, match=r"min_up=4.*'a'"):
@@ -394,8 +393,7 @@ def test_startup_shutdown_after_the_group_refuses_a_longer_minimum():
 @pytest.mark.unit
 def test_minimums_of_one_still_allow_a_status_order():
     """Startup/shutdown with both minimums at 1 adds no cross-step requirement."""
-    m = _two_pumps()
-    statuses = _statuses(m)
+    m, statuses = _two_pumps()
     for unit, status in zip((m.a, m.b), statuses, strict=True):
         add_startup_shutdown(unit, status)
 
@@ -408,8 +406,7 @@ def test_minimums_of_one_still_allow_a_status_order():
 @pytest.mark.unit
 def test_order_status_false_allows_a_minimum_longer_than_one_step():
     """Variable-only ordering does not touch status, so a long minimum stays."""
-    m = _two_pumps()
-    statuses = _statuses(m)
+    m, statuses = _two_pumps()
     for unit, status in zip((m.a, m.b), statuses, strict=True):
         add_startup_shutdown(unit, status, min_uptime=4, min_downtime=2)
 
@@ -432,8 +429,7 @@ def _minimum_uptime_cover(ordered: bool):
     The construction from flex-pse#179. Without a status order the optimum is
     8. Ordering status at every step forces 10.
     """
-    m = _two_pumps(len(_COVER))
-    statuses = _statuses(m)
+    m, statuses = _two_pumps(len(_COVER))
     for unit, status in zip((m.a, m.b), statuses, strict=True):
         add_startup_shutdown(unit, status, min_uptime=4)
     if ordered:
