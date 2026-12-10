@@ -17,6 +17,7 @@ from pyomo.util.check_units import check_units_equivalent
 
 from flexcore import nomenclature as nm
 from flexcore.exceptions import FlexConfigError, FlexResourceWarning
+from flexops.core.connect import FlexPort, FlexPortsMixin
 from flexops.core.plant_block import PlantBlockData
 from flexops.core.task_block import Task, TaskData, task_of
 from flexops.core.task_block import _plant_of as _task_plant
@@ -483,7 +484,7 @@ def conserve_flow(port, flow_name: str) -> None:
 
 
 @declare_process_block_class("Resource")
-class ResourceData(UnitModelBlockData):
+class ResourceData(FlexPortsMixin, UnitModelBlockData):
     """A resource node: what enters it equals what leaves it at every step.
 
     A resource has no limits and no price. Where the process meets the outside, a
@@ -556,7 +557,7 @@ class ResourceData(UnitModelBlockData):
         flow = pyo.Reference(self.state.define_state_vars()[flow_name][:, phase])
         self.flow = flow
         self.flow.fix(0.0)
-        self.connection = Port(doc="Where units draw or supply the utility.")
+        self.connection = FlexPort(doc="Where units draw or supply the utility.")
         self.connection.add(self.flow, nm.UTILITY_FLOW, rule=stream_flow_rule)
         self.balance = pyo.Constraint(
             time_index,
@@ -1243,7 +1244,7 @@ def add_task_ports(model, tasks=None) -> list:
                         units=parse_units(nm.UTILITY_CARRIERS[carrier][1]),
                     )
                     task.add_component(f"{name}_flow", flow)
-                    task_port = Port(doc=f"Draw of {carrier!r} by {port.name!r}.")
+                    task_port = FlexPort(doc=f"Draw of {carrier!r} by {port.name!r}.")
                     task.add_component(name, task_port)
                     task_port.add(flow, nm.UTILITY_FLOW, rule=stream_flow_rule)
                 else:
