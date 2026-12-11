@@ -192,3 +192,32 @@ def test_capex_limit_exists_only_when_a_budget_is_set(model):
     assert pyo.value(budgeted.capex_limit.upper) == pytest.approx(5000.0)
     assert pyo.value(budgeted.capex_limit.body) == pytest.approx(3000.0)
     assert_units_consistent(budgeted)
+
+
+def _study_with_smelter(**construction_options):
+    """Return the shared study with an AluminumSmelter added to its base flowsheet."""
+    base = pump_battery_solar_study().model_dump(by_alias=True)["base"]
+    base["elements"].append(
+        {
+            "kind": "unit",
+            "name": "smelter",
+            "unit_model_class": "AluminumSmelter",
+            "property_package": None,
+            "construction_options": construction_options,
+        }
+    )
+    return pump_battery_solar_study(base=base)
+
+
+@pytest.mark.unit
+def test_a_smelter_with_a_free_start_builds_in_a_design_study():
+    """fix_initial_state=False lets a smelter into a study, as it does a tank."""
+    merged = build_design_model(_study_with_smelter(fix_initial_state=False))
+    assert not merged.horizon[2026, 1].smelter.initial_bath_temperature.fixed
+
+
+@pytest.mark.unit
+def test_a_smelter_with_a_fixed_start_is_refused_in_a_design_study():
+    """The default, a fixed initial state, is refused and the error names it."""
+    with pytest.raises(FlexConfigError, match="smelter.initial_bath_temperature"):
+        build_design_model(_study_with_smelter())

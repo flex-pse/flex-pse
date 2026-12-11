@@ -297,6 +297,31 @@ built as ``SpaceCooling(cop=5.0)``. Both values are placeholders to calibrate.
 
    SpaceCooling
 
+.. currentmodule:: flexops.unit_models.metals.aluminum_smelter
+
+A potline of aluminum reduction cells, with no fluid ports. The decision is the
+cell current, which sets the potline power (a first-order Taylor expansion of
+the cell voltage law, registered as ``power_electrical_relation``), the alumina
+feed (by stoichiometry) and the aluminum output (by Faraday's law), both
+boundary flows, and the bath temperature through a heat balance. The bath
+temperature and the current are bounded by variable bounds; the temperature
+bounds are the model's and do not certify a safe cell. ``fidelity="etp"`` (the
+default) is a one-node backward-Euler energy balance with heat loss through the
+top, side and bottom. ``fidelity="linear"`` is a screening baseline that moves the
+bath temperature with the change in power and is not credible for scheduling.
+Both are linear programs at any time step, with the process parameters fixed and
+the registered relations unswapped. ``fix_initial_state=False`` and ``cyclic``
+work as for ``Tank``, so a smelter can sit in a design study.
+The unit does not limit how fast the current may change; add that with the
+ramp logic.
+
+.. autosummary::
+   :toctree: generated
+   :template: autosummary/unit_model.rst
+   :nosignatures:
+
+   AluminumSmelter
+
 Boundary blocks
 ---------------
 

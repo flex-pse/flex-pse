@@ -53,6 +53,42 @@ def api_freeze_like() -> pyo.ConcreteModel:
     return m
 
 
+# --- aluminum_smelter ---
+
+
+def aluminum_smelter() -> pyo.ConcreteModel:
+    """Two potlines, Linear and ETP (a free, cyclic start), priced over a window."""
+    m = pyo.ConcreteModel(name="aluminum_smelter")
+    m.time_block = fo.TimeBlock(
+        start_date="2025-01-01", end_date="2025-01-01T06:00", time_step=15 * pyunits.min
+    )
+    m.costing = fo.FlexCosting(
+        time_block=m.time_block,
+        energy_prices={"electrical": 0.08 * currency_units("USD") / pyunits.kWh},
+    )
+    m.line = fo.PlantBlock(time_block=m.time_block)
+    m.line.linear = fo.AluminumSmelter(
+        fidelity="linear",
+        n_cells=20,
+        linear_response_time=2 * pyunits.hr,
+        initial_current=480 * pyunits.kA,
+        costing_package=m.costing,
+    )
+    m.line.etp = fo.AluminumSmelter(
+        n_cells=20,
+        rated_current=400 * pyunits.kA,
+        min_current_fraction=0.8,
+        initial_bath_temperature=(960 + 273.15) * pyunits.K,
+        bath_gas_resistance=2.0e-3 * pyunits.K / pyunits.W,
+        fix_initial_state=False,
+        cyclic=True,
+        costing_package=m.costing,
+    )
+    m.costing.cost_process()
+    m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
+    return m
+
+
 # --- battery_status ---
 
 
@@ -930,6 +966,7 @@ def units_on_model() -> pyo.ConcreteModel:
 
 
 CASES = {
+    "aluminum_smelter": (aluminum_smelter, False, "unit"),
     "api_freeze_like": (api_freeze_like, True, "unit"),
     "battery_status": (battery_status, False, "unit"),
     "datacenter": (datacenter, False, "unit"),

@@ -43,6 +43,24 @@ def test_unit_tables_pump():
 
 
 @pytest.mark.unit
+def test_unit_tables_aluminum_smelter_cover_both_fidelities():
+    """The smelter's tables list the balance of each fidelity."""
+    from flexops.unit_models import AluminumSmelter
+
+    tables = flexdoc.collect_unit_tables(AluminumSmelter)
+
+    balances = [
+        row[1]
+        for row in tables["constraints"][1:]
+        if row[0] == "bath_temperature_balance"
+    ]
+    assert any(text.startswith("etp:") for text in balances)
+    assert any(text.startswith("linear:") for text in balances)
+    names = [row[0] for row in tables["variables"][1:]]
+    assert len(names) == len(set(names))
+
+
+@pytest.mark.unit
 def test_config_table_flowsheet_spec():
     """FlowsheetSpec's field rows include schema_version and its description."""
     rows = flexdoc.collect_config_table(FlowsheetSpec)
