@@ -125,7 +125,7 @@ better.
 | {math}`r` | ohmic slope, {math}`V = E + r I` | V/kA | parameter | `cell_voltage_slope` |
 | {math}`P[t]` | electrical power of the whole potline | kW | derived | `power_electrical[t]` |
 | {math}`F`, {math}`z` | Faraday constant, electrons per aluminum atom | C/mol, – | constants | – |
-| {math}`M_{Al}`, {math}`M_{Al_2O_3}` | molar masses | kg/mol | constants | – |
+| {math}`M_{Al}`, {math}`M_{Al_2O_3}` | molar masses | g/mol | constants | – |
 | {math}`\eta` | Faradaic efficiency (the current efficiency) | – | parameter | `faradaic_efficiency_aluminum` (option `faradaic_efficiency`) |
 | {math}`\dot n_e[t]` | electron flow through the potline, {math}`n_c I[t] / F` | mol/s | derived | `electron_flow[t]` |
 | {math}`\dot m_{Al}[t]` | aluminum production, whole potline (a mass rate) | kg/h | derived | `production_aluminum[t]` |

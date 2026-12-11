@@ -1,6 +1,8 @@
-"""Closed-form relations of the aluminum reduction cell (plain floats, no Pyomo).
+"""Constants and closed-form relations of the aluminum reduction cell.
 
-Compositions are in wt.%, temperatures in K, resistances in K/W.
+The physical constants carry Pyomo units, as in ``Electrolyzer``. The functions take
+and return plain floats: compositions in wt.%, temperatures in K, resistances in
+K/W, and other quantities in the units their arguments name.
 
 ``AluminumSmelter`` uses these to give its thermal parameters defaults that are
 consistent with each other: the thermal resistances of the reference cell are the
@@ -19,12 +21,19 @@ References:
 
 from typing import NamedTuple
 
+import pyomo.environ as pyo
+from pyomo.environ import units as pyunits
+
+# A plain float: Pyomo units do not handle the offset between degC and K in
+# expressions, so the defaults convert with it by hand.
 KELVIN_OFFSET = 273.15
 
-FARADAY = 96485.0  # C/mol
+# The values of the authors' reference code (``matlab/Setup_base.m``, lines 149
+# to 152), not CODATA: Electrolyzer's 96485.33212 C/mol differs by 3.4e-6.
+FARADAY = 96485.0 * pyunits.C / pyunits.mol
 ELECTRONS_PER_ALUMINUM = 3
-MOLAR_MASS_ALUMINUM = 26.98e-3  # kg/mol
-MOLAR_MASS_ALUMINA = 101.96e-3  # kg/mol
+MOLAR_MASS_ALUMINUM = 26.98 * pyunits.g / pyunits.mol
+MOLAR_MASS_ALUMINA = 101.96 * pyunits.g / pyunits.mol
 
 # Bath composition of the reference cell, wt.% (paper Table II). LiF is part of the
 # composition but does not enter the liquidus correlation.
@@ -103,16 +112,18 @@ def cell_heat_loss(
     Returns:
         The heat loss, W.
     """
-    input_w = (emf_v + voltage_slope_v_per_ka * current_ka) * current_ka * 1e3
-    aluminum_kg_per_s = (
-        current_ka
-        * 1e3
-        * faradaic_efficiency
+    current = current_ka * pyunits.kA
+    voltage = (emf_v + voltage_slope_v_per_ka * current_ka) * pyunits.V
+    aluminum = (
+        faradaic_efficiency
+        * current
         * MOLAR_MASS_ALUMINUM
         / (ELECTRONS_PER_ALUMINUM * FARADAY)
     )
-    reaction_w = reaction_heat_kwh_per_kg * 3600e3 * aluminum_kg_per_s
-    return input_w - reaction_w
+    reaction = reaction_heat_kwh_per_kg * pyunits.kWh / pyunits.kg * aluminum
+    input_w = pyunits.convert(voltage * current, pyunits.W)
+    reaction_w = pyunits.convert(reaction, pyunits.W)
+    return float(pyo.value(input_w - reaction_w))
 
 
 class SteadyStateResistances(NamedTuple):

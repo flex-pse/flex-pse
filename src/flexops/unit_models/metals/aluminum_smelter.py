@@ -1033,9 +1033,9 @@ class AluminumSmelterData(OpsBlockData):
         if cfg.fidelity is SmelterFidelity.ETP:
             self.register_relation(self.power_electrical_relation, power)
 
-        faraday = corr.FARADAY * pyunits.C / pyunits.mol
+        faraday = corr.FARADAY
         electrons = corr.ELECTRONS_PER_ALUMINUM
-        aluminum_molar_mass = corr.MOLAR_MASS_ALUMINUM * pyunits.kg / pyunits.mol
+        aluminum_molar_mass = corr.MOLAR_MASS_ALUMINUM
 
         # As in Electrolyzer, the charge through the cells is an Expression, and
         # each product's rate follows from it by Faraday's law. The current of this
@@ -1091,7 +1091,7 @@ class AluminumSmelterData(OpsBlockData):
         )
         def alumina_feed_balance(b, t):
             return b.alumina_feed[t] == b.production_aluminum[t] * (
-                corr.MOLAR_MASS_ALUMINA / (2 * corr.MOLAR_MASS_ALUMINUM)
+                pyo.value(corr.MOLAR_MASS_ALUMINA / (2 * corr.MOLAR_MASS_ALUMINUM))
             )
 
         # Products are registered as outputs, as Electrolyzer does for its gas
