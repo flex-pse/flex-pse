@@ -55,7 +55,6 @@ from flexops.core.sources import resolve_model_sources
 from flexops.core.time_block import find_time_block
 from flexops.costing import FlexCosting
 from flexops.properties import PROPERTY_PACKAGES
-from flexops.properties.simple_utility import SimpleUtilityData
 from flexops.surrogates import is_registered
 from flexops.surrogates.base import log_parameter_state
 
@@ -504,13 +503,7 @@ def _unit_element(unit, name: str, packages: dict, costings: dict) -> UnitElemen
                 "it can't be written to a spec.",
                 field=f"{name}.{field}",
             )
-        # 'auto' never picks a utility package, so don't count those
-        candidates = [
-            other
-            for other in named.values()
-            if not isinstance(other, SimpleUtilityData)
-        ]
-        return AUTO if len(candidates) == 1 else matches[0]
+        return AUTO if len(named) == 1 else matches[0]
 
     io_variables = [
         {

@@ -17,6 +17,7 @@ from flexops.logic import add_degradation
 from flexops.logic.status import RollingStateKind
 from flexops.surrogates.multilinear import MultilinearSurrogate
 from flexops.testing import dummy_time_block
+from flexops.tests.fixtures.utility_units import add_grid
 
 _N = 6
 _DT_HR = 0.25  # dummy_time_block is 15-minute resolution
@@ -319,6 +320,7 @@ def test_variation_registers_its_history_as_rolling_state():
 def test_costing_registers_the_billed_series_as_a_scalar_cost():
     """With a costing package the billable amount enters opex, per unit."""
     m, unit = _unit()
+    add_grid(m, expand=False)
     usd = currency_units("USD")
     m.costing = FlexCosting(
         time_block=m.time_block, energy_prices={"electrical": 0.1 * usd / pyunits.kWh}
@@ -340,6 +342,7 @@ def test_costing_registers_the_billed_series_as_a_scalar_cost():
 def test_costing_after_cost_process_raises():
     """A scalar cost registered after cost_process would be silently unbilled."""
     m, unit = _unit()
+    add_grid(m, expand=False)
     usd = currency_units("USD")
     m.costing = FlexCosting(
         time_block=m.time_block, energy_prices={"electrical": 0.1 * usd / pyunits.kWh}

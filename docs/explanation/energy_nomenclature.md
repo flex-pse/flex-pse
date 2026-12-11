@@ -65,7 +65,7 @@ Rules:
 
 ## Fuel is a volume, not a power
 
-A combustible fuel is measured and billed on **volume**, so `FUEL_USAGE`
+A metered fuel is measured and billed on **volume**, so `FUEL_USAGE`
 is a volumetric flow in m³/hr, and deliberately not a
 {class}`~flexcore.nomenclature.PowerKind`. A unit that burns fuel registers
 that flow with
@@ -77,8 +77,10 @@ the flow as a draw, and the unit connects it to the plant's resource for that
 fuel. FlexCosting bills a fuel where it crosses the plant boundary: the sum of
 the `net_import` of that fuel's `GasConnection` units becomes
 `aggregate_fuel_usage[t, fuel]`, and that volume series goes to EECO's gas leg.
-A fuel with no `GasConnection` is made on site and isn't billed. See
-{doc}`resources`.
+Natural gas is the only metered fuel, so `register_fuel_usage` accepts no
+other name. A fuel made on site, like biogas, is a material stream on a
+{class}`~flexops.properties.simple_resource.SimpleResource` and is never billed.
+See {doc}`resources`.
 
 flex-pse applies **no heating value** anywhere. If a tariff prices gas on
 an energy basis, converting volume to energy is EECO's job. It applies its

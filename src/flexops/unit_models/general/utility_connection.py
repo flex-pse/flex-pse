@@ -17,8 +17,23 @@ from flexcore import nomenclature as nm
 from flexcore.config.schema import UnitCommitmentConfig
 from flexcore.exceptions import FlexConfigError
 from flexops.core.ops_block import OpsBlockData
+from flexops.core.registration import BoundaryKind
 from flexops.core.units import parse_units
 from flexops.unit_models.base._boundary import add_time_limits
+
+
+def _fuel_carrier(value) -> nm.UtilityCarrier:
+    """Return ``value`` as a fuel carrier, or raise naming the ones flex-pse meters."""
+    metered = nm.carriers_of_kind(nm.UtilityKind.FUEL)
+    if value not in metered:
+        raise FlexConfigError(
+            f"GasConnection can only buy {', '.join(repr(str(c)) for c in metered)}, "
+            f"got {value!r}. A fuel made on site is a material stream, not a "
+            "metered utility.",
+            field="fuel",
+            value=value,
+        )
+    return nm.UtilityCarrier(value)
 
 
 def _limit_config(sense: str, quantity: str, hint: str) -> ConfigValue:
@@ -41,14 +56,11 @@ class UtilityConnectionData(OpsBlockData):
     unit supplies ``net_import`` to the utility's resource through its
     ``utility_<name>`` port, so it connects to that resource like any other unit
     on it. A subclass sets ``kind`` and ``prefix``, and says which utility
-    it carries in :meth:`utility_name`.
+    it carries in :attr:`utility_name`.
     """
 
-    trades_utility = True
     allows_status_element = False
 
-    #: What the utility carries, which fixes its units (kW or m³/hr).
-    kind: ClassVar[nm.UtilityKind]
     #: Prefix of the import and export variables' names.
     prefix: ClassVar[str]
 
@@ -68,35 +80,28 @@ class UtilityConnectionData(OpsBlockData):
         _limit_config("upper", "the export", " (the most the outside will take)"),
     )
 
-    def utility_name(self) -> str:
-        """Return the name of the utility this unit trades.
-
-        Raises:
-            NotImplementedError: On this base class.
-        """
+    @property
+    def utility_name(self) -> nm.UtilityCarrier:
+        """The carrier this unit trades."""
         raise NotImplementedError
 
     def build(self) -> None:
         """Build the import and export, their limits, and the utility port."""
         super().build()
         tb = self._find_time_block()
-        units = parse_units(nm.UTILITY_UNITS[self.kind])
-        name = self.utility_name()
-        if not name:
-            raise FlexConfigError(
-                f"{self.name!r} needs the name of the utility it trades.",
-                field="fuel",
-                value=name,
-            )
+        name = self.utility_name
+        kind, carrier_units = nm.UTILITY_CARRIERS[name]
+        units = parse_units(carrier_units)
         imported = pyo.Var(
             tb.time_index,
             bounds=(0.0, None),
             initialize=0.0,
             units=units,
-            doc=f"What the plant buys of {name!r} ({nm.UTILITY_UNITS[self.kind]}).",
+            doc=f"What the plant buys of {name.value!r} ({carrier_units}).",
         )
         self.add_component(f"{self.prefix}_import", imported)
         self.register_io_variable(imported, role="output")
+        self.register_boundary_flow(imported, resource=name, kind=BoundaryKind.FEED)
         add_time_limits(
             self,
             imported,
@@ -110,10 +115,11 @@ class UtilityConnectionData(OpsBlockData):
             bounds=(0.0, None),
             initialize=0.0,
             units=units,
-            doc=f"What the plant sells of {name!r} ({nm.UTILITY_UNITS[self.kind]}).",
+            doc=f"What the plant sells of {name.value!r} ({carrier_units}).",
         )
         self.add_component(f"{self.prefix}_export", exported)
         self.register_io_variable(exported, role="output")
+        self.register_boundary_flow(exported, resource=name, kind=BoundaryKind.PRODUCT)
         add_time_limits(
             self,
             exported,
@@ -131,9 +137,9 @@ class UtilityConnectionData(OpsBlockData):
         self.utility_draw = pyo.Expression(
             tb.time_index,
             rule=lambda b, t: -b.net_import[t],
-            doc=f"This unit's draw on its {name!r} port: minus its net import.",
+            doc=f"This unit's draw on its {name.value!r} port: minus its net import.",
         )
-        self._add_utility_draw(name, self.kind, self.utility_draw)
+        self._add_utility_draw(name, self.utility_draw)
 
     @property
     def imported(self):
@@ -171,13 +177,9 @@ class GridConnectionData(UtilityConnectionData):
         ... )
     """
 
-    kind = nm.UtilityKind.POWER
     prefix = "grid"
     supplies_power = True
-
-    def utility_name(self) -> str:
-        """Return ``"electricity"``."""
-        return nm.ELECTRICITY_RESOURCE
+    utility_name = nm.UtilityCarrier.ELECTRICITY
 
 
 @declare_process_block_class("GasConnection")
@@ -207,21 +209,27 @@ class GasConnectionData(UtilityConnectionData):
         ... )
     """
 
-    kind = nm.UtilityKind.FUEL
     prefix = "gas"
 
     CONFIG = UtilityConnectionData.CONFIG()
+    CONFIG.get("max_export").set_default_value(0 * parse_units("m^3/hr"))
     CONFIG.declare(
         "fuel",
         ConfigValue(
-            default="natural_gas",
+            default=nm.UtilityCarrier.NATURAL_GAS,
             domain=str,
-            description="Name of the fuel bought, e.g. 'natural_gas'. It names the "
-            "fuel's resource and the units' utility_<fuel> ports, and is the key "
-            "the fuel is priced under in FlexCosting.",
+            description="Name of the fuel bought: a metered fuel carrier, today "
+            "'natural_gas'. It names the fuel's resource and the units' "
+            "utility_<fuel> ports, and is the key the fuel is priced under in "
+            "FlexCosting.",
         ),
     )
 
-    def utility_name(self) -> str:
-        """Return the fuel's name."""
-        return self.config.fuel
+    @property
+    def utility_name(self) -> nm.UtilityCarrier:
+        """The fuel this unit buys.
+
+        Raises:
+            FlexConfigError: If ``fuel`` is not a fuel flex-pse meters.
+        """
+        return _fuel_carrier(self.config.fuel)

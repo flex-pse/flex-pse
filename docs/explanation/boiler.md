@@ -201,8 +201,7 @@ m.hrsg = fo.Boiler(
 m.flue = Arc(source=m.chp.outlet, destination=m.hrsg.inlet_hot_gas)
 
 # duct-firing gas comes from the gas main: a resource, a connection and the boiler's port
-m.gas_utility = fo.SimpleUtility(resource="natural_gas")
-m.natural_gas = fo.Resource(property_package=m.gas_utility)
+m.natural_gas = fo.Resource(carrier="natural_gas")
 m.gas_main = fo.GasConnection(fuel="natural_gas")
 fo.connect_utilities(m)  # hrsg and gas_main to the resource's outlet
 ```

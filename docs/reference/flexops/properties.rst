@@ -31,18 +31,18 @@ variables (``flow_vol``, ``pressure``, ``temperature``).
    SimpleGasFlowData
    SimpleGasStateBlockData
 
-.. currentmodule:: flexops.properties.simple_utility
+.. currentmodule:: flexops.properties.simple_resource
 
-``SimpleUtility`` names a utility resource, like electricity or a fuel. Its kind fixes
-the flow's name and units everywhere in flex-pse: ``power`` in kW, or
-``fuel_volume_flow`` in m³/hr. A :class:`~flexops.core.resources.Resource` built on
-one connects by Arcs to units' ``utility_<name>`` ports. :class:`UtilityUnits` holds
-the units for a variable that connects. See :doc:`/explanation/resources`.
+``SimpleResource`` is a stream with one flow and no other states, such as on-site
+biogas, steam or hydrogen. It takes the stream's ``resource`` name and its flow
+``units``. Metered electricity and natural gas need no package: a
+:class:`~flexops.core.resources.Resource` takes ``carrier=`` instead. See
+:doc:`/explanation/resources`.
 
 .. autosummary::
    :toctree: generated
    :nosignatures:
 
-   SimpleUtility
-   SimpleUtilityData
-   UtilityUnits
+   SimpleResource
+   SimpleResourceData
+   SimpleResourceStateBlockData

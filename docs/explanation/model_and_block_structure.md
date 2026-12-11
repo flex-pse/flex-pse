@@ -21,7 +21,7 @@ kinds.
 ```
 ConcreteModel
 ├── TimeBlock                      the discrete-time substrate (exactly one)
-├── <PropertyPackage>              a parameter block (SimpleAqueousFlow, SimpleUtility, …)
+├── <PropertyPackage>              a parameter block (SimpleAqueousFlow, SimpleResource, …)
 ├── <resource> : Resource          a node units connect to (a stream, or a utility)
 └── <unit>  : OpsBlock             one per process unit
     ├── power_electrical[t]        base power Var(s), kW, indexed by time

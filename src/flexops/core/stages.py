@@ -383,6 +383,8 @@ def _pairs(model, ctx: BuildContext, first: str, second: str) -> list[tuple]:
 
 def _resource(model, element):
     """Return the Resource block a resource element describes."""
+    if element.carrier is not None:
+        return Resource(carrier=element.carrier)
     return Resource(property_package=model.find_component(element.property_package))
 
 
@@ -765,7 +767,8 @@ def _build_node_connection(
         ctx: The shared build context.
 
     Raises:
-        FlexConfigError: If the port is missing, or the arc's name is taken.
+        FlexConfigError: If the port is missing or has no registered flow direction,
+            or the arc's name is taken.
     """
     node = model.find_component(conn.to)
     block, name = _arc_place(model, conn, unit_name, conn.to, "")
@@ -773,7 +776,15 @@ def _build_node_connection(
 
     def ends(member):
         port = _port(model, ctx, unit_name, f"{member.name}.{conn.port}")
-        if member._io_registry.port_coeffs[conn.port] < 0:
+        coeffs = member._io_registry.port_coeffs
+        if conn.port not in coeffs:
+            raise FlexConfigError(
+                f"{unit_name!r} has no flow direction registered for port "
+                f"{conn.port!r}, so it cannot connect to {conn.to!r}.",
+                field="port",
+                value=conn.port,
+            )
+        if coeffs[conn.port] < 0:
             return {"source": node.outlet, "destination": port}
         return {"source": port, "destination": node.inlet}
 

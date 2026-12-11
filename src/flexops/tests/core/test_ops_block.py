@@ -37,6 +37,7 @@ from flexops.core.registration import (
     iter_io_registry,
     iter_swapped_relations,
 )
+from flexops.core.resources import utility_of_port
 from flexops.core.time_block import TimeBlock
 from flexops.properties.simple_aqueous import SimpleAqueousFlow
 from flexops.surrogates import MultilinearSurrogate
@@ -626,8 +627,26 @@ def test_register_fuel_usage(dummy_model):
 
     assert unit._io_registry.utility_draws["natural_gas"] == [usage]
     port = unit.utility_natural_gas
-    assert port._flex_utility == ("natural_gas", nm.UtilityKind.FUEL)
+    assert utility_of_port(port) == nm.UtilityCarrier.NATURAL_GAS
     assert set(port.vars) == {nm.UTILITY_FLOWS[nm.UtilityKind.FUEL]}
+
+
+@pytest.mark.unit
+def test_register_fuel_usage_refuses_a_fuel_flex_pse_does_not_meter(dummy_model):
+    """On-site fuel is a material stream, not a utility: biogas has no meter."""
+    unit = dummy_model.unit
+    usage = pyo.Var(
+        dummy_model.time_block.time_index,
+        initialize=0.0,
+        units=pyunits.m**3 / pyunits.hr,
+    )
+    unit.add_component("biogas_flow", usage)
+
+    with pytest.raises(FlexConfigError, match="biogas") as excinfo:
+        unit.register_fuel_usage(usage, fuel_name="biogas")
+
+    assert "natural_gas" in str(excinfo.value)
+    assert excinfo.value.field == "fuel_name"
 
 
 @pytest.mark.unit

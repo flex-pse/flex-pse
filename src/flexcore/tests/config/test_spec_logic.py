@@ -251,24 +251,26 @@ def test_resource_kind_builds_with_the_topology():
     assert KINDS["resource"] == ("topology", False)
 
 
-def fuel():
-    """Return a utility property package element."""
-    return {
-        "kind": "property_package",
-        "name": "fuel",
-        "property_class": "SimpleUtility",
-        "options": {"resource": "natural_gas"},
-    }
-
-
 @pytest.mark.unit
 def test_resource_must_name_a_property_package_element():
     rejects(spec_dict(plant(), resource(property_package="oil")), "oil")
 
 
 @pytest.mark.unit
-def test_auto_package_of_a_unit_skips_utility_packages():
-    accepts(pump(), fuel(), resource(property_package="fuel"))
+def test_resource_may_name_a_metered_carrier_instead_of_a_package():
+    carrier = {"kind": "resource", "name": "p.gas", "carrier": "natural_gas"}
+    accepts(pump(), carrier)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "fields",
+    [{"carrier": "steam"}, {"carrier": "electricity", "property_package": "x"}],
+)
+def test_resource_rejects_an_unknown_carrier_or_both_a_carrier_and_a_package(fields):
+    rejects(
+        spec_dict(plant(), {"kind": "resource", "name": "p.gas", **fields}), "carrier"
+    )
 
 
 @pytest.mark.unit

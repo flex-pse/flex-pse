@@ -17,7 +17,6 @@ from flexcore.config.spec import SCHEMA_VERSION, SurrogateElement
 from flexcore.exceptions import FlexConfigError, FlexEmitWarning
 from flexops import apply_spec, build_model, emit_model, logic
 from flexops.core.compare import assert_models_equivalent
-from flexops.core.resources import _utility_ports
 from flexops.core.stages import INTENSITY_PARAMETER
 from flexops.costing import currency_units, load_tariff
 from flexops.surrogates import MultilinearSurrogate
@@ -51,7 +50,7 @@ def base_model(n_hours: int = 3, **costing_options) -> pyo.ConcreteModel:
 def emit_quietly(model, **kwargs):
     """Process costing as build_model does, then emit; fail on any FlexEmitWarning."""
     if model.costing.find_component("aggregate_operating_cost") is None:
-        if any(True for _ in _utility_ports(model)):
+        if model.p.component("grid") is None:
             add_grid(model.p)
         model.costing.cost_process()
     with warnings.catch_warnings():
@@ -88,10 +87,7 @@ def test_emits_time_package_costing_plant_and_units():
         "2025-01-01T03:00",
         "1 h",
     )
-    assert set(elements(spec, "property_package")) == {
-        "properties",
-        "electricity_utility",
-    }
+    assert set(elements(spec, "property_package")) == {"properties"}
     assert elements(spec, "costing")["costing"].energy_prices["electrical"].units == (
         "USD/kWh"
     )
@@ -118,7 +114,7 @@ def test_emits_units_on_the_model_and_in_a_network():
 
     assert set(elements(spec, "network")) == {"net"}
     assert set(elements(spec, "plant")) == {"p", "net.a"}
-    assert set(elements(spec, "unit")) == {"root_tank", "net.a.tank"}
+    assert set(elements(spec, "unit")) == {"root_tank", "net.a.tank", "p.grid"}
 
 
 @pytest.mark.unit

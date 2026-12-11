@@ -43,7 +43,6 @@ from flexops.costing import (
 )
 from flexops.costing import opex as opex_mod
 from flexops.properties.simple_aqueous import SimpleAqueousFlow
-from flexops.properties.simple_utility import SimpleUtility
 from flexops.tests.fixtures.utility_units import GasBurner, Load
 from flexops.unit_models import GasConnection, GridConnection, Pump, Tank
 
@@ -175,8 +174,7 @@ def _add_utility(m, name: str, connection) -> None:
     Units sit on the model here, not in a plant, so the resource does too.
     """
     if m.component(name) is None:
-        m.add_component(f"{name}_utility", SimpleUtility(resource=name))
-        m.add_component(name, Resource(property_package=m.component(f"{name}_utility")))
+        m.add_component(name, Resource(carrier=name))
         m.add_component(f"{name}_main", connection)
     connect_utilities(m)
 
@@ -223,7 +221,11 @@ def _add_fuel_usage(m, fuel_name: str, values: dict[int, float], *, tag: str = "
     """
     burner = GasBurner(fuel_name=fuel_name)
     m.add_component(f"burner_{fuel_name}{tag}", burner)
-    _add_utility(m, fuel_name, GasConnection(fuel=fuel_name))
+    _add_utility(
+        m,
+        fuel_name,
+        GasConnection(fuel=fuel_name, max_export=1e3 * pyunits.m**3 / pyunits.hr),
+    )
     var = burner.component(f"{nm.FUEL_USAGE}_{fuel_name}")
     main = m.component(f"{fuel_name}_main")
     for t, val in values.items():
@@ -475,18 +477,18 @@ def test_power_units_normalized():
 def test_fuel_usage_units_normalized():
     """A fuel flow in L/min reaches its port in m3/hr; a non-volumetric flow raises."""
     m = _time_model()
-    m.burner = GasBurner(fuel_name="gas")
+    m.burner = GasBurner(fuel_name="natural_gas")
     m.burner.litres = pyo.Var(
         m.time_block.time_index, initialize=1000.0, units=pyunits.L / pyunits.min
     )
-    m.burner.register_fuel_usage(m.burner.litres, fuel_name="gas")
+    m.burner.register_fuel_usage(m.burner.litres, fuel_name="natural_gas")
     # 1000 L/min = 60 m^3/hr, added to the burner's own (zero) usage.
-    draw = m.burner.utility_gas_draw.draw[0, nm.UTILITY_PHASE]
+    draw = m.burner.utility_natural_gas_draw[0]
     assert pyo.value(draw) == pytest.approx(60.0)
 
     m.burner.kw = pyo.Var(m.time_block.time_index, units=pyunits.kW)
     with pytest.raises(FlexConfigError, match="can't be converted"):
-        m.burner.register_fuel_usage(m.burner.kw, fuel_name="gas")
+        m.burner.register_fuel_usage(m.burner.kw, fuel_name="natural_gas")
 
 
 @pytest.mark.unit
@@ -517,7 +519,7 @@ def test_fuel_usage_aggregated_and_billed():
 def _tariff_and_fuel_model():
     """A tariff-priced model with one EECO electric leg and one EECO fuel leg."""
     m = _pump_tank_costing(tariff=_two_utility_tariff(), run_cost_process=False)
-    _add_fuel_usage(m, "gas", {t: 10.0 for t in range(24)})
+    _add_fuel_usage(m, "natural_gas", {t: 10.0 for t in range(24)})
     m.costing.cost_process()
     return m
 
@@ -531,7 +533,7 @@ def test_eeco_normalization_vars_are_dimensionless():
         opex.eeco_aggregate_electrical_power[0], pyunits.dimensionless
     )
     assert_units_equivalent(
-        opex.fuel_gas.eeco_aggregate_fuel_usage[0], pyunits.dimensionless
+        opex.fuel_natural_gas.eeco_aggregate_fuel_usage[0], pyunits.dimensionless
     )
 
 
@@ -831,19 +833,19 @@ def test_flat_fuel_price_with_tariff_electricity():
     """A fuel priced flat and electricity priced by tariff bill on separate legs."""
     m = _pump_tank_costing(
         tariff=_two_utility_tariff(),
-        energy_prices={"gas": 0.25 * _USD / pyunits.m**3},
+        energy_prices={"natural_gas": 0.25 * _USD / pyunits.m**3},
         run_cost_process=False,
     )
-    _add_fuel_usage(m, "gas", {t: 10.0 for t in range(24)})
+    _add_fuel_usage(m, "natural_gas", {t: 10.0 for t in range(24)})
     m.costing.cost_process()
     _set_power(m, {t: 100.0 for t in range(24)})
     _propagate(m.costing)
 
     # The flat leg is a native constraint, so it propagates without a solver:
     # 24 h x 10 m3/hr x $0.25/m3 = $60.00 (not the tariff's $0.50/m3).
-    assert pyo.value(m.costing.opex.fuel_cost_gas) == pytest.approx(60.0)
+    assert pyo.value(m.costing.opex.fuel_cost_natural_gas) == pytest.approx(60.0)
     # A flat-priced fuel has no EECO sub-block, so no normalization Var either.
-    assert m.costing.opex.find_component("fuel_gas") is None
+    assert m.costing.opex.find_component("fuel_natural_gas") is None
     # The EECO leg's in-objective cost is built from EECO's own Vars, which have
     # no eq_ sibling to propagate through, so read the tariff leg post-hoc:
     # 24 h x 100 kW x $0.10/kWh = $240.00.
@@ -903,15 +905,15 @@ def test_bare_fuel_price_infers_per_cubic_meter():
     """A bare number prices a fuel in currency/m3, the metered quantity."""
     m = _pump_tank_costing(
         tariff=_two_utility_tariff(),
-        energy_prices={"gas": 0.25},
+        energy_prices={"natural_gas": 0.25},
         run_cost_process=False,
     )
-    _add_fuel_usage(m, "gas", {t: 10.0 for t in range(24)})
+    _add_fuel_usage(m, "natural_gas", {t: 10.0 for t in range(24)})
     m.costing.cost_process()
     _propagate(m.costing)
 
     # 24 h x 10 m3/hr x $0.25/m3 = $60.00.
-    assert pyo.value(m.costing.opex.fuel_cost_gas) == pytest.approx(60.0)
+    assert pyo.value(m.costing.opex.fuel_cost_natural_gas) == pytest.approx(60.0)
 
 
 @pytest.mark.unit
@@ -950,7 +952,7 @@ def test_report_cost_currency_follows_configured_basis():
 def test_unpriced_carrier_without_tariff_raises():
     """With no tariff, a carrier missing from energy_prices is an error."""
     with pytest.raises(FlexConfigError, match="there is no tariff"):
-        _pump_tank_costing(no_tariff=True, energy_prices={"water": 0.12})
+        _pump_tank_costing(no_tariff=True, energy_prices={"natural_gas": 0.12})
 
 
 @pytest.mark.unit
@@ -1106,15 +1108,15 @@ def test_time_varying_fuel_price_from_list():
     prices = [0.20] * 12 + [0.30] * 12
     m = _pump_tank_costing(
         tariff=_two_utility_tariff(),
-        energy_prices={"gas": prices},
+        energy_prices={"natural_gas": prices},
         run_cost_process=False,
     )
-    _add_fuel_usage(m, "gas", {t: 10.0 for t in range(24)})
+    _add_fuel_usage(m, "natural_gas", {t: 10.0 for t in range(24)})
     m.costing.cost_process()
     _propagate(m.costing)
 
     # 10 m3/hr x (12 h x $0.20 + 12 h x $0.30) = $60.00.
-    assert pyo.value(m.costing.opex.fuel_cost_gas) == pytest.approx(60.0)
+    assert pyo.value(m.costing.opex.fuel_cost_natural_gas) == pytest.approx(60.0)
 
 
 @pytest.mark.unit
@@ -1182,10 +1184,10 @@ def test_time_varying_price_opex_constraints_are_unit_consistent():
     """Every opex constraint stays unit-consistent under per-period prices."""
     m = _pump_tank_costing(
         no_tariff=True,
-        energy_prices={"electrical": _HALVES, "gas": [0.2] * 24},
+        energy_prices={"electrical": _HALVES, "natural_gas": [0.2] * 24},
         run_cost_process=False,
     )
-    _add_fuel_usage(m, "gas", {t: 10.0 for t in range(24)})
+    _add_fuel_usage(m, "natural_gas", {t: 10.0 for t in range(24)})
     m.costing.cost_process()
 
     inconsistent = []
@@ -1478,11 +1480,11 @@ def _fuel_export_costing() -> pyo.ConcreteModel:
     """A natively priced model with a fixed biogas series it buys and then sells."""
     m = _pump_tank_costing(
         no_tariff=True,
-        energy_prices={"electrical": _IMPORT_PRICE, "biogas": 0.50},
-        export_prices={"biogas": 0.20},
+        energy_prices={"electrical": _IMPORT_PRICE, "natural_gas": 0.50},
+        export_prices={"natural_gas": 0.20},
         run_cost_process=False,
     )
-    _add_fuel_usage(m, "biogas", _NET_BIOGAS).fix()
+    _add_fuel_usage(m, "natural_gas", _NET_BIOGAS).fix()
     pyo.TransformationFactory("network.expand_arcs").apply_to(m)
     m.costing.cost_process()
     return m
@@ -1516,12 +1518,12 @@ def test_fuel_export_price_above_import_price_raises():
     """The export <= import check applies to fuels as well as electricity."""
     m = _pump_tank_costing(
         no_tariff=True,
-        energy_prices={"electrical": _IMPORT_PRICE, "biogas": 0.50},
-        export_prices={"biogas": 0.60},
+        energy_prices={"electrical": _IMPORT_PRICE, "natural_gas": 0.50},
+        export_prices={"natural_gas": 0.60},
         run_cost_process=False,
     )
-    _add_fuel_usage(m, "biogas", _NET_BIOGAS)
-    with pytest.raises(FlexConfigError, match="biogas"):
+    _add_fuel_usage(m, "natural_gas", _NET_BIOGAS)
+    with pytest.raises(FlexConfigError, match="natural_gas"):
         m.costing.cost_process()
 
 
@@ -1535,11 +1537,11 @@ def test_export_price_requires_native_import_price():
 @pytest.mark.unit
 def test_export_price_key_without_import_price_raises():
     """Every export_prices key needs a matching energy_prices key."""
-    with pytest.raises(FlexConfigError, match="biogas"):
+    with pytest.raises(FlexConfigError, match="natural_gas"):
         _pump_tank_costing(
             no_tariff=True,
             energy_prices={"electrical": _IMPORT_PRICE},
-            export_prices={"biogas": 0.20},
+            export_prices={"natural_gas": 0.20},
         )
 
 
@@ -1565,7 +1567,7 @@ def test_fuel_export_price_bills_the_split():
     _propagate(m.costing)
 
     # 12 h x 10 m3/hr x $0.50 - 12 h x 4 m3/hr x $0.20 = 60 - 9.6
-    assert pyo.value(m.costing.opex.fuel_cost_biogas) == pytest.approx(50.4)
+    assert pyo.value(m.costing.opex.fuel_cost_natural_gas) == pytest.approx(50.4)
 
 
 @pytest.mark.unit
@@ -1587,8 +1589,8 @@ def test_report_cost_split_covers_fuels():
     _propagate(m.costing)
 
     split = m.costing.report_cost(m, split_imports_exports=True).operating
-    assert split.imports["biogas"] == pytest.approx(60.0)
-    assert split.exports["biogas"] == pytest.approx(9.6)
+    assert split.imports["natural_gas"] == pytest.approx(60.0)
+    assert split.exports["natural_gas"] == pytest.approx(9.6)
     assert split.fuel == pytest.approx(50.4)
 
 
@@ -1703,8 +1705,8 @@ def test_gas_tariff_export_charge_raises():
         _electric_only_records() + _tariff_with_export_charge("gas", "$/m3")
     )
     m = _pump_tank_costing(tariff=tariff, run_cost_process=False)
-    _add_fuel_usage(m, "gas", _NET_BIOGAS)
-    with pytest.raises(FlexConfigError, match="gas"):
+    _add_fuel_usage(m, "natural_gas", _NET_BIOGAS)
+    with pytest.raises(FlexConfigError, match="natural_gas"):
         m.costing.cost_process()
 
 
@@ -1716,7 +1718,7 @@ def _gas_export_tariff_costing() -> pyo.ConcreteModel:
     m = _pump_tank_costing(
         tariff=tariff, decomposition_type="linear", run_cost_process=False
     )
-    _add_fuel_usage(m, "gas", _NET_BIOGAS).fix()
+    _add_fuel_usage(m, "natural_gas", _NET_BIOGAS).fix()
     m.costing.cost_process()
     return m
 
@@ -1725,7 +1727,7 @@ def _gas_export_tariff_costing() -> pyo.ConcreteModel:
 def test_gas_tariff_export_charge_with_decomposition_builds():
     """A decomposition type lets EECO's gas leg split net usage into import/export."""
     m = _gas_export_tariff_costing()
-    leg = m.costing.opex.find_component("fuel_gas")
+    leg = m.costing.opex.find_component("fuel_natural_gas")
     assert leg.find_component("gas_positive") is not None
     assert leg.find_component("gas_negative") is not None
 
@@ -1735,7 +1737,7 @@ def test_report_cost_credits_gas_exports_with_decomposition():
     """The post-solve gas bill credits exports at the tariff's export charge."""
     m = _gas_export_tariff_costing()
     for t, flow in _NET_BIOGAS.items():
-        m.costing.aggregate_fuel_usage[t, "gas"].set_value(flow)
+        m.costing.aggregate_fuel_usage[t, "natural_gas"].set_value(flow)
     # 12 h x 10 m3/hr x $0.10 - 12 h x 4 m3/hr x $0.05 = 12 - 2.4
     assert m.costing.report_cost(m).operating.fuel == pytest.approx(9.6)
 

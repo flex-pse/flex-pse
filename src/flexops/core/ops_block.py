@@ -225,10 +225,6 @@ class OpsBlockData(UnitModelBlockData):
     #: discharging, so something has to balance it.
     supplies_power: ClassVar[bool] = False
 
-    #: Whether this unit trades a utility with the outside (a ``UtilityConnection``):
-    #: it supplies the utility's resource, and costing bills it, not the units.
-    trades_utility: ClassVar[bool] = False
-
     def create_stream_naming_convention(self, naming_dict: dict[str, str]) -> None:
         """Register this unit's role -> Pyomo component name mapping.
 
@@ -424,30 +420,30 @@ class OpsBlockData(UnitModelBlockData):
             )
         )
         if kind is nm.PowerKind.ELECTRICAL:
-            self._add_utility_draw(nm.ELECTRICITY_RESOURCE, nm.UtilityKind.POWER, var)
+            self._add_utility_draw(nm.UtilityCarrier.ELECTRICITY, var)
         # Forward the association to a FlexCosting block when one was given
         costing_package = self.config.costing_package
         if costing_package is not None:
             costing_package.register_unit_power(self, var, kind)
 
-    def _add_utility_draw(self, resource: str, kind: nm.UtilityKind, var) -> None:
-        """Add ``var`` to the draw on this unit's port for a utility.
+    def _add_utility_draw(self, carrier: nm.UtilityCarrier, var) -> None:
+        """Add ``var`` to the draw on this unit's port for a metered carrier.
 
-        The port, ``utility_<resource>``, carries the unit's total draw in the
-        utility's fixed units, so an ``Arc`` from a utility
+        The port, ``utility_<carrier>``, carries the unit's total draw in the
+        carrier's fixed units, so an ``Arc`` from a carrier
         :class:`~flexops.core.resources.Resource`'s outlet connects it without a
-        conversion. A unit that supplies the utility draws a negative amount.
+        conversion. A unit that supplies the carrier draws a negative amount.
 
         Args:
-            resource: The utility's name, e.g. ``"electricity"``.
-            kind: What the utility carries, which fixes the flow's name and units.
+            carrier: The metered carrier, which fixes the flow's name and units.
             var: The time-indexed variable drawn, convertible to those units.
 
         Raises:
-            FlexConfigError: If ``var`` can't be converted to the utility's units.
+            FlexConfigError: If ``var`` can't be converted to the carrier's units,
+                or the port's arcs are already expanded.
         """
-        flow_name = nm.UTILITY_FLOWS[kind]
-        units = parse_units(nm.UTILITY_UNITS[kind])
+        kind, carrier_units = nm.UTILITY_CARRIERS[carrier]
+        units = parse_units(carrier_units)
 
         def draw(t):
             try:
@@ -456,35 +452,39 @@ class OpsBlockData(UnitModelBlockData):
                 raise FlexConfigError(
                     f"{self.name!r}: {var.name!r} has units "
                     f"{pyunits.get_units(var[t])}, which can't be converted to "
-                    f"{nm.UTILITY_UNITS[kind]!r}, the units a {kind.value} utility "
-                    "is held in.",
+                    f"{carrier_units!r}, the units {carrier.value!r} is held in.",
                     field="units",
                     value=var.name,
                 ) from exc
 
-        draws = self._io_registry.utility_draws.setdefault(resource, [])
+        draws = self._io_registry.utility_draws.setdefault(str(carrier), [])
         draws.append(var)
-        port_name = f"{nm.UTILITY_PORT_PREFIX}{resource}"
-        holder = self.component(f"{port_name}_draw")
-        if holder is not None:
-            for t, p in holder.draw:
-                holder.draw[t, p].set_value(holder.draw[t, p].expr + draw(t))
+        port_name = f"{nm.UTILITY_PORT_PREFIX}{carrier}"
+        total = self.component(f"{port_name}_draw")
+        if total is not None:
+            port = self.component(port_name)
+            if any(arc.expanded_block is not None for arc in port.arcs(active=None)):
+                raise FlexConfigError(
+                    f"{self.name!r}: {port.name!r} is already expanded, so adding "
+                    f"another draw of {carrier.value!r} would not reach its arcs. "
+                    "Register every draw before arcs are expanded.",
+                    field="port",
+                    value=port.name,
+                )
+            for t in total:
+                total[t].set_value(total[t].expr + draw(t))
             return
         time_index = self._find_time_block().time_index
-        # a scalar block, so the port's keys are (None, t, phase) like a state block's
-        holder = pyo.Block(doc=f"What this unit draws of {resource!r}.")
-        self.add_component(f"{port_name}_draw", holder)
-        holder.draw = pyo.Expression(
+        total = pyo.Expression(
             time_index,
-            [nm.UTILITY_PHASE],
-            rule=lambda _, t, p: draw(t),
-            doc=f"What this unit draws of {resource!r} "
-            f"({nm.UTILITY_UNITS[kind]}); negative when it supplies it.",
+            rule=lambda _, t: draw(t),
+            doc=f"What this unit draws of {carrier.value!r} ({carrier_units}); "
+            "negative when it supplies it.",
         )
-        port = Port(doc=f"Draw of the utility {resource!r}.")
+        self.add_component(f"{port_name}_draw", total)
+        port = Port(doc=f"Draw of the carrier {carrier.value!r}.")
         self.add_component(port_name, port)
-        port.add(pyo.Reference(holder[:].draw[:, :]), flow_name, rule=stream_flow_rule)
-        port._flex_utility = (resource, kind)
+        port.add(total, nm.UTILITY_FLOWS[kind], rule=stream_flow_rule)
         self._io_registry.port_coeffs[port_name] = -1.0
 
     def declare_power(
@@ -604,7 +604,17 @@ class OpsBlockData(UnitModelBlockData):
                 field="fuel_name",
                 value=fuel_name,
             )
-        self._add_utility_draw(fuel_name, nm.UtilityKind.FUEL, var)
+        metered = nm.carriers_of_kind(nm.UtilityKind.FUEL)
+        if fuel_name not in metered:
+            raise FlexConfigError(
+                f"{fuel_name!r} is not a fuel flex-pse meters, so it cannot be "
+                f"bought: only {', '.join(repr(str(c)) for c in metered)}. A fuel "
+                "made on site is a material stream — connect it to a Resource on "
+                "a property package through an inlet port instead.",
+                field="fuel_name",
+                value=fuel_name,
+            )
+        self._add_utility_draw(nm.UtilityCarrier(fuel_name), var)
 
     def register_boundary_flow(self, var, *, resource: str, kind: BoundaryKind) -> None:
         """Register a total flow crossing the facility boundary, for aggregation.

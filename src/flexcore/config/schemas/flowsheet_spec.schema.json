@@ -1660,8 +1660,25 @@
     },
     "ResourceElement": {
       "additionalProperties": false,
-      "description": "A resource node: what enters it equals what leaves it at every step. A resource holds nothing; storage is a task, like a Tank. Units reach it through their connections; a unit that draws a utility connects to its plant's one resource for that utility by default.",
+      "description": "A resource node: what enters it equals what leaves it at every step. A resource holds nothing; storage is a task, like a Tank. Units reach it through their connections; a unit that draws a metered carrier connects to its plant's one resource for that carrier by default.",
       "properties": {
+        "carrier": {
+          "anyOf": [
+            {
+              "enum": [
+                "electricity",
+                "natural_gas"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The metered carrier the resource balances, in its fixed units. Give this or a property_package, not both.",
+          "title": "Carrier"
+        },
         "kind": {
           "const": "resource",
           "title": "Kind",
@@ -1673,15 +1690,22 @@
           "type": "string"
         },
         "property_package": {
-          "description": "Name of the property_package element that sets the resource's states and units. A SimpleUtility package makes it a utility (electricity or a fuel), any other a material stream. Both are reached by connections, and what enters equals what leaves at every step.",
-          "title": "Property Package",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Name of the property_package element that sets a material stream's states and units. Give this or a carrier, not both.",
+          "title": "Property Package"
         }
       },
       "required": [
         "kind",
-        "name",
-        "property_package"
+        "name"
       ],
       "title": "ResourceElement",
       "type": "object"

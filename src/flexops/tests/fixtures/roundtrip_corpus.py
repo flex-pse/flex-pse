@@ -523,7 +523,6 @@ def resource_balances() -> pyo.ConcreteModel:
         start_date="2025-01-01", end_date="2025-01-01T08:00", time_step=1 * pyunits.hr
     )
     m.properties = fo.SimpleAqueousFlow()
-    m.power = fo.SimpleUtility(resource="electricity")
     m.site = fo.PlantBlock(time_block=m.time_block)
     m.site.well = fo.Feed(property_package=m.properties)
     m.site.pump = fo.Pump(
@@ -539,7 +538,7 @@ def resource_balances() -> pyo.ConcreteModel:
     m.site.a4 = Arc(
         source=m.site.treated_node.outlet, destination=m.site.supply.inlet_a
     )
-    m.site.electricity = Resource(property_package=m.power)
+    m.site.electricity = Resource(carrier="electricity")
     m.site.grid = fo.GridConnection(max_import=500 * pyunits.kW)
     m.site.a6 = Arc(
         source=m.site.electricity.outlet, destination=m.site.pump.utility_electricity
@@ -592,7 +591,6 @@ def resource_utility() -> pyo.ConcreteModel:
     )
     m.water = fo.SimpleAqueousFlow()
     m.steam = fo.SimpleGasFlow()
-    m.fuel = fo.SimpleUtility(resource="natural_gas")
     m.site = fo.PlantBlock(time_block=m.time_block)
     m.site.boiler = fo.Boiler(
         feedwater_property_package=m.water,
@@ -601,7 +599,7 @@ def resource_utility() -> pyo.ConcreteModel:
         heating_values={"natural_gas": 10.5 * pyunits.kWh / pyunits.m**3},
         unit_commitment=UnitCommitmentConfig(status=False),
     )
-    m.site.gas = Resource(property_package=m.fuel)
+    m.site.gas = Resource(carrier="natural_gas")
     m.site.gas_main = fo.GasConnection(fuel="natural_gas")
     m.site.a2 = Arc(
         source=m.site.gas.outlet, destination=m.site.boiler.utility_natural_gas
@@ -627,7 +625,6 @@ def resource_boundaries() -> pyo.ConcreteModel:
         start_date="2025-01-01", end_date="2025-01-01T03:00", time_step=1 * pyunits.hr
     )
     m.properties = fo.SimpleAqueousFlow()
-    m.power = fo.SimpleUtility(resource="electricity")
     m.site = fo.PlantBlock(time_block=m.time_block)
     m.site.well = fo.Feed(property_package=m.properties)
     m.site.pump = fo.Pump(
@@ -648,7 +645,7 @@ def resource_boundaries() -> pyo.ConcreteModel:
     m.site.solar = fo.GenericRenewables(
         capacity=10 * pyunits.kW, capacity_factor=[0.2, 0.5, 0.8]
     )
-    m.site.electricity = Resource(property_package=m.power)
+    m.site.electricity = Resource(carrier="electricity")
     for name in ("pump", "battery", "solar"):
         m.site.add_component(
             f"{name}_power",

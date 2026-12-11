@@ -7,7 +7,6 @@ from pyomo.environ import units as pyunits
 from flexcore.exceptions import FlexConfigError
 from flexops import PlantBlock, SimpleAqueousFlow
 from flexops.core.resources import Resource, connect_utilities
-from flexops.properties.simple_utility import SimpleUtility
 from flexops.testing import dummy_time_block
 from flexops.tests.fixtures.utility_units import (
     GasBurner,
@@ -87,7 +86,7 @@ def test_net_import_is_import_less_export():
     ("unit", "options", "name"),
     [
         (GridConnection, {}, "electricity"),
-        (GasConnection, {"fuel": "biogas"}, "biogas"),
+        (GasConnection, {}, "natural_gas"),
     ],
 )
 def test_the_utility_port_carries_minus_net_import(unit, options, name):
@@ -109,21 +108,25 @@ def test_a_connection_registers_no_power_and_has_no_status():
     for unit in (m.plant.grid, m.plant.gas):
         assert unit._io_registry.power == []
         assert unit.find_component("status") is None
-        assert unit.trades_utility
+        assert {r.resource for r in unit._io_registry.boundary}
 
 
 @pytest.mark.unit
-def test_only_connections_trade_a_utility():
+def test_only_connections_meter_a_carrier():
     from flexops import unit_models
+    from flexops.unit_models import UtilityConnectionData
 
-    traders = set()
-    for name in unit_models.__all__:
-        if name == "UtilityConnectionData":
-            continue
-        data_class = getattr(unit_models, name)._ComponentDataClass
-        if data_class.trades_utility:
-            traders.add(name)
-    assert traders == {"GridConnection", "GasConnection"}
+    meters = {
+        name
+        for name in unit_models.__all__
+        if issubclass(
+            getattr(unit_models, name, type(None)).__dict__.get(
+                "_ComponentDataClass", type(None)
+            ),
+            UtilityConnectionData,
+        )
+    } - {"UtilityConnectionData"}
+    assert meters == {"GridConnection", "GasConnection"}
 
 
 @pytest.mark.unit
@@ -152,12 +155,10 @@ def test_series_limit_from_indexed_param():
 
 
 @pytest.mark.unit
-def test_gas_connection_defaults_to_natural_gas_and_takes_a_fuel_name():
+def test_gas_connection_buys_natural_gas_by_default():
     m = _plant()
     m.plant.gas = GasConnection()
-    m.plant.biogas = GasConnection(fuel="biogas")
     assert m.plant.gas.find_component("utility_natural_gas") is not None
-    assert m.plant.biogas.find_component("utility_biogas") is not None
 
 
 @pytest.mark.unit
@@ -269,18 +270,17 @@ def test_max_export_curtails_a_free_supply():
 
 @pytest.mark.component
 @pytest.mark.needs_highs
-def test_gas_connection_exports_a_biogas_supply_up_to_its_cap():
+def test_gas_connection_exports_a_gas_supply_up_to_its_cap():
     m = _plant()
-    m.plant.digester = GasBurner(fuel_name="biogas")
-    usage = m.plant.digester.fuel_usage_biogas
+    m.plant.producer = GasBurner(fuel_name="natural_gas")
+    usage = m.plant.producer.fuel_usage_natural_gas
     usage.setlb(-5.0)
     usage.setub(0.0)
-    m.biogas_utility = SimpleUtility(resource="biogas")
-    m.plant.biogas = Resource(property_package=m.biogas_utility)
-    m.plant.biogas_main = GasConnection(fuel="biogas", max_export=2 * _M3HR)
+    m.plant.natural_gas = Resource(carrier="natural_gas")
+    m.plant.gas_main = GasConnection(max_export=2 * _M3HR)
     connect_utilities(m.plant)
     pyo.TransformationFactory("network.expand_arcs").apply_to(m)
-    gas = m.plant.biogas_main
+    gas = m.plant.gas_main
     pyo.assert_optimal_termination(_solve_min(m, sum(usage[t] for t in range(3))))
     for t in range(3):
         assert pyo.value(usage[t]) == pytest.approx(-2.0)

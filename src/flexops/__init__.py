@@ -20,7 +20,7 @@ from flexops.core.time_block import TimeBlock
 from flexops.costing import FlexCosting
 from flexops.properties.simple_aqueous import SimpleAqueousFlow
 from flexops.properties.simple_gas import SimpleGasFlow
-from flexops.properties.simple_utility import SimpleUtility, UtilityUnits
+from flexops.properties.simple_resource import SimpleResource
 from flexops.unit_models import (
     BatteryModel,
     Boiler,
@@ -97,8 +97,7 @@ __all__ = [
     "SpaceCooling",
     "SimpleAqueousFlow",
     "SimpleGasFlow",
-    "SimpleUtility",
-    "UtilityUnits",
+    "SimpleResource",
     "Splitter",
     "Tank",
     "TimeBlock",
