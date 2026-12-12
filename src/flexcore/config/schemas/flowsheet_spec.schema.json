@@ -1660,7 +1660,7 @@
     },
     "ResourceElement": {
       "additionalProperties": false,
-      "description": "A resource node: what enters it equals what leaves it at every step. A resource holds nothing; storage is a task, like a Tank. Units reach it through their connections; a unit that draws a metered carrier connects to its plant's one resource for that carrier by default.",
+      "description": "A resource node: what enters it equals what leaves it at every step. A resource holds nothing. Units reach it through their connections; a unit that draws a metered carrier connects to its plant's one resource for that carrier by default.",
       "properties": {
         "carrier": {
           "anyOf": [
