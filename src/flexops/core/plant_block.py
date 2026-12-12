@@ -332,11 +332,12 @@ class PlantBlockData(_AggregatingFlowsheet):
             plant's units.
         """
         terms: dict[str, list] = {}
+        carriers = tuple(nm.UtilityCarrier)  # Python 3.11 can't test str in an Enum
         for block in self.component_data_objects(pyo.Block, descend_into=True):
             registry = getattr(block, "_io_registry", None)
             if isinstance(registry, IORegistry):
                 for rec in registry.boundary:
-                    if rec.kind is kind and rec.resource not in nm.UtilityCarrier:
+                    if rec.kind is kind and rec.resource not in carriers:
                         terms.setdefault(rec.resource, []).append(
                             lambda t, _var=rec.var: _var[t]
                         )
