@@ -195,10 +195,10 @@ class _AggregatingFlowsheet(FlowsheetBlockData):
                 name,
                 (time_index,),
                 doc,
-                lambda t, _terms=terms: sum(
-                    pyunits.convert(term[t], pyunits.kW) for term in _terms
-                )
-                + 0 * pyunits.kW,
+                lambda t, _terms=terms: (
+                    sum(pyunits.convert(term[t], pyunits.kW) for term in _terms)
+                    + 0 * pyunits.kW
+                ),
             )
 
         fuel_terms = self._fuel_terms()
@@ -207,12 +207,14 @@ class _AggregatingFlowsheet(FlowsheetBlockData):
                 self,
                 nm.TOTAL_FUEL_USAGE,
                 (sorted(fuel_terms), time_index),
-                "Sum of the registered fuel-usage flows, by fuel name (m^3/hr).",
-                lambda fuel, t, _f=fuel_terms: sum(
-                    pyunits.convert(get(t), pyunits.m**3 / pyunits.hr)
-                    for get in _f[fuel]
-                )
-                + 0 * pyunits.m**3 / pyunits.hr,
+                "Sum of the units' fuel draws, by fuel name (m^3/hr).",
+                lambda fuel, t, _f=fuel_terms: (
+                    sum(
+                        pyunits.convert(get(t), pyunits.m**3 / pyunits.hr)
+                        for get in _f[fuel]
+                    )
+                    + 0 * pyunits.m**3 / pyunits.hr
+                ),
             )
 
         feed_terms = self._feed_terms()
@@ -259,40 +261,57 @@ class PlantBlockData(_AggregatingFlowsheet):
     CONFIG = _AggregatingFlowsheet.CONFIG()
 
     def _power_terms(self, kind: nm.PowerKind) -> list:
-        """Return every child unit's registered power draw of ``kind``.
+        """Return the terms this plant's power total of ``kind`` sums.
+
+        Electrical power is what crosses the meter, each ``GridConnection``'s
+        ``net_import``, so a plant's total and its bill agree and power made and
+        used on site is not counted. A thermal duty is metered nowhere, so it is
+        the sum of the units' registered draws.
 
         Args:
             kind: The :class:`~flexcore.nomenclature.PowerKind` to collect.
 
         Returns:
-            The registered power Vars of this plant's units.
+            Time-indexed Vars or Expressions, one per term.
         """
         terms = []
         for block in self.component_data_objects(pyo.Block, descend_into=True):
             registry = getattr(block, "_io_registry", None)
-            if isinstance(registry, IORegistry):
+            if not isinstance(registry, IORegistry):
+                continue
+            if kind is nm.PowerKind.ELECTRICAL:
+                if any(
+                    r.resource == nm.UtilityCarrier.ELECTRICITY
+                    for r in registry.boundary
+                ):
+                    terms.append(block.net_import)
+            else:
                 terms.extend(rec.var for rec in registry.power if rec.kind is kind)
         return terms
 
     def _fuel_terms(self) -> dict[str, list]:
-        """Return every child unit's registered fuel-usage flows, by fuel name.
+        """Return each metered fuel's net import, by fuel name.
 
         Getters rather than Vars, for the same reason as
         :meth:`_product_terms`: a network's contributions come from a
         two-dimensional ``total_fuel_usage[fuel, t]``, not from a
-        time-indexed component of its own.
+        time-indexed component of its own. Fuel burned from an on-site stream is
+        not metered, so it is left out.
 
         Returns:
-            ``{fuel_name: [getters]}``, each ``getter(t) -> flow``, for this
-            plant's units.
+            ``{fuel_name: [getters]}``, each ``getter(t) -> import less export``.
         """
+        fuels = {str(c) for c in nm.carriers_of_kind(nm.UtilityKind.FUEL)}
         terms: dict[str, list] = {}
         for block in self.component_data_objects(pyo.Block, descend_into=True):
             registry = getattr(block, "_io_registry", None)
-            if isinstance(registry, IORegistry):
-                for rec in registry.fuel:
-                    terms.setdefault(rec.fuel_name, []).append(
-                        lambda t, _var=rec.var: _var[t]
+            if not isinstance(registry, IORegistry):
+                continue
+            for rec in registry.boundary:
+                if rec.resource in fuels:
+                    sign = 1 if rec.kind is BoundaryKind.FEED else -1
+                    terms.setdefault(rec.resource, []).append(
+                        lambda t, _v=rec.var, _s=sign: _s * _v[t]
                     )
         return terms
 
@@ -313,11 +332,12 @@ class PlantBlockData(_AggregatingFlowsheet):
             plant's units.
         """
         terms: dict[str, list] = {}
+        carriers = tuple(nm.UtilityCarrier)  # Python 3.11 can't test str in an Enum
         for block in self.component_data_objects(pyo.Block, descend_into=True):
             registry = getattr(block, "_io_registry", None)
             if isinstance(registry, IORegistry):
                 for rec in registry.boundary:
-                    if rec.kind is kind:
+                    if rec.kind is kind and rec.resource not in carriers:
                         terms.setdefault(rec.resource, []).append(
                             lambda t, _var=rec.var: _var[t]
                         )

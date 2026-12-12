@@ -50,12 +50,13 @@ The history's time step has to fit the settlement interval. With no
 `baseline.resolution`, EECO settles at the model's time step, so
 `time_step_minutes` must equal it. With `resolution` set, such as `"1h"`, both the
 history step and the model step must divide it evenly. A program can list at most
-one event per date, because a site can't join two events in one day.
+one event per date, because a plant can't join two events in one day.
 
 ## Where the revenue appears
 
-`FlexCosting` builds the revenue on `opex.dr` from the site's net electrical
-power and exposes it as `opex.dr_revenue`, in the costing block's currency.
+`FlexCosting` builds the revenue on `opex.dr` from the plant's net electrical
+import, which is the sum of its `GridConnection` units' `net_import`. The tariff
+bills the same quantity (see {doc}`resources`). It exposes the revenue as `opex.dr_revenue`, in the costing block's currency.
 `opex.total_operating_cost` is electricity + fuel + fixed + scalar cost minus
 `dr_revenue`. The annualized and design-mode totals pick it up from there.
 

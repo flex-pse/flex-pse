@@ -21,7 +21,8 @@ kinds.
 ```
 ConcreteModel
 ├── TimeBlock                      the discrete-time substrate (exactly one)
-├── <PropertyPackage>              a parameter block (SimpleAqueousFlow, SimpleGasFlow, …)
+├── <PropertyPackage>              a parameter block (SimpleAqueousFlow, SimpleResource, …)
+├── <resource> : Resource          a node units connect to (a stream, or a utility)
 └── <unit>  : OpsBlock             one per process unit
     ├── power_electrical[t]        base power Var(s), kW, indexed by time
     ├── power_thermal[t]
@@ -70,6 +71,18 @@ one to three balance constraints as difference equations against
   `flow_vol_phase`, since which variables count as meaningful IO depends on
   the property package), and exposes the ports through the inherited IDAES
   `add_inlet_port`/`add_outlet_port` helpers.
+
+### Resources and tasks
+
+A plant can be a resource-task network. A
+{class}`~flexops.core.resources.Resource` is a node that units, its tasks, reach
+through ports: what enters equals what leaves. Water streams and utilities
+(electricity, a fuel) are both resources. Units can still connect straight to each
+other. A unit that registers a power
+or fuel draw gets a `utility_<name>` port carrying that signed draw, and a
+{class}`~flexops.unit_models.general.utility_connection.GridConnection` or
+{class}`~flexops.unit_models.general.utility_connection.GasConnection` is the task
+where a utility crosses the plant boundary and gets billed. See {doc}`resources`.
 
 ### Property packages, a parameter block plus state blocks
 

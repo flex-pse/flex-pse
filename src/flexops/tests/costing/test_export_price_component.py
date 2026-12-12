@@ -44,7 +44,7 @@ def test_fuel_export_price_solves_as_lp_with_split_cost():
 
     # 12 h x 10 m3/hr x $0.50 - 12 h x 4 m3/hr x $0.20 = 60 - 9.6
     opex = m.costing.opex
-    assert pyo.value(opex.fuel_cost_biogas) == pytest.approx(50.4)
+    assert pyo.value(opex.fuel_cost_natural_gas) == pytest.approx(50.4)
     for t, usage in _NET_BIOGAS.items():
-        assert pyo.value(opex.import_biogas[t]) == pytest.approx(max(usage, 0.0))
-        assert pyo.value(opex.export_biogas[t]) == pytest.approx(max(-usage, 0.0))
+        assert pyo.value(opex.import_natural_gas[t]) == pytest.approx(max(usage, 0.0))
+        assert pyo.value(opex.export_natural_gas[t]) == pytest.approx(max(-usage, 0.0))

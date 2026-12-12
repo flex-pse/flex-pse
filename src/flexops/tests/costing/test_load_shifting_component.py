@@ -18,6 +18,7 @@ from flexcore.exceptions import FlexSolverError
 from flexops.core.time_block import TimeBlock
 from flexops.costing import FlexCosting, evaluate_cost, load_tariff
 from flexops.properties.simple_aqueous import SimpleAqueousFlow
+from flexops.tests.fixtures.utility_units import add_grid
 from flexops.unit_models import Pump, Tank
 
 _FIXTURES = Path(__file__).parent.parent / "fixtures"
@@ -70,7 +71,7 @@ def _build_headline(tariff=None) -> pyo.ConcreteModel:
         initial_volume=200 * pyunits.m**3,
     )
     m.arc = Arc(source=m.pump.outlet, destination=m.tank.inlet)
-    pyo.TransformationFactory("network.expand_arcs").apply_to(m)
+    add_grid(m)  # also expands the arcs
 
     for t in m.time_block.time_index:
         m.tank.outlet_state.flow_vol_phase[t, "Liq"].fix(100.0)

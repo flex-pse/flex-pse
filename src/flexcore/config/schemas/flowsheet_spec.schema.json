@@ -107,7 +107,7 @@
     },
     "Connection": {
       "additionalProperties": false,
-      "description": "An arc from a port of the unit that owns it to another unit's port.",
+      "description": "An arc from a unit's port to another unit's port, or its port's resource node.",
       "properties": {
         "directed": {
           "default": true,
@@ -160,7 +160,7 @@
           "type": "string"
         },
         "to": {
-          "description": "Destination as '<unit element name>.<port path>'; may contain '{i}' for an indexed connection.",
+          "description": "Destination as '<unit element name>.<port path>', which may contain '{i}' for an indexed connection, or the name of a resource element. An inlet or utility port then takes from the resource and an outlet supplies it. Many connections can share a port whose flow sums over its arcs.",
           "title": "To",
           "type": "string"
         }
@@ -1658,6 +1658,58 @@
       "title": "RampElement",
       "type": "object"
     },
+    "ResourceElement": {
+      "additionalProperties": false,
+      "description": "A resource node: what enters it equals what leaves it at every step. A resource holds nothing. Units reach it through their connections; a unit that draws a metered carrier connects to its plant's one resource for that carrier by default.",
+      "properties": {
+        "carrier": {
+          "anyOf": [
+            {
+              "enum": [
+                "electricity",
+                "natural_gas"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The metered carrier the resource balances, in its fixed units. Give this or a property_package, not both.",
+          "title": "Carrier"
+        },
+        "kind": {
+          "const": "resource",
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "description": "Dotted path of the resource's block.",
+          "title": "Name",
+          "type": "string"
+        },
+        "property_package": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Name of the property_package element that sets a material stream's states and units. Give this or a carrier, not both.",
+          "title": "Property Package"
+        }
+      },
+      "required": [
+        "kind",
+        "name"
+      ],
+      "title": "ResourceElement",
+      "type": "object"
+    },
     "SetElement": {
       "additionalProperties": false,
       "description": "A set of members that units and connections can be indexed over.",
@@ -2306,6 +2358,7 @@
             "plant": "#/$defs/PlantElement",
             "property_package": "#/$defs/PropertyPackageElement",
             "ramp": "#/$defs/RampElement",
+            "resource": "#/$defs/ResourceElement",
             "set": "#/$defs/SetElement",
             "startup_delay": "#/$defs/StartupDelayElement",
             "startup_shutdown": "#/$defs/StartupShutdownElement",
@@ -2365,6 +2418,9 @@
           },
           {
             "$ref": "#/$defs/ParallelGroupElement"
+          },
+          {
+            "$ref": "#/$defs/ResourceElement"
           },
           {
             "$ref": "#/$defs/DegradationElement"

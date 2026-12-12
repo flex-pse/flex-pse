@@ -26,6 +26,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from pydantic import ValidationError
 
+from flexcore import nomenclature as nm
 from flexcore.config.layout import ConfigLayout, spec_file
 from flexcore.config.schema import DRConfig, HistoricalPower, PriceSpec, TimeConfig
 from flexcore.config.spec import (
@@ -179,10 +180,119 @@ def _migrate_0_2_0(data: dict) -> dict:
     return {**migrated, "schema_version": "0.2.1"}
 
 
+def _migrate_0_2_1(data: dict) -> dict:
+    """Make electricity, and each priced fuel, a resource on every plant.
+
+    Version 0.3.0 bills electricity and fuel only where they cross the plant
+    boundary, at a ``GridConnection`` or a ``GasConnection`` on the utility's
+    resource, and every unit that draws a utility connects to that resource. Each
+    plant, and the model root when units sit on it, gets an ``electricity``
+    resource on an ``electricity_utility`` package and, unless it has one, a
+    ``GridConnection`` named ``grid``. Each fuel with an ``energy_prices`` entry
+    gets a ``<fuel>`` resource and a ``GasConnection`` named ``<fuel>_main`` on
+    each of them too. One that already has a resource for a utility gets nothing
+    for it. A unit's utility port connects to its plant's one resource for the
+    utility without a connection entry, so nothing else changes and the bill is
+    the same as before.
+
+    Args:
+        data: A parsed 0.2.1 spec; left unchanged.
+
+    Returns:
+        A copy of the spec at version 0.3.0.
+    """
+    migrated = copy.deepcopy(data)
+    raw = migrated.get("elements")
+    if not isinstance(raw, list):
+        return {**migrated, "schema_version": "0.3.0"}
+    elements = [el for el in raw if isinstance(el, dict)]
+    names = {el.get("name") for el in elements}
+    fuels = set()
+    for el in elements:
+        if el.get("kind") == "costing":
+            fuels.update(
+                key
+                for key in (el.get("energy_prices") or {})
+                if key in nm.carriers_of_kind(nm.UtilityKind.FUEL)
+            )
+    plants = [el["name"] for el in elements if el.get("kind") == "plant"]
+    if any(
+        el.get("kind") == "unit" and "." not in str(el.get("name")) for el in elements
+    ):
+        plants.append("")  # units on the model root, in no plant
+    grids = {
+        el["name"].rpartition(".")[0]
+        for el in elements
+        if el.get("kind") == "unit" and el.get("unit_model_class") == "GridConnection"
+    }
+
+    present = {
+        (el["name"].rpartition(".")[0], el.get("carrier"))
+        for el in elements
+        if el.get("kind") == "resource" and el.get("carrier")
+    }
+
+    def free(name: str) -> str:
+        while name in names:
+            name = f"{name}_"
+        names.add(name)
+        return name
+
+    added = []
+    for utility in ("electricity", *sorted(fuels)):
+        for plant in plants:
+            if (plant, utility) in present:
+                continue
+            added.append(
+                {
+                    "kind": "resource",
+                    "name": free(f"{plant}.{utility}".lstrip(".")),
+                    "carrier": utility,
+                }
+            )
+            if utility != "electricity":
+                added.append(
+                    {
+                        "kind": "unit",
+                        "name": free(f"{plant}.{utility}_main".lstrip(".")),
+                        "unit_model_class": "GasConnection",
+                        "property_package": None,
+                        "costing_package": None,
+                        "construction_options": {"fuel": utility},
+                    }
+                )
+            elif plant not in grids:
+                added.append(
+                    {
+                        "kind": "unit",
+                        "name": free(f"{plant}.grid".lstrip(".")),
+                        "unit_model_class": "GridConnection",
+                        "property_package": None,
+                        "costing_package": None,
+                    }
+                )
+    if added:
+        migrated["elements"] = raw + added
+        warnings.warn(
+            "The spec was migrated from schema_version 0.2.1 to 0.3.0. Electricity "
+            "and fuels are now resources: each plant, and the model root where "
+            "units sit on it, got an electricity resource and a GridConnection, and "
+            "a resource and a GasConnection for each fuel in energy_prices. A fuel "
+            "billed only through a tariff needs its resource and GasConnection "
+            "added by hand, and a fuel other than natural_gas is no longer a "
+            "metered utility: model it as a resource on a property package. "
+            "Please update your config files accordingly.",
+            FlexMigrationWarning,
+            stacklevel=3,
+        )
+    return {**migrated, "schema_version": "0.3.0"}
+
+
 MIGRATIONS: dict[str, Callable[[dict], dict]] = {
     "0.1.0": _migrate_0_1_0,
     "0.1.1": _migrate_0_1_1,
     "0.2.0": _migrate_0_2_0,
+    "0.2.1": _migrate_0_2_1,
 }
 """Source version -> upgrade hook, applied in sequence on load. Each hook must
 set the new ``schema_version`` on the dict it returns."""

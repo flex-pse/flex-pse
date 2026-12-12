@@ -30,3 +30,19 @@ variables (``flow_vol``, ``pressure``, ``temperature``).
    SimpleGasFlow
    SimpleGasFlowData
    SimpleGasStateBlockData
+
+.. currentmodule:: flexops.properties.simple_resource
+
+``SimpleResource`` is a stream with one flow and no other states, such as on-site
+biogas, steam or hydrogen. It takes the stream's ``resource`` name and its flow
+``units``. Metered electricity and natural gas need no package: a
+:class:`~flexops.core.resources.Resource` takes ``carrier=`` instead. See
+:doc:`/explanation/resources`.
+
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   SimpleResource
+   SimpleResourceData
+   SimpleResourceStateBlockData

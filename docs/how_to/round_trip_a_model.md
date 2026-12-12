@@ -32,8 +32,9 @@ def end_full(model, *, tank: str, fraction: float):
 
 ## 2. Build the model in code
 
-A tank feeds a pump. The pump gets an on/off status, the extension holds the
-tank's final level, and the pump is fixed off at the first step.
+A tank feeds a pump, and the plant buys the pump's electricity through a grid
+connection. The pump gets an on/off status, the extension holds the tank's final
+level, and the pump is fixed off at the first step.
 
 ```python
 import pyomo.environ as pyo
@@ -63,6 +64,9 @@ m.site.pump = fo.ConstantEnergyIntensityModel(
     costing_package=m.costing,
 )
 m.site.tank_to_pump = Arc(source=m.site.tank.outlet, destination=m.site.pump.inlet)
+m.site.electricity = fo.Resource(carrier="electricity")
+m.site.grid = fo.GridConnection()
+fo.connect_utilities(m.site)  # the pump and the grid draw from the electricity resource
 pyo.TransformationFactory("network.expand_arcs").apply_to(m)
 
 flow = pyunits.m**3 / pyunits.hr
@@ -93,8 +97,8 @@ with warnings.catch_warnings():
 dump_spec(spec, "site.json")
 ```
 
-`site.json` lists the time horizon, the package, the costing block, the plant,
-both units with their arc, a `status` element, an `extension` element naming
+`site.json` lists the time horizon, the two packages, the costing block, the plant,
+the electricity resource, the pump, the tank and the grid connection with their arcs, a `status` element, an `extension` element naming
 `plant_extensions:end_full`, the objective, and this element for the fix:
 
 ```json

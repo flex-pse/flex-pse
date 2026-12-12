@@ -1,14 +1,23 @@
 # Build a plant
 
-A flex-pse model builds in one order. **TimeBlock, property package, costing,
-plant, units, arcs, `cost_process()`, objective.** Costing comes *before* the
-units on purpose. `FlexCosting` aggregates power at `cost_process()` time, so
-you can construct it while the plant is still empty. Plant totals are
-deferred for the same reason.
+A flex-pse model builds in one order:
 
-The script below follows exactly this order. A component test runs it on
-every pull request. If a change breaks it, that change breaks the public
-API.
+1. the `TimeBlock`
+2. property packages
+3. costing
+4. the plant and its units
+5. the electricity resource and grid connection
+6. arcs
+7. `cost_process()`
+8. the objective
+
+Costing comes *before* the units on purpose. `FlexCosting` aggregates power at
+`cost_process()` time, so you can construct it while the plant is still empty. Plant
+totals are deferred for the same reason.
+
+The script below is the frozen script, line for line. A component test runs it
+unpatched on every pull request. If a change breaks it, that change breaks the
+public API.
 
 ## The imperative path
 
@@ -43,10 +52,19 @@ m.waterfacility.tank_to_plant = Arc(
 m.waterfacility.battery = fo.BatteryModel(
     energy_capacity=1 * pyunits.kWh, costing_package=m.costing
 )
+m.waterfacility.electricity = fo.Resource(carrier="electricity")
+m.waterfacility.grid = fo.GridConnection()
+fo.connect_utilities(m.waterfacility)
 
 m.costing.cost_process()
 m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
 ```
+
+The plant buys its electricity through `GridConnection`, and
+`connect_utilities` joins it and every unit that draws power to the plant's
+electricity resource. Costing bills the connection's net import, so a plant with no
+`GridConnection` has no electricity cost. A fuel works the same way with a fuel
+resource and a `GasConnection`. See {doc}`../explanation/resources`.
 
 Arc expansion and the solve stay explicit. No library code applies the
 transformation for you.
@@ -68,7 +86,7 @@ Nothing above owns the streams that cross the facility boundary, the raw
 water coming in and the potable water going out. `Feed` and `Product` are
 the two unit models that do. A `Feed` is a source, with zero inlets and N
 named outlets. A `Product` is a sink, with N named inlets and zero outlets.
-Each one meters the total resource crossing the boundary. Each one can bound
+Each one measures the total resource crossing the boundary. Each one can bound
 that resource over time, and each one can price it.
 
 ```python
@@ -95,8 +113,10 @@ m.waterfacility.plant_to_product = Arc(
 )
 ```
 
-The plant **discovers** these the same way it discovers power and fuel. You
-don't register anything. It sums them into `total_feed["raw_water", t]` and
+The plant **discovers** these by reading what each unit registered, the same way it
+finds power (from `registry.power`, thermal power included) and fuel draws (from
+`registry.utility_draws`, leaving out a `GasConnection`, which buys fuel and does
+not burn it). You don't register anything. It sums them into `total_feed["raw_water", t]` and
 `total_product["potable_water", t]`. `resource_name` is the aggregation key,
 and it's independent of the Pyomo block name. Two `Feed` blocks with
 different names give you two rows. Two blocks sharing one `resource_name`
@@ -154,7 +174,7 @@ for t in m.time_block.time_index:
 On the horizon basis there's just one period, so the same rewrite becomes
 `withdrawal_max.set_value(v)` with no index.
 
-An *exact* profile isn't a limit at all. Fix the metered flow with the
+An *exact* profile isn't a limit at all. Fix the measured flow with the
 inherited external dispatch hook instead.
 
 ```python
@@ -172,7 +192,9 @@ independent. Put a `Mixer` upstream if you want a single blended stream.
 Nothing that matters has to live only in imperative code. You can build the
 same model from one version-controlled JSON file. The config twin of the
 script above is `api_freeze_config.json`, and a component test holds the two
-to the same solved objective.
+to the same solved objective. The twin is a 0.2.1 spec, so loading it migrates it to
+the current schema, adding the electricity resource and grid connection (see
+{doc}`../explanation/resources`).
 
 ```python
 m = fo.build_model("api_freeze_config.json")
@@ -234,7 +256,7 @@ network's summed flow.
 
 Linking one plant's product to another's feed needs no new API. `add_link`
 takes any two quantities indexed by time, so you pass a plant total as a
-`Reference` alongside a boundary block's own meter.
+`Reference` alongside a boundary block's own flow.
 
 ```python
 m.campus.add_link(
