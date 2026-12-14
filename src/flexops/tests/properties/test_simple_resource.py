@@ -6,6 +6,7 @@ from pyomo.environ import units as pyunits
 from pyomo.util.check_units import assert_units_equivalent
 
 from flexcore.exceptions import FlexConfigError
+from flexcore.nomenclature import UtilityCarrier
 from flexops import Resource, SimpleResource, TimeBlock
 
 
@@ -41,3 +42,37 @@ def test_a_resource_needs_both_a_name_and_units(options):
         m.biogas = SimpleResource(**options)
 
     assert excinfo.value.field in {"resource", "units"}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("name", "units"), [("electricity", "kW"), ("natural_gas", "m^3/hr")]
+)
+def test_a_metered_utility_name_makes_a_utility_package(name, units):
+    m = _time_block()
+
+    m.utility = SimpleResource(resource=name, units=units)
+
+    assert m.utility.utility == UtilityCarrier(name)
+
+
+@pytest.mark.unit
+def test_any_other_name_is_a_stream_with_no_utility():
+    m = _time_block()
+
+    m.biogas = SimpleResource(resource="biogas", units="m^3/hr")
+
+    assert m.biogas.utility is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("name", "units"), [("electricity", "MW"), ("natural_gas", "kg/hr")]
+)
+def test_a_metered_utility_must_use_its_fixed_units(name, units):
+    m = _time_block()
+
+    with pytest.raises(FlexConfigError) as excinfo:
+        m.utility = SimpleResource(resource=name, units=units)
+
+    assert excinfo.value.field == "units"

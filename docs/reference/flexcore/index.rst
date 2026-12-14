@@ -307,9 +307,7 @@ The canonical names for energy variables (see
 
 .. autodata:: FUEL_USAGE
 
-.. autodata:: UTILITY_POWER
-
-.. autodata:: UTILITY_FUEL
+.. autodata:: UTILITY_FLOW
 
 .. autodata:: UTILITY_CARRIERS
 

@@ -503,7 +503,10 @@ def _unit_element(unit, name: str, packages: dict, costings: dict) -> UnitElemen
                 "it can't be written to a spec.",
                 field=f"{name}.{field}",
             )
-        return AUTO if len(named) == 1 else matches[0]
+        # a utility's package is never 'auto': a spec's auto skips it
+        autos = [o for o in named.values() if getattr(o, "utility", None) is None]
+        is_auto = getattr(block, "utility", None) is None and len(autos) == 1
+        return AUTO if is_auto else matches[0]
 
     io_variables = [
         {

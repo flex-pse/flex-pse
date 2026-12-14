@@ -20,7 +20,12 @@ from flexops import FlexCosting, PlantBlock, SimpleResource, TimeBlock
 from flexops.core.resources import Resource, connect_utilities, verify_resources
 from flexops.costing.opex import currency_units
 from flexops.properties.simple_aqueous import SimpleAqueousFlow
-from flexops.tests.fixtures.utility_units import GasBurner, Generator, Load
+from flexops.tests.fixtures.utility_units import (
+    GasBurner,
+    Generator,
+    Load,
+    utility_package,
+)
 from flexops.unit_models import (
     Feed,
     GasConnection,
@@ -69,7 +74,7 @@ def _site(m, *, chp_kw, grid=True, **limits):
     p.blower = Load(kw=300.0)
     p.pumps = Load(kw=200.0)
     p.chp = Generator(kw=chp_kw)
-    p.electricity = Resource(carrier="electricity")
+    p.electricity = Resource(property_package=utility_package(m, "electricity"))
     if grid:
         p.grid = GridConnection(**limits)
     connect_utilities(p)
@@ -80,7 +85,7 @@ def _gas_main(m):
     """A boiler on a gas main, so a natural-gas price has something behind it."""
     p = m.plant
     p.boiler = GasBurner()
-    p.natural_gas = Resource(carrier="natural_gas")
+    p.natural_gas = Resource(property_package=utility_package(m, "natural_gas"))
     p.gas_main = GasConnection()
     connect_utilities(p)
 
@@ -139,7 +144,7 @@ def test_an_export_is_a_negative_net_import():
     p = m.plant
     p.pumps = Load(kw=200.0)
     p.chp = Generator(kw=500.0)
-    p.electricity = Resource(carrier="electricity")
+    p.electricity = Resource(property_package=utility_package(m, "electricity"))
     p.grid = GridConnection()
     connect_utilities(p)
     for t in m.time_block.time_index:
@@ -161,7 +166,7 @@ def test_with_an_export_price_the_connection_never_imports_and_exports_at_once()
     p = m.plant
     p.pumps = Load(kw=200.0)
     p.chp = Generator(kw=500.0)
-    p.electricity = Resource(carrier="electricity")
+    p.electricity = Resource(property_package=utility_package(m, "electricity"))
     p.grid = GridConnection()
     connect_utilities(p)
     for t in m.time_block.time_index:
@@ -196,9 +201,9 @@ def test_gas_is_billed_at_its_connection():
     m = _model(natural_gas=0.25 * _USD / pyunits.m**3)
     p = m.plant
     p.boiler = GasBurner()
-    p.natural_gas = Resource(carrier="natural_gas")
+    p.natural_gas = Resource(property_package=utility_package(m, "natural_gas"))
     p.gas_main = GasConnection(max_import=50 * pyunits.m**3 / pyunits.hr)
-    p.electricity = Resource(carrier="electricity")
+    p.electricity = Resource(property_package=utility_package(m, "electricity"))
     p.grid = GridConnection()  # the model prices electricity, so it needs a meter
     connect_utilities(p)
     for t in m.time_block.time_index:
@@ -242,7 +247,7 @@ def test_biogas_made_on_site_is_a_stream_and_is_never_billed():
     p.digester = Feed(property_package=m.biogas)
     p.biogas = Resource(property_package=m.biogas)
     p.boiler = Product(property_package=m.biogas)
-    p.electricity = Resource(carrier="electricity")
+    p.electricity = Resource(property_package=utility_package(m, "electricity"))
     p.grid = GridConnection()  # the model prices electricity, so it needs a meter
     connect_utilities(p)
     p.supply = Arc(source=p.digester.outlet_a, destination=p.biogas.inlet)
@@ -393,7 +398,7 @@ def test_a_grid_connection_with_no_price_raises():
 def test_a_lone_grid_connection_does_not_warn():
     """A plant with nothing drawing yet balances its grid connection at zero."""
     m = _model()
-    m.plant.electricity = Resource(carrier="electricity")
+    m.plant.electricity = Resource(property_package=utility_package(m, "electricity"))
     m.plant.grid = GridConnection()
     connect_utilities(m.plant)
 
@@ -407,7 +412,7 @@ def test_a_grid_connection_supplies_a_lone_pump():
     """A connection can import, so a pump with only the grid beside it doesn't warn."""
     m = _model()
     m.plant.pumps = Load(kw=200.0)
-    m.plant.electricity = Resource(carrier="electricity")
+    m.plant.electricity = Resource(property_package=utility_package(m, "electricity"))
     m.plant.grid = GridConnection()
     connect_utilities(m.plant)
 
@@ -428,12 +433,12 @@ def test_two_buses_each_balance_on_their_own_meter_and_the_bill_is_the_sum():
     p.load_a = Load(kw=100.0)
     p.load_b = Load(kw=50.0)
     for bus, load in (("a", p.load_a), ("b", p.load_b)):
-        node = Resource(carrier="electricity")
+        node = Resource(property_package=utility_package(m, "electricity"))
         p.add_component(f"bus_{bus}", node)
         meter = GridConnection()
         p.add_component(f"grid_{bus}", meter)
         for unit in (load, meter):
-            arc = Arc(source=node.outlet, destination=unit.utility_electricity)
+            arc = Arc(source=node.connection, destination=unit.utility_electricity)
             p.add_component(f"{unit.local_name}_on_{bus}", arc)
 
     _finish(m)

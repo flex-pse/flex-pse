@@ -213,13 +213,12 @@ Resources
 .. currentmodule:: flexops.core.resources
 
 :class:`Resource` adds a resource node to a model: a property block, ``inlet`` and
-``outlet`` ports that Arcs reach, and a strict balance (what enters equals what
+``outlet`` ports (one ``connection`` port on a utility) that Arcs reach, and a strict balance (what enters equals what
 leaves). A resource holds nothing: storage is a task. A stream resource, on a property package, carries material between
-tasks. A utility resource, built with ``carrier=`` and no package, carries
-electricity or natural gas: units reach it through their ``utility_<carrier>``
-ports, and a ``GridConnection`` or ``GasConnection`` is the boundary task that trades
-it with the outside. ``Resource`` takes exactly one of ``carrier`` and
-``property_package``.
+tasks. A utility resource, on a ``SimpleResource`` named ``electricity`` or
+``natural_gas``, carries that utility: units reach it through their
+``utility_<name>`` ports, and a ``GridConnection`` or ``GasConnection`` is the
+boundary task that trades it with the outside.
 A ``resource`` element builds one. The functions around it:
 
 - :func:`stream_flow_rule` conserves flow over arcs on every unit and resource port

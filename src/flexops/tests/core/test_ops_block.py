@@ -628,7 +628,7 @@ def test_register_fuel_usage(dummy_model):
     assert unit._io_registry.utility_draws["natural_gas"] == [usage]
     port = unit.utility_natural_gas
     assert utility_of_port(port) == nm.UtilityCarrier.NATURAL_GAS
-    assert set(port.vars) == {nm.UTILITY_FLOWS[nm.UtilityKind.FUEL]}
+    assert set(port.vars) == {nm.UTILITY_FLOW}
 
 
 @pytest.mark.unit

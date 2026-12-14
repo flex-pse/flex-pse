@@ -12,6 +12,7 @@ from flexops.tests.fixtures.utility_units import (
     GasBurner,
     Generator,
     add_grid,
+    utility_package,
 )
 from flexops.unit_models import GasConnection, GridConnection, Pump
 
@@ -276,7 +277,7 @@ def test_gas_connection_exports_a_gas_supply_up_to_its_cap():
     usage = m.plant.producer.fuel_usage_natural_gas
     usage.setlb(-5.0)
     usage.setub(0.0)
-    m.plant.natural_gas = Resource(carrier="natural_gas")
+    m.plant.natural_gas = Resource(property_package=utility_package(m, "natural_gas"))
     m.plant.gas_main = GasConnection(max_export=2 * _M3HR)
     connect_utilities(m.plant)
     pyo.TransformationFactory("network.expand_arcs").apply_to(m)

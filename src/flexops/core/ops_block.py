@@ -431,7 +431,7 @@ class OpsBlockData(UnitModelBlockData):
 
         The port, ``utility_<carrier>``, carries the unit's total draw in the
         carrier's fixed units, so an ``Arc`` from a carrier
-        :class:`~flexops.core.resources.Resource`'s outlet connects it without a
+        :class:`~flexops.core.resources.Resource`'s ``connection`` connects it without a
         conversion. A unit that supplies the carrier draws a negative amount.
 
         Args:
@@ -442,7 +442,7 @@ class OpsBlockData(UnitModelBlockData):
             FlexConfigError: If ``var`` can't be converted to the carrier's units,
                 or the port's arcs are already expanded.
         """
-        kind, carrier_units = nm.UTILITY_CARRIERS[carrier]
+        carrier_units = nm.UTILITY_CARRIERS[carrier][1]
         units = parse_units(carrier_units)
 
         def draw(t):
@@ -484,7 +484,7 @@ class OpsBlockData(UnitModelBlockData):
         self.add_component(f"{port_name}_draw", total)
         port = Port(doc=f"Draw of the carrier {carrier.value!r}.")
         self.add_component(port_name, port)
-        port.add(total, nm.UTILITY_FLOWS[kind], rule=stream_flow_rule)
+        port.add(total, nm.UTILITY_FLOW, rule=stream_flow_rule)
         self._io_registry.port_coeffs[port_name] = -1.0
 
     def declare_power(

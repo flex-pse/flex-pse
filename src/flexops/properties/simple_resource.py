@@ -1,10 +1,10 @@
-"""SimpleResource: the property block of a material stream with one flow.
+"""SimpleResource: the property block of a resource with one flow.
 
-A stream whose only state is its flow, in units its config names: on-site biogas,
+A resource whose only state is its flow, in units its config names: on-site biogas,
 steam or any carrier that needs arcs and unit matching but has no pressure,
 temperature or composition to carry. A :class:`~flexops.core.resources.Resource`
-on it has ``inlet`` and ``outlet`` ports. Electricity and natural gas are not
-streams: a ``Resource`` takes them as a ``carrier``, with no property package.
+on it has ``inlet`` and ``outlet`` ports. A package named ``electricity`` or
+``natural_gas`` makes the resource a utility, held in kW or m^3/hr.
 """
 
 from idaes.core import (
@@ -19,7 +19,9 @@ from idaes.core.util.initialization import fix_state_vars, revert_state_vars
 from pyomo.common.config import ConfigValue
 from pyomo.environ import Reals, Var
 from pyomo.environ import units as pyunits
+from pyomo.util.check_units import check_units_equivalent
 
+from flexcore import nomenclature as nm
 from flexcore.exceptions import FlexConfigError
 from flexops.core.units import parse_units
 
@@ -59,7 +61,8 @@ class SimpleResourceData(PhysicalParameterBlock):
         """Parse the units and declare the single phase.
 
         Raises:
-            FlexConfigError: If the resource name or the units are missing.
+            FlexConfigError: If the resource name or the units are missing, or a
+                metered utility's units are not the ones it is held in.
         """
         super().build()
         for field in ("resource", "units"):
@@ -71,9 +74,25 @@ class SimpleResourceData(PhysicalParameterBlock):
                     value=self.config[field],
                 )
         self.flow_units = parse_units(self.config.units)
+        carrier = self.utility
+        if carrier is not None:
+            fixed = nm.UTILITY_CARRIERS[carrier][1]
+            if not check_units_equivalent(self.flow_units, parse_units(fixed)):
+                raise FlexConfigError(
+                    f"SimpleResource {self.name!r} is the utility {carrier.value!r}, "
+                    f"held in {fixed!r}, not {self.config.units!r}.",
+                    field="units",
+                    value=self.config.units,
+                )
         self._state_block_class = SimpleResourceStateBlock
         self.add_component("Stream", Phase())
         self.stream = Component()
+
+    @property
+    def utility(self) -> nm.UtilityCarrier | None:
+        """The metered utility this package names, or ``None`` for a stream."""
+        name = self.config.resource
+        return nm.UtilityCarrier(name) if name in set(nm.UtilityCarrier) else None
 
     def get_flow_basis_var_name(self) -> str:
         """Return the name of the extensive flow state variable.

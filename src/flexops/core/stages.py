@@ -383,8 +383,6 @@ def _pairs(model, ctx: BuildContext, first: str, second: str) -> list[tuple]:
 
 def _resource(model, element):
     """Return the Resource block a resource element describes."""
-    if element.carrier is not None:
-        return Resource(carrier=element.carrier)
     return Resource(property_package=model.find_component(element.property_package))
 
 
@@ -785,7 +783,9 @@ def _build_node_connection(
                 value=conn.port,
             )
         if coeffs[conn.port] < 0:
-            return {"source": node.outlet, "destination": port}
+            utility = node.component("connection")
+            source = node.outlet if utility is None else utility
+            return {"source": source, "destination": port}
         return {"source": port, "destination": node.inlet}
 
     if unit.is_indexed():

@@ -43,7 +43,7 @@ from flexops.costing import (
 )
 from flexops.costing import opex as opex_mod
 from flexops.properties.simple_aqueous import SimpleAqueousFlow
-from flexops.tests.fixtures.utility_units import GasBurner, Load
+from flexops.tests.fixtures.utility_units import GasBurner, Load, utility_package
 from flexops.unit_models import GasConnection, GridConnection, Pump, Tank
 
 _FIXTURES = Path(__file__).parent.parent / "fixtures"
@@ -174,7 +174,7 @@ def _add_utility(m, name: str, connection) -> None:
     Units sit on the model here, not in a plant, so the resource does too.
     """
     if m.component(name) is None:
-        m.add_component(name, Resource(carrier=name))
+        m.add_component(name, Resource(property_package=utility_package(m, name)))
         m.add_component(f"{name}_main", connection)
     connect_utilities(m)
 

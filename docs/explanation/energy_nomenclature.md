@@ -14,10 +14,11 @@ variable.
 
 Rules:
 
-- Every unit model registers at least one power draw, through
+- A unit that draws power registers it, through
   {meth}`~flexops.core.ops_block.OpsBlockData.register_power` or by
   creating one with
-  {meth}`~flexops.core.ops_block.OpsBlockData.declare_power`.
+  {meth}`~flexops.core.ops_block.OpsBlockData.declare_power`. A unit that
+  draws none, such as a tank or a splitter, registers nothing.
 - Both **power** quantities are **powers in kW**, despite the domain word
   "energy." FlexCosting aggregates them into a kW time series and hands
   the electrical one to EECO, both in the model (objective) and as a

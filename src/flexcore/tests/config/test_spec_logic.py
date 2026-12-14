@@ -257,20 +257,20 @@ def test_resource_must_name_a_property_package_element():
 
 
 @pytest.mark.unit
-def test_resource_may_name_a_metered_carrier_instead_of_a_package():
-    carrier = {"kind": "resource", "name": "p.gas", "carrier": "natural_gas"}
-    accepts(pump(), carrier)
+def test_a_utility_package_is_not_the_auto_package_of_a_unit():
+    gas = {
+        "kind": "property_package",
+        "name": "gas_utility",
+        "property_class": "SimpleResource",
+        "options": {"resource": "natural_gas", "units": "m^3/hr"},
+    }
+
+    accepts(pump(), gas, resource(property_package="gas_utility"))
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize(
-    "fields",
-    [{"carrier": "steam"}, {"carrier": "electricity", "property_package": "x"}],
-)
-def test_resource_rejects_an_unknown_carrier_or_both_a_carrier_and_a_package(fields):
-    rejects(
-        spec_dict(plant(), {"kind": "resource", "name": "p.gas", **fields}), "carrier"
-    )
+def test_resource_has_no_carrier_field():
+    rejects(spec_dict(plant(), resource(carrier="natural_gas")), "carrier")
 
 
 @pytest.mark.unit

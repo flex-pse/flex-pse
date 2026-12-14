@@ -226,10 +226,16 @@ def _migrate_0_2_1(data: dict) -> dict:
         if el.get("kind") == "unit" and el.get("unit_model_class") == "GridConnection"
     }
 
-    present = {
-        (el["name"].rpartition(".")[0], el.get("carrier"))
+    packages = {
+        el["name"]: el.get("options", {}).get("resource")
         for el in elements
-        if el.get("kind") == "resource" and el.get("carrier")
+        if el.get("kind") == "property_package"
+        and el.get("property_class") == "SimpleResource"
+    }
+    present = {
+        (el["name"].rpartition(".")[0], packages.get(el.get("property_package")))
+        for el in elements
+        if el.get("kind") == "resource"
     }
 
     def free(name: str) -> str:
@@ -240,14 +246,29 @@ def _migrate_0_2_1(data: dict) -> dict:
 
     added = []
     for utility in ("electricity", *sorted(fuels)):
+        package = next((n for n, u in packages.items() if u == utility), None)
         for plant in plants:
             if (plant, utility) in present:
                 continue
+            if package is None:
+                package = free(f"{utility}_utility")
+                packages[package] = utility
+                added.append(
+                    {
+                        "kind": "property_package",
+                        "name": package,
+                        "property_class": "SimpleResource",
+                        "options": {
+                            "resource": utility,
+                            "units": nm.UTILITY_CARRIERS[nm.UtilityCarrier(utility)][1],
+                        },
+                    }
+                )
             added.append(
                 {
                     "kind": "resource",
                     "name": free(f"{plant}.{utility}".lstrip(".")),
-                    "carrier": utility,
+                    "property_package": package,
                 }
             )
             if utility != "electricity":

@@ -87,7 +87,10 @@ def test_emits_time_package_costing_plant_and_units():
         "2025-01-01T03:00",
         "1 h",
     )
-    assert set(elements(spec, "property_package")) == {"properties"}
+    assert set(elements(spec, "property_package")) == {
+        "properties",
+        "electricity_utility",
+    }
     assert elements(spec, "costing")["costing"].energy_prices["electrical"].units == (
         "USD/kWh"
     )

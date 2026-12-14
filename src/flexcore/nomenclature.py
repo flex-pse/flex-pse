@@ -32,11 +32,11 @@ POWER_THERMAL = "power_thermal"
 
 
 class UtilityKind(enum.StrEnum):
-    """The class of a metered carrier, which fixes its flow's name.
+    """The class of a metered carrier: a power in kW or a fuel's volumetric flow.
 
     Attributes:
-        POWER: Electrical power, a flow named :data:`UTILITY_POWER`.
-        FUEL: A fuel's volumetric flow, named :data:`UTILITY_FUEL`.
+        POWER: Electrical power.
+        FUEL: A fuel's volumetric flow.
     """
 
     POWER = "power"
@@ -61,8 +61,8 @@ UTILITY_CARRIERS: dict[UtilityCarrier, tuple[UtilityKind, str]] = {
 }
 """dict: each metered carrier's class and the units its flow is held in
 everywhere in flex-pse. A unit's draw is converted to them on its utility port,
-so a connection never needs a conversion. A carrier that is not a key here is not
-a utility: model it as a material stream on a property package."""
+so a connection never needs a conversion. A ``SimpleResource`` named
+for a key here is a utility; any other is a material stream."""
 
 
 def carriers_of_kind(kind: UtilityKind) -> tuple[UtilityCarrier, ...]:
@@ -81,14 +81,8 @@ def carriers_of_kind(kind: UtilityKind) -> tuple[UtilityCarrier, ...]:
     )
 
 
-UTILITY_POWER = "power"
-"""str: name of a utility port's flow when it carries electrical power (kW)."""
-
-UTILITY_FUEL = "fuel_volume_flow"
-"""str: name of a utility port's flow when it carries a fuel (m³/hr)."""
-
-UTILITY_FLOWS = {UtilityKind.POWER: UTILITY_POWER, UtilityKind.FUEL: UTILITY_FUEL}
-"""dict: the flow name each carrier class's ports carry."""
+UTILITY_FLOW = "flow"
+"""str: name of the flow on a utility port and on a utility resource's ports."""
 
 UTILITY_PORT_PREFIX = "utility_"
 """str: a unit's port for a carrier it draws is ``f"{UTILITY_PORT_PREFIX}{name}"``,

@@ -8,6 +8,7 @@ from pyomo.environ import units as pyunits
 from flexcore import nomenclature as nm
 from flexops.core.ops_block import OpsBlockData
 from flexops.core.resources import Resource, connect_utilities
+from flexops.properties import SimpleResource
 from flexops.unit_models import GasConnection, GridConnection
 
 
@@ -73,6 +74,15 @@ Generator = globals()["Generator"]
 GasBurner = globals()["GasBurner"]
 
 
+def utility_package(model, name: str):
+    """Return the model's ``SimpleResource`` for a utility, built on first use."""
+    key = f"{name}_utility"
+    if model.component(key) is None:
+        units = nm.UTILITY_CARRIERS[nm.UtilityCarrier(name)][1]
+        model.add_component(key, SimpleResource(resource=name, units=units))
+    return model.component(key)
+
+
 def add_grid(plant, *, fuels=(), expand=True, **limits):
     """Connect every unit on ``plant`` to the grid, and to a gas main per fuel.
 
@@ -86,7 +96,9 @@ def add_grid(plant, *, fuels=(), expand=True, **limits):
     """
     model = plant.model()
     for name in (nm.UtilityCarrier.ELECTRICITY.value, *fuels):
-        plant.add_component(name, Resource(carrier=name))
+        plant.add_component(
+            name, Resource(property_package=utility_package(model, name))
+        )
         if name != nm.UtilityCarrier.ELECTRICITY.value:
             plant.add_component(f"{name}_main", GasConnection(fuel=name))
     plant.grid = GridConnection(**limits)
@@ -107,8 +119,24 @@ def grid_elements(plant: str, *, fuels=()):
     elements = []
     prefix = f"{plant}." if plant else ""
     for name in ("electricity", *fuels):
+        package = f"{prefix.replace('.', '_')}{name}_utility"
         elements.append(
-            {"kind": "resource", "name": f"{prefix}{name}", "carrier": name}
+            {
+                "kind": "property_package",
+                "name": package,
+                "property_class": "SimpleResource",
+                "options": {
+                    "resource": name,
+                    "units": nm.UTILITY_CARRIERS[nm.UtilityCarrier(name)][1],
+                },
+            }
+        )
+        elements.append(
+            {
+                "kind": "resource",
+                "name": f"{prefix}{name}",
+                "property_package": package,
+            }
         )
         if name != "electricity":
             elements.append(
