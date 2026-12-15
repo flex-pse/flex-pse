@@ -1,0 +1,7 @@
+{
+  "id": "python-public-api",
+  "title": "Python public API",
+  "description": "What code importing flexcore, flexdesign, flexops, flexparameterize and flexschedule can use: modules, classes, functions and their signatures.",
+  "extractor": "python-public-api",
+  "renderer": "api"
+}
