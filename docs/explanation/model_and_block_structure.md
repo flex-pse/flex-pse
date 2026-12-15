@@ -21,7 +21,7 @@ kinds.
 ```
 ConcreteModel
 ├── TimeBlock                      the discrete-time substrate (exactly one)
-├── <PropertyPackage>              a parameter block (SimpleAqueousFlow, SimpleUtility, …)
+├── <PropertyPackage>              a parameter block (SimpleAqueousFlow, SimpleResource, …)
 ├── <resource> : Resource          a node units connect to (a stream, or a utility)
 └── <unit>  : OpsBlock             one per process unit
     ├── power_electrical[t]        base power Var(s), kW, indexed by time
@@ -55,7 +55,9 @@ one to three balance constraints as difference equations against
 - The registration API
   ({meth}`~flexops.core.ops_block.OpsBlockData.register_io_variable`,
   {meth}`~flexops.core.ops_block.OpsBlockData.register_process_parameter`,
-  {meth}`~flexops.core.ops_block.OpsBlockData.register_power`).
+  {meth}`~flexops.core.ops_block.OpsBlockData.register_power`). Registering an
+  electrical draw also builds the unit's `utility_electricity` port (see
+  {doc}`resources`).
 - The in place update hook
   {meth}`~flexops.core.ops_block.OpsBlockData.update_parameters`. flex-pse
   **never deletes** a built component. Anything else holding a reference to

@@ -57,7 +57,6 @@ from flexops.core.task_block import Task, TaskData
 from flexops.core.time_block import find_time_block
 from flexops.costing import FlexCosting
 from flexops.properties import PROPERTY_PACKAGES
-from flexops.properties.simple_utility import SimpleUtilityData
 from flexops.surrogates import is_registered
 from flexops.surrogates.base import log_parameter_state
 
@@ -509,13 +508,10 @@ def _unit_element(unit, name: str, packages: dict, costings: dict) -> UnitElemen
                 "it can't be written to a spec.",
                 field=f"{name}.{field}",
             )
-        # 'auto' never picks a utility package, so don't count those
-        candidates = [
-            other
-            for other in named.values()
-            if not isinstance(other, SimpleUtilityData)
-        ]
-        return AUTO if len(candidates) == 1 else matches[0]
+        # a utility's package is never 'auto': a spec's auto skips it
+        autos = [o for o in named.values() if getattr(o, "utility", None) is None]
+        is_auto = getattr(block, "utility", None) is None and len(autos) == 1
+        return AUTO if is_auto else matches[0]
 
     io_variables = [
         {

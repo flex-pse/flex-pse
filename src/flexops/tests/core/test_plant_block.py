@@ -12,6 +12,7 @@ from flexops import PlantBlock
 from flexops.core.ops_block import OpsBlockData
 from flexops.core.time_block import TimeBlock
 from flexops.testing import dummy_time_block
+from flexops.tests.fixtures.utility_units import add_grid
 from flexops.unit_models import BatteryModel, ConstantEnergyIntensityModel
 
 _SURROGATE_KW = 2.0
@@ -53,19 +54,21 @@ def _plant_with_two_units(n: int = 3):
     m.plant = PlantBlock(time_block=m.time_block)
     m.plant.surrogate = ConstantEnergyIntensityModel(property_package=m.properties)
     m.plant.battery = BatteryModel(energy_capacity=10 * pyunits.kWh)
+    add_grid(m.plant, expand=False)
     return m
 
 
 def _fix_power(plant, time_index) -> None:
-    """Fix every unit's power draw to a hand-picked value."""
+    """Fix every unit's power draw, and the grid import that meets it."""
     for t in time_index:
         plant.surrogate.power_electrical[t].fix(_SURROGATE_KW)
         plant.battery.power_electrical[t].fix(_BATTERY_KW)
+        plant.grid.imported[t].fix(_SURROGATE_KW + _BATTERY_KW)
 
 
 @pytest.mark.unit
 def test_aggregation_two_units():
-    """total_electrical/thermal_power equal the hand sum over the plant's units."""
+    """total_electrical_power is the grid's net import; thermal is the units' duty."""
     m = _plant_with_two_units()
     m.plant._build_aggregates()
     _fix_power(m.plant, m.time_block.time_index)
@@ -94,6 +97,7 @@ def test_aggregates_survive_units_added_after_the_first_call():
 
     m.plant.surrogate = ConstantEnergyIntensityModel(property_package=m.properties)
     m.plant.battery = BatteryModel(energy_capacity=10 * pyunits.kWh)
+    add_grid(m.plant, expand=False)
     m.plant._build_aggregates()
     _fix_power(m.plant, m.time_block.time_index)
 
@@ -110,41 +114,15 @@ def test_fuel_aggregation_two_units_same_fuel():
     m.plant = PlantBlock(time_block=m.time_block)
     m.plant.gen_a = DummyFuelUnit(fuel_name="natural_gas")
     m.plant.gen_b = DummyFuelUnit(fuel_name="natural_gas")
+    add_grid(m.plant, fuels=("natural_gas",), expand=False)
     m.plant._build_aggregates()
 
     for t in m.time_block.time_index:
-        m.plant.gen_a.fuel_usage_natural_gas[t].fix(1.5)
-        m.plant.gen_b.fuel_usage_natural_gas[t].fix(2.5)
+        m.plant.natural_gas_main.imported[t].fix(4.0)
 
     for t in m.time_block.time_index:
         assert pyo.value(m.plant.total_fuel_usage["natural_gas", t]) == pytest.approx(
             4.0, rel=1e-6
-        )
-
-
-@pytest.mark.unit
-def test_fuel_aggregation_keeps_distinct_fuels_separate():
-    """Two units registering different fuel names aggregate under separate keys."""
-    m = dummy_time_block(3)
-    m.plant = PlantBlock(time_block=m.time_block)
-    m.plant.gen_gas = DummyFuelUnit(fuel_name="natural_gas")
-    m.plant.gen_oil = DummyFuelUnit(fuel_name="fuel_oil")
-    m.plant._build_aggregates()
-
-    for t in m.time_block.time_index:
-        m.plant.gen_gas.fuel_usage_natural_gas[t].fix(1.0)
-        m.plant.gen_oil.fuel_usage_fuel_oil[t].fix(3.0)
-
-    assert {fuel for fuel, _t in m.plant.total_fuel_usage} == {
-        "natural_gas",
-        "fuel_oil",
-    }
-    for t in m.time_block.time_index:
-        assert pyo.value(m.plant.total_fuel_usage["natural_gas", t]) == pytest.approx(
-            1.0, rel=1e-6
-        )
-        assert pyo.value(m.plant.total_fuel_usage["fuel_oil", t]) == pytest.approx(
-            3.0, rel=1e-6
         )
 
 
@@ -157,9 +135,10 @@ def test_fuel_aggregation_survives_units_added_after_the_first_call():
     assert m.plant.component("total_fuel_usage") is None
 
     m.plant.gen = DummyFuelUnit(fuel_name="natural_gas")
+    add_grid(m.plant, fuels=("natural_gas",), expand=False)
     m.plant._build_aggregates()
     for t in m.time_block.time_index:
-        m.plant.gen.fuel_usage_natural_gas[t].fix(2.0)
+        m.plant.natural_gas_main.imported[t].fix(2.0)
 
     for t in m.time_block.time_index:
         assert pyo.value(m.plant.total_fuel_usage["natural_gas", t]) == pytest.approx(

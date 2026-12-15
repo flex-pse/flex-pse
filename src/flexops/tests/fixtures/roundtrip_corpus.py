@@ -18,7 +18,7 @@ from flexops.logic import (
     add_status,
     register_parallel_group,
 )
-from flexops.tests.fixtures.utility_units import add_grid
+from flexops.tests.fixtures.utility_units import add_grid, utility_package
 from flexops.tests.sample_extensions import minimize_power, terminal_level
 
 FIXTURES = Path(__file__).parent
@@ -523,7 +523,6 @@ def resource_balances() -> pyo.ConcreteModel:
         start_date="2025-01-01", end_date="2025-01-01T08:00", time_step=1 * pyunits.hr
     )
     m.properties = fo.SimpleAqueousFlow()
-    m.power = fo.SimpleUtility(resource="electricity")
     m.site = fo.PlantBlock(time_block=m.time_block)
     m.site.well = fo.Feed(property_package=m.properties)
     m.site.pump = fo.Pump(
@@ -539,13 +538,15 @@ def resource_balances() -> pyo.ConcreteModel:
     m.site.a4 = Arc(
         source=m.site.treated_node.outlet, destination=m.site.supply.inlet_a
     )
-    m.site.electricity = Resource(property_package=m.power)
+    m.site.electricity = Resource(property_package=utility_package(m, "electricity"))
     m.site.grid = fo.GridConnection(max_import=500 * pyunits.kW)
     m.site.a6 = Arc(
-        source=m.site.electricity.outlet, destination=m.site.pump.utility_electricity
+        source=m.site.electricity.connection,
+        destination=m.site.pump.utility_electricity,
     )
     m.site.a7 = Arc(
-        source=m.site.electricity.outlet, destination=m.site.grid.utility_electricity
+        source=m.site.electricity.connection,
+        destination=m.site.grid.utility_electricity,
     )
     return m
 
@@ -592,7 +593,6 @@ def resource_utility() -> pyo.ConcreteModel:
     )
     m.water = fo.SimpleAqueousFlow()
     m.steam = fo.SimpleGasFlow()
-    m.fuel = fo.SimpleUtility(resource="natural_gas")
     m.site = fo.PlantBlock(time_block=m.time_block)
     m.site.boiler = fo.Boiler(
         feedwater_property_package=m.water,
@@ -601,13 +601,13 @@ def resource_utility() -> pyo.ConcreteModel:
         heating_values={"natural_gas": 10.5 * pyunits.kWh / pyunits.m**3},
         unit_commitment=UnitCommitmentConfig(status=False),
     )
-    m.site.gas = Resource(property_package=m.fuel)
+    m.site.gas = Resource(property_package=utility_package(m, "natural_gas"))
     m.site.gas_main = fo.GasConnection(fuel="natural_gas")
     m.site.a2 = Arc(
-        source=m.site.gas.outlet, destination=m.site.boiler.utility_natural_gas
+        source=m.site.gas.connection, destination=m.site.boiler.utility_natural_gas
     )
     m.site.a3 = Arc(
-        source=m.site.gas.outlet, destination=m.site.gas_main.utility_natural_gas
+        source=m.site.gas.connection, destination=m.site.gas_main.utility_natural_gas
     )
     add_grid(m.site, expand=False)
     return m
@@ -627,7 +627,6 @@ def resource_boundaries() -> pyo.ConcreteModel:
         start_date="2025-01-01", end_date="2025-01-01T03:00", time_step=1 * pyunits.hr
     )
     m.properties = fo.SimpleAqueousFlow()
-    m.power = fo.SimpleUtility(resource="electricity")
     m.site = fo.PlantBlock(time_block=m.time_block)
     m.site.well = fo.Feed(property_package=m.properties)
     m.site.pump = fo.Pump(
@@ -648,12 +647,12 @@ def resource_boundaries() -> pyo.ConcreteModel:
     m.site.solar = fo.GenericRenewables(
         capacity=10 * pyunits.kW, capacity_factor=[0.2, 0.5, 0.8]
     )
-    m.site.electricity = Resource(property_package=m.power)
+    m.site.electricity = Resource(property_package=utility_package(m, "electricity"))
     for name in ("pump", "battery", "solar"):
         m.site.add_component(
             f"{name}_power",
             Arc(
-                source=m.site.electricity.outlet,
+                source=m.site.electricity.connection,
                 destination=m.site.component(name).utility_electricity,
             ),
         )

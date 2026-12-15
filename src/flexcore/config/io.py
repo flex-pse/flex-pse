@@ -26,6 +26,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from pydantic import ValidationError
 
+from flexcore import nomenclature as nm
 from flexcore.config.layout import ConfigLayout, spec_file
 from flexcore.config.schema import DRConfig, HistoricalPower, PriceSpec, TimeConfig
 from flexcore.config.spec import (
@@ -212,7 +213,7 @@ def _migrate_0_2_1(data: dict) -> dict:
             fuels.update(
                 key
                 for key in (el.get("energy_prices") or {})
-                if key != "electrical" and not key.startswith("thermal")
+                if key in nm.carriers_of_kind(nm.UtilityKind.FUEL)
             )
     plants = [el["name"] for el in elements if el.get("kind") == "plant"]
     if any(
@@ -225,17 +226,16 @@ def _migrate_0_2_1(data: dict) -> dict:
         if el.get("kind") == "unit" and el.get("unit_model_class") == "GridConnection"
     }
 
-    utility_packages = {
-        el.get("name"): (el.get("options") or {}).get("resource")
+    packages = {
+        el["name"]: el.get("options", {}).get("resource")
         for el in elements
         if el.get("kind") == "property_package"
-        and el.get("property_class") == "SimpleUtility"
+        and el.get("property_class") == "SimpleResource"
     }
     present = {
-        (el["name"].rpartition(".")[0], utility_packages[el.get("property_package")])
+        (el["name"].rpartition(".")[0], packages.get(el.get("property_package")))
         for el in elements
         if el.get("kind") == "resource"
-        and el.get("property_package") in utility_packages
     }
 
     def free(name: str) -> str:
@@ -246,18 +246,22 @@ def _migrate_0_2_1(data: dict) -> dict:
 
     added = []
     for utility in ("electricity", *sorted(fuels)):
-        package = None
+        package = next((n for n, u in packages.items() if u == utility), None)
         for plant in plants:
             if (plant, utility) in present:
                 continue
             if package is None:
                 package = free(f"{utility}_utility")
+                packages[package] = utility
                 added.append(
                     {
                         "kind": "property_package",
                         "name": package,
-                        "property_class": "SimpleUtility",
-                        "options": {"resource": utility},
+                        "property_class": "SimpleResource",
+                        "options": {
+                            "resource": utility,
+                            "units": nm.UTILITY_CARRIERS[nm.UtilityCarrier(utility)][1],
+                        },
                     }
                 )
             added.append(
@@ -296,8 +300,9 @@ def _migrate_0_2_1(data: dict) -> dict:
             "units sit on it, got an electricity resource and a GridConnection, and "
             "a resource and a GasConnection for each fuel in energy_prices. A fuel "
             "billed only through a tariff needs its resource and GasConnection "
-            "added by hand. Please update your config "
-            "files accordingly.",
+            "added by hand, and a fuel other than natural_gas is no longer a "
+            "metered utility: model it as a resource on a property package. "
+            "Please update your config files accordingly.",
             FlexMigrationWarning,
             stacklevel=3,
         )

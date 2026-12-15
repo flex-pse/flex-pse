@@ -902,17 +902,17 @@ class FlexCostingData(FlowsheetCostingBlockData):
                 connecting its utility port to a resource.
         """
         from flexops.core.resources import (  # deferred: resources imports units
-            check_utility_draws_connected,
+            check_draws_accounted,
         )
 
-        check_utility_draws_connected(self.model())
+        check_draws_accounted(self.model())
         self._connections: dict[str, list] = {}
-        for block in self.model().component_data_objects(
-            pyo.Block, active=True, descend_into=True
-        ):
-            if getattr(block, "trades_utility", False):
-                self._connections.setdefault(block.utility_name(), []).append(block)
-        grid = self._connections.get(nm.ELECTRICITY_RESOURCE, [])
+        for block, registry in iter_io_registry(self.model()):
+            for carrier in {r.resource for r in registry.boundary} & set(
+                nm.UtilityCarrier
+            ):
+                self._connections.setdefault(str(carrier), []).append(block)
+        grid = self._connections.get(nm.UtilityCarrier.ELECTRICITY, [])
         vars_by_carrier: dict[str, list] = {"electrical": [c.net_import for c in grid]}
         for _block, registry in iter_io_registry(self.model()):
             for rec in registry.power:
@@ -977,7 +977,7 @@ class FlexCostingData(FlowsheetCostingBlockData):
         vars_by_fuel = {
             name: [c.net_import for c in connections]
             for name, connections in self._connections.items()
-            if name != nm.ELECTRICITY_RESOURCE
+            if name != nm.UtilityCarrier.ELECTRICITY
         }
         self._fuel_names = sorted(vars_by_fuel)
         self.aggregate_fuel_usage = pyo.Var(
@@ -1027,6 +1027,36 @@ class FlexCostingData(FlowsheetCostingBlockData):
                 )
             }
         return _price_in_units(terms, per_quantity_units)
+
+    def _require_metered(self) -> None:
+        """Fail if a native price names a carrier that nothing meters.
+
+        Only a ``GridConnection`` or a ``GasConnection`` brings electricity or
+        natural gas into the plant, and only what crosses it is billed. A price for
+        a carrier with no connection would bill ``0`` and look like a working model.
+
+        Raises:
+            FlexConfigError: If ``energy_prices`` or ``export_prices`` has a key,
+                other than a thermal one, with no connection behind it.
+        """
+        metered = {"electrical": nm.UtilityCarrier.ELECTRICITY} | {
+            str(c): c
+            for c in nm.UtilityCarrier
+            if c is not nm.UtilityCarrier.ELECTRICITY
+        }
+        for key in [*self._prices, *self._export_prices]:
+            if key.startswith("thermal"):
+                continue
+            carrier = metered.get(key)
+            if carrier is None or str(carrier) not in self._connections:
+                raise FlexConfigError(
+                    f"{key!r} is priced, but nothing meters it: add a "
+                    f"{'GridConnection' if key == 'electrical' else 'GasConnection'} "
+                    "to bring it into the plant, or drop the price. A price on a "
+                    "carrier with no connection would bill 0.",
+                    field="energy_prices",
+                    value=key,
+                )
 
     def _require_priced(self, carrier: str, utility: str) -> None:
         """Fail if nothing prices ``carrier`` — neither a flat price nor a tariff.
@@ -1118,7 +1148,7 @@ class FlexCostingData(FlowsheetCostingBlockData):
             initialize=0.0, units=cur, doc="Electricity cost (base currency)."
         )
         # With no GridConnection the plant buys no electricity: no price needed.
-        grid = self._connections.get(nm.ELECTRICITY_RESOURCE, [])
+        grid = self._connections.get(nm.UtilityCarrier.ELECTRICITY, [])
         if grid:
             self._require_priced("electrical", _ELECTRIC)
         if not grid:
@@ -1188,6 +1218,7 @@ class FlexCostingData(FlowsheetCostingBlockData):
             )
 
         # --- fuels: bill each discovered fuel on its own sub-block ---------
+        self._require_metered()
         fuel_names = self._fuel_names
         for name in fuel_names:
             self._build_fuel_leg(tb, cur, dt_hours, name)
@@ -1351,8 +1382,7 @@ class FlexCostingData(FlowsheetCostingBlockData):
                 parts = [c.component(f"{c.prefix}_{name}") for c in connections]
                 return (
                     var[t]
-                    == sum(pyunits.convert(p[t], units) for p in parts if p is not None)
-                    + 0 * units
+                    == sum(pyunits.convert(p[t], units) for p in parts) + 0 * units
                 )
 
             for name, var in (("import", imported), ("export", exported)):

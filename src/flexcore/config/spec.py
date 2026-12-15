@@ -22,6 +22,7 @@ from pydantic import (
     model_validator,
 )
 
+from flexcore import nomenclature as nm
 from flexcore.config.schema import (
     CostingConfig,
     DegradationSpec,
@@ -74,9 +75,6 @@ KINDS: dict[str, tuple[str, bool]] = {
 
 STAGE_ORDER = tuple(dict.fromkeys(stage for stage, _ in KINDS.values()))
 """Build stages in the order the registry lists them."""
-
-UTILITY_PROPERTY_CLASS = "SimpleUtility"
-"""str: the property class that makes a resource a utility; 'auto' never picks it."""
 
 AUTO = "auto"
 """Value of a unit's package field that means the model's only package."""
@@ -727,18 +725,17 @@ class ObjectiveElement(_StrictModel):
 class ResourceElement(_StrictModel):
     """A resource node: what enters it equals what leaves it at every step.
 
-    A resource holds nothing; storage is a task, like a Tank. Units reach it
-    through their connections; a unit that draws a utility connects to its plant's
-    one resource for that utility by default.
+    A resource holds nothing. Units reach it through their connections; a unit
+    that draws a utility connects to its plant's one resource for that utility by
+    default.
     """
 
     kind: Literal["resource"]
     name: str = Field(description="Dotted path of the resource's block.")
     property_package: str = Field(
         description="Name of the property_package element that sets the resource's "
-        "states and units. A SimpleUtility package makes it a utility (electricity "
-        "or a fuel), any other a material stream. Both are reached by connections, "
-        "and what enters equals what leaves at every step."
+        "states and units. A SimpleResource named 'electricity' or 'natural_gas' "
+        "makes a utility."
     )
 
 
@@ -978,12 +975,18 @@ class FlowsheetSpec(_StrictModel):
             kind: The element kind.
 
         Returns:
-            The element names, leaving out utility property packages.
+            The element names. A utility's package (a ``SimpleResource`` named for
+            a metered utility) is left out: only a resource uses it, so a unit
+            reaches it by name.
         """
         return [
             el.name
             for el in self.of_kind(kind)
-            if getattr(el, "property_class", None) != UTILITY_PROPERTY_CLASS
+            if not (
+                kind == "property_package"
+                and el.property_class == "SimpleResource"
+                and el.options.get("resource") in set(nm.UtilityCarrier)
+            )
         ]
 
     def _check_package(self, label: str, choice: str | None, kind: str) -> None:

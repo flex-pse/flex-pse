@@ -19,7 +19,6 @@ from flexops.core.plant_block import PlantBlockData
 from flexops.core.task_block import TaskData, task_of
 from flexops.core.time_block import find_time_block
 from flexops.logic._records import record
-from flexops.properties.simple_utility import SimpleUtilityData
 
 
 class ErrorType(enum.StrEnum):
@@ -41,6 +40,23 @@ def _live_arcs(block) -> Iterator:
     for arc in block.component_data_objects(Arc, active=None, descend_into=True):
         if arc.active or arc.expanded_block is not None:
             yield arc
+def utility_of_port(port) -> str | None:
+    """Return the carrier a unit's port draws, or ``None`` for a material port.
+
+    Args:
+        port: Any Pyomo ``Port``.
+
+    Returns:
+        The carrier name, if ``port`` is a unit's ``utility_<carrier>`` port
+        built by ``register_power`` or ``register_fuel_usage``; else ``None``.
+    """
+    registry = getattr(port.parent_block(), "_io_registry", None)
+    if registry is None:
+        return None
+    carrier = port.local_name.removeprefix(nm.UTILITY_PORT_PREFIX)
+    if carrier == port.local_name or carrier not in registry.utility_draws:
+        return None
+    return carrier
 
 
 def _port_package(port):
@@ -99,40 +115,34 @@ def _check_units_match(node, port, far, arc) -> None:
 
 
 def _check_utility_end(node, far, arc) -> None:
-    """Raise unless the far end of a utility's arc carries that same utility.
+    """Raise unless the far end of a carrier's arc draws that same carrier.
 
     Args:
-        node: The utility resource.
+        node: The carrier node.
         far: The port at the arc's other end.
         arc: The arc.
 
     Raises:
-        FlexConfigError: If ``far`` is a material port, or carries another utility.
+        FlexConfigError: If ``far`` is not a utility port, or draws another
+            carrier.
     """
     unit = far.parent_block()
-    utility = getattr(far, "_flex_utility", None)
-    if utility is None and isinstance(_port_package(far), SimpleUtilityData):
+    carrier = utility_of_port(far)
+    if carrier is None:
         raise FlexConfigError(
-            f"{arc.name!r} joins {far.name!r} to {node.name!r}, the utility "
-            f"{node.utility_name!r}. A unit reaches a utility through its "
-            f"'{nm.UTILITY_PORT_PREFIX}{node.utility_name}' port, which "
-            "register_power or register_fuel_usage builds; the grid and the gas "
-            "main connect as a GridConnection or a GasConnection.",
+            f"{arc.name!r} joins {node.name!r}, which carries "
+            f"{node.carrier.value!r}, to {far.name!r}, a material port. A "
+            f"unit reaches a carrier through its "
+            f"'{nm.UTILITY_PORT_PREFIX}{node.carrier}' port, which register_power "
+            "or register_fuel_usage builds; the grid and the gas main connect as a "
+            "GridConnection or a GasConnection.",
             field="port",
             value=unit.name,
         )
-    if utility is None:
+    if carrier != node.carrier:
         raise FlexConfigError(
-            f"{arc.name!r} joins {node.name!r}, the utility {node.utility_name!r}, to "
-            f"{far.name!r}, a material port. Connect a unit's "
-            f"'{nm.UTILITY_PORT_PREFIX}{node.utility_name}' port instead.",
-            field="port",
-            value=unit.name,
-        )
-    if utility[0] != node.utility_name:
-        raise FlexConfigError(
-            f"{arc.name!r} joins {far.name!r}, which carries {utility[0]!r}, to "
-            f"{node.name!r}, which carries {node.utility_name!r}.",
+            f"{arc.name!r} joins {far.name!r}, which draws {carrier!r}, to "
+            f"{node.name!r}, which carries {node.carrier.value!r}.",
             field="port",
             value=unit.name,
         )
@@ -152,25 +162,27 @@ def _check_node_port(node, port) -> None:
     """
     package = node.config.property_package
     for arc in _live_port_arcs(port):
-        if (arc.source is port) == (port is node.inlet):
+        far = arc.source if arc.destination is port else arc.destination
+        unit = far.parent_block()
+        # before direction, so a material port gets the error that says how to connect
+        if node.carrier is not None:
+            _check_utility_end(node, far, arc)
+        if (arc.source is port) == (port.local_name == "inlet"):
             raise FlexConfigError(
                 f"{arc.name!r} runs the wrong way through {port.name!r}: a resource's "
-                "inlet is an Arc's destination and its outlet an Arc's source.",
+                "inlet is an Arc's destination, and its outlet or a utility's "
+                "connection an Arc's source.",
                 field="port",
                 value=port.name,
             )
-        far = arc.source if arc.destination is port else arc.destination
-        unit = far.parent_block()
-        if node.utility is not None:
-            _check_utility_end(node, far, arc)
-        else:
+        if node.carrier is None:
             far_package = _port_package(far)
             far_class = _package_class(far_package)
-            if getattr(far, "_flex_utility", None) is not None:
+            if utility_of_port(far) is not None:
                 raise FlexConfigError(
                     f"{arc.name!r} joins {far.name!r}, a utility port, to "
                     f"{node.name!r}, a material stream. Connect it to a Resource "
-                    "on a SimpleUtility.",
+                    "with a carrier.",
                     field="port",
                     value=unit.name,
                 )
@@ -213,11 +225,11 @@ def _task_link(first, second) -> bool:
 
 
 def _check_utility_port(port) -> None:
-    """Raise unless every arc on a unit's utility port comes from that utility's outlet.
+    """Raise unless every arc on a unit's utility port comes from its utility.
 
     A utility port carries what its unit draws, negative when the unit supplies the
-    utility, so it always connects from a utility resource's outlet. Into an inlet,
-    or straight to another unit, the sign would be lost.
+    utility, so it always connects from a utility resource's ``connection``. Into the
+    resource, or straight to another unit, the sign would be lost.
 
     Args:
         port: A unit's ``utility_<name>`` port.
@@ -225,7 +237,7 @@ def _check_utility_port(port) -> None:
     Raises:
         FlexConfigError: If an arc on it reaches anything else.
     """
-    name = port._flex_utility[0]
+    name = utility_of_port(port)
     for arc in _live_port_arcs(port):
         far = arc.source if arc.destination is port else arc.destination
         node = far.parent_block()
@@ -235,7 +247,7 @@ def _check_utility_port(port) -> None:
             raise FlexConfigError(
                 f"{arc.name!r} joins {port.name!r} to {far.name!r}. A utility port "
                 f"carries what its unit draws of {name!r}, negative when the unit "
-                "supplies it, so connect it from the outlet of a Resource on that "
+                "supplies it, so connect it from the connection of a Resource on that "
                 "utility, whether the unit draws or supplies.",
                 field="port",
                 value=port.name,
@@ -253,8 +265,9 @@ def stream_flow_rule(port, name: str, index_set) -> None:
     Raises:
         FlexConfigError: If the port already has an expanded arc, an undirected arc
             shares a port with another arc or touches a resource, a resource's
-            arcs fail its checks, a utility port reaches anything but its
-            utility's outlet, or a resource's flow was fixed by hand.
+            arcs fail its checks, several arcs share a port that carries states
+            besides its flow, a utility port reaches anything but its
+            utility's connection, or a resource's flow was fixed by hand.
 
     Warns:
         FlexResourceWarning: The first time a resource's port is expanded, if its
@@ -280,15 +293,24 @@ def stream_flow_rule(port, name: str, index_set) -> None:
             )
         Port.Equality(port, name, index_set)
         return
-    if getattr(port, "_flex_utility", None) is not None:
+    if utility_of_port(port) is not None:
         _check_utility_port(port)
     member = port.vars[name]
     if is_node:
         _check_node_port(node, port)
+        shared = [n for n in port.vars if not sums_over_arcs(port, n)]
+        if len(arcs) > 1 and shared:
+            raise FlexConfigError(
+                f"{port.name!r} has {len(arcs)} arcs and carries {shared}, which a "
+                "resource holds equal across every arc rather than mixing. Mix the "
+                "streams in a Mixer first.",
+                field="port",
+                value=port.name,
+            )
         if not getattr(node, "_flex_verified", False):
             # every arc exists by now, so the balance's sides are final
             node._flex_verified = True
-            _verify_node(node, ErrorType.WARN)
+            _verify_node(node, ErrorType.ERROR)
         # open a side closed at zero, off the bound where an interior point stalls
         far = arcs[0].source if arcs[0].destination is port else arcs[0].destination
         for key in index_set:
@@ -299,6 +321,7 @@ def stream_flow_rule(port, name: str, index_set) -> None:
                     field="port",
                     value=port.name,
                 )
+            # shortcut: no explicit zero constraint; revisit if it churns
             member[key].unfix()
             member[key].set_value(pyo.value(far.vars[name][key], exception=False))
     first = member[next(iter(index_set))]
@@ -375,13 +398,14 @@ class ResourceData(UnitModelBlockData):
     task does that work: a ``Feed`` supplies a material stream and a ``Product``
     takes it, and a
     :class:`~flexops.unit_models.general.utility_connection.UtilityConnectionData`
-    (a ``GridConnection`` or a ``GasConnection``) trades a utility with the grid or the
-    gas main. Each carries its own limits and prices.
+    (a ``GridConnection`` or a ``GasConnection``) trades a metered carrier with the
+    grid or the gas main. Each carries its own limits and prices.
 
-    A utility resource is one on a
-    :class:`~flexops.properties.simple_utility.SimpleUtility` package, like
-    electricity or natural gas. Every unit that draws or supplies it connects its
-    ``utility_<name>`` port to the resource's outlet.
+    A resource on a :class:`~flexops.properties.simple_resource.SimpleResource`
+    named ``electricity`` or ``natural_gas`` is a utility, held in kW or m^3/hr. Every
+    unit that draws or supplies it connects its ``utility_<name>`` port to the
+    resource's ``connection`` port, its only port. Any other resource is a material
+    stream, with ``inlet`` and ``outlet`` ports.
 
     A resource holds nothing: storage is a task, like a ``Tank`` or a battery,
     whose ports connect to resources.
@@ -394,40 +418,62 @@ class ResourceData(UnitModelBlockData):
         "property_package",
         ConfigValue(
             default=None,
-            description="Property block setting the resource's states and units. "
-            "A SimpleUtility makes a utility (electricity or a fuel), any other a "
-            "material stream. Both are reached by arcs.",
+            description="Property block setting the resource's states and units.",
         ),
     )
 
     @property
-    def utility(self) -> SimpleUtilityData | None:
-        """The utility package, or ``None`` for a material stream."""
-        package = self.config.property_package
-        return package if isinstance(package, SimpleUtilityData) else None
-
-    @property
-    def utility_name(self) -> str | None:
-        """The utility's name, which names units' ports for it, or ``None``."""
-        utility = self.utility
-        return None if utility is None else utility.config.resource
+    def carrier(self) -> nm.UtilityCarrier | None:
+        """The metered utility this resource balances, or ``None`` for a stream."""
+        return getattr(self.config.property_package, "utility", None)
 
     def build(self) -> None:
         """Build the ports, the flow balance and one value of each other state.
 
         Raises:
-            FlexConfigError: If the property package is missing or the block is
+            FlexConfigError: If there is no ``property_package``, or the block is
                 indexed.
         """
         super().build()
         package = self.config.property_package
         if package is None or self.parent_component().is_indexed():
             raise FlexConfigError(
-                f"Resource {self.name!r} needs a property_package, and can't be "
+                f"Resource {self.name!r} needs a property_package and can't be "
                 "indexed: a spec has no form for that.",
                 field="property_package",
+                value=None,
             )
         time_index = find_time_block(self.model()).time_index
+        if self.carrier is None:
+            self._build_stream(package, time_index)
+        else:
+            self._build_utility(package, time_index)
+        record(
+            self.model(),
+            "resource",
+            name=self.getname(fully_qualified=True),
+            property_package=package.getname(fully_qualified=True),
+        )
+
+    def _build_utility(self, package, time_index) -> None:
+        """Build a utility's one port: the signed draws on it sum to zero."""
+        self.state = package.build_state_block(time_index=time_index)
+        # by time, as a unit's draw is: the package also indexes flow by phase
+        flow_name = package.get_flow_basis_var_name()
+        phase = next(iter(package.phase_list))
+        flow = pyo.Reference(self.state.define_state_vars()[flow_name][:, phase])
+        self.flow = flow
+        self.flow.fix(0.0)
+        self.connection = Port(doc="Where units draw or supply the utility.")
+        self.connection.add(self.flow, nm.UTILITY_FLOW, rule=stream_flow_rule)
+        self.balance = pyo.Constraint(
+            time_index,
+            rule=lambda _, t: self.flow[t] == 0,
+            doc="The draws on the utility sum to zero.",
+        )
+
+    def _build_stream(self, package, time_index) -> None:
+        """Build a material stream's ports and balance over its package's states."""
         self.inlet_state = package.build_state_block(time_index=time_index)
         self.outlet_state = package.build_state_block(time_index=time_index)
         flow_name = package.get_flow_basis_var_name()
@@ -461,12 +507,6 @@ class ResourceData(UnitModelBlockData):
                     ),
                 ),
             )
-        record(
-            self.model(),
-            "resource",
-            name=self.getname(fully_qualified=True),
-            property_package=package.getname(fully_qualified=True),
-        )
 
 
 # ``declare_process_block_class`` injects the constructible wrapper at runtime;
@@ -490,13 +530,17 @@ def _report_one_sided(message: str, error_type: ErrorType, resource: str) -> Non
     warnings.warn(message, FlexResourceWarning, stacklevel=3)
 
 
-def _can_supply(unit, utility) -> bool:
-    """Return whether a unit on a utility resource can supply it."""
-    if getattr(unit, "trades_utility", False):
-        return True
-    return utility.kind is nm.UtilityKind.POWER and getattr(
-        unit, "supplies_power", False
+def _is_meter(unit, carrier) -> bool:
+    """Return whether a unit registers a boundary flow for ``carrier``."""
+    registry = getattr(unit, "_io_registry", None)
+    return registry is not None and any(
+        rec.resource == carrier for rec in registry.boundary
     )
+
+
+def _can_supply(unit, carrier) -> bool:
+    """Return whether a unit on a carrier resource can supply it on site."""
+    return _is_meter(unit, carrier) or getattr(unit, "supplies_power", False)
 
 
 def _sides(node) -> tuple[bool, bool]:
@@ -508,7 +552,7 @@ def _sides(node) -> tuple[bool, bool]:
     Returns:
         ``(has_supply, has_consumer)``. A material stream is supplied through its
         inlet and taken through its outlet. Every unit on a utility connects to its
-        outlet with a signed draw, so a utility has a supply when one of them can
+        connection with a signed draw, so a utility has a supply when one of them can
         supply it (a ``UtilityConnection``, or for power a unit that sets
         ``supplies_power``), and a consumer when at least two units share it: one
         unit can't balance itself.
@@ -536,8 +580,8 @@ def check_stream_arcs(block) -> None:
         pyo.Block, active=True, descend_into=True
     ):
         if isinstance(candidate, ResourceData):
-            _check_node_port(candidate, candidate.inlet)
-            _check_node_port(candidate, candidate.outlet)
+            for port in candidate.component_objects(Port):
+                _check_node_port(candidate, port)
 
 
 def _verify_node(node, error_type: ErrorType) -> None:
@@ -551,11 +595,11 @@ def _verify_node(node, error_type: ErrorType) -> None:
         FlexConfigError: If nothing can supply it, or nothing can take it, while
             something is connected, and ``error_type`` is ``ERROR``.
     """
-    if not (_live_port_arcs(node.inlet) or _live_port_arcs(node.outlet)):
+    if not any(_live_port_arcs(port) for port in node.component_objects(Port)):
         return
-    if node.utility is not None and all(
-        getattr(arc.destination.parent_block(), "trades_utility", False)
-        for arc in _live_port_arcs(node.outlet)
+    if node.carrier is not None and all(
+        _is_meter(arc.destination.parent_block(), node.carrier)
+        for arc in _live_port_arcs(node.connection)
     ):
         return  # only connections to the outside: nothing on site draws it yet
     has_supply, has_consumer = _sides(node)
@@ -567,11 +611,11 @@ def _verify_node(node, error_type: ErrorType) -> None:
         if not has_supply
         else "Connect a Product or another unit to its outlet"
     )
-    if node.utility is not None:
+    if node.carrier is not None:
         hint = (
             "Connect a GridConnection, a GasConnection or a unit that makes it"
             if not has_supply
-            else "Connect what draws it to its outlet"
+            else "Connect what draws it to its connection"
         )
     _report_one_sided(
         f"Resource {node.name!r} has {missing}, so its balance forces its flows to "
@@ -581,17 +625,16 @@ def _verify_node(node, error_type: ErrorType) -> None:
     )
 
 
-def verify_resources(block, *, error_type: ErrorType | str = ErrorType.WARN) -> None:
+def verify_resources(block, *, error_type: ErrorType | str = ErrorType.ERROR) -> None:
     """Check every resource under ``block`` against the model as it is now.
 
-    Arc expansion runs the same checks on each resource it expands, warning about a
-    one-sided balance, so a model built by hand is checked too. Call this with
-    ``error_type="error"`` to make that an error, before arcs are expanded, or after
-    changing the model.
+    Arc expansion runs the same checks on each resource it expands, so a model built
+    by hand is checked too. A one-sided balance is an error; pass ``error_type="warn"``
+    to report it as a warning while a model is being assembled.
 
     Args:
         block: A plant, network or the whole model.
-        error_type: How to report a one-sided balance: ``"warn"`` or ``"error"``.
+        error_type: How to report a one-sided balance: ``"error"`` or ``"warn"``.
 
     Raises:
         FlexConfigError: If ``error_type`` is unknown, a resource's arc runs the wrong
@@ -612,7 +655,7 @@ def verify_resources(block, *, error_type: ErrorType | str = ErrorType.WARN) -> 
             value=error_type,
         ) from exc
     check_stream_arcs(block)
-    check_utility_draws_connected(block)
+    check_draws_accounted(block)
     for candidate in block.component_data_objects(
         pyo.Block, active=True, descend_into=True
     ):
@@ -621,7 +664,7 @@ def verify_resources(block, *, error_type: ErrorType | str = ErrorType.WARN) -> 
 
 
 def utility_resources(block) -> dict[str, list]:
-    """Return the active utility resources under ``block``, by utility name.
+    """Return the active carrier resources under ``block``, by carrier name.
 
     Args:
         block: A plant, network or the whole model.
@@ -633,8 +676,8 @@ def utility_resources(block) -> dict[str, list]:
     for candidate in block.component_data_objects(
         pyo.Block, active=True, descend_into=True
     ):
-        if isinstance(candidate, ResourceData) and candidate.utility is not None:
-            found.setdefault(candidate.utility_name, []).append(candidate)
+        if isinstance(candidate, ResourceData) and candidate.carrier is not None:
+            found.setdefault(str(candidate.carrier), []).append(candidate)
     return found
 
 
@@ -661,7 +704,7 @@ def _utility_ports(block) -> Iterator:
                 yield unit, name, unit.component(f"{nm.UTILITY_PORT_PREFIX}{name}")
 
 
-def check_utility_draws_connected(block) -> None:
+def check_draws_accounted(block) -> None:
     """Raise if a unit draws a utility without connecting to a resource for it.
 
     Electricity and fuels are resources: a unit's draw is supplied, and billed
@@ -683,10 +726,11 @@ def check_utility_draws_connected(block) -> None:
             continue
         found = nodes.get(name)
         hint = (
-            "connect it from the outlet of " + ", ".join(repr(n.name) for n in found)
+            "connect it from the connection of "
+            + ", ".join(repr(n.name) for n in found)
             if found
-            else f"add a Resource on SimpleUtility(resource={name!r}) and connect "
-            "it from that resource's outlet"
+            else f"add a Resource on a SimpleResource named {name!r} and connect "
+            "it from that resource's connection"
         )
         units.append(unit.name)
         problems.append(
@@ -713,7 +757,7 @@ def connect_utilities(plant) -> list:
     """Connect each unconnected utility port in a plant to the plant's resource.
 
     For each unit in ``plant`` that draws a utility and whose ``utility_<name>``
-    port has no arc yet, adds an ``Arc`` from the outlet of the plant's one resource
+    port has no arc yet, adds an ``Arc`` from the connection of the plant's one resource
     for that utility. Given the model, it does the same for the units and resources
     on the model that are in no plant. A spec does this for every plant and for the
     model, so a unit's ``connections`` only need to name a utility resource when
@@ -735,10 +779,10 @@ def connect_utilities(plant) -> list:
     for node in plant.component_data_objects(pyo.Block, active=True, descend_into=True):
         if (
             isinstance(node, ResourceData)
-            and node.utility is not None
+            and node.carrier is not None
             and _plant_of(node) is plant
         ):
-            nodes.setdefault(node.utility_name, []).append(node)
+            nodes.setdefault(str(node.carrier), []).append(node)
     added, seen = [], set()
     for unit, name, port in list(_utility_ports(plant)):
         component = unit.parent_component()
@@ -774,12 +818,12 @@ def connect_utilities(plant) -> list:
             arc = Arc(
                 indices,
                 rule=lambda _, i, c=component, p=port_name, n=node: {
-                    "source": n.outlet,
+                    "source": n.connection,
                     "destination": c[i].component(p),
                 },
             )
         else:
-            arc = Arc(source=node.outlet, destination=port)
+            arc = Arc(source=node.connection, destination=port)
         plant.add_component(arc_name, arc)
         added.append(arc)
     return added

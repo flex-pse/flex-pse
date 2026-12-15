@@ -8,7 +8,7 @@ from pyomo.environ import units as pyunits
 from flexcore import nomenclature as nm
 from flexops.core.ops_block import OpsBlockData
 from flexops.core.resources import Resource, connect_utilities
-from flexops.properties.simple_utility import SimpleUtility
+from flexops.properties import SimpleResource
 from flexops.unit_models import GasConnection, GridConnection
 
 
@@ -74,6 +74,15 @@ Generator = globals()["Generator"]
 GasBurner = globals()["GasBurner"]
 
 
+def utility_package(model, name: str):
+    """Return the model's ``SimpleResource`` for a utility, built on first use."""
+    key = f"{name}_utility"
+    if model.component(key) is None:
+        units = nm.UTILITY_CARRIERS[nm.UtilityCarrier(name)][1]
+        model.add_component(key, SimpleResource(resource=name, units=units))
+    return model.component(key)
+
+
 def add_grid(plant, *, fuels=(), expand=True, **limits):
     """Connect every unit on ``plant`` to the grid, and to a gas main per fuel.
 
@@ -86,13 +95,11 @@ def add_grid(plant, *, fuels=(), expand=True, **limits):
         The ``GridConnection``.
     """
     model = plant.model()
-    for name in (nm.ELECTRICITY_RESOURCE, *fuels):
-        package = model.component(f"{name}_utility")
-        if package is None:
-            package = SimpleUtility(resource=name)
-            model.add_component(f"{name}_utility", package)
-        plant.add_component(name, Resource(property_package=package))
-        if name != nm.ELECTRICITY_RESOURCE:
+    for name in (nm.UtilityCarrier.ELECTRICITY.value, *fuels):
+        plant.add_component(
+            name, Resource(property_package=utility_package(model, name))
+        )
+        if name != nm.UtilityCarrier.ELECTRICITY.value:
             plant.add_component(f"{name}_main", GasConnection(fuel=name))
     plant.grid = GridConnection(**limits)
     connect_utilities(plant)
@@ -101,32 +108,34 @@ def add_grid(plant, *, fuels=(), expand=True, **limits):
     return plant.grid
 
 
-def grid_elements(plant: str, *, fuels=(), packages=True):
+def grid_elements(plant: str, *, fuels=()):
     """Return the spec elements that wire ``plant`` to the grid (and gas mains).
 
     Pass ``plant=""`` for units on the model, in no plant.
 
-    An electricity package, resource and ``GridConnection``, and per fuel a package,
-    resource and ``GasConnection``. Units connect to them by default. Pass
-    ``packages=False`` for every plant but the first, which share its packages.
+    An electricity resource and ``GridConnection``, and per fuel a resource and
+    ``GasConnection``. Units connect to them by default.
     """
     elements = []
     prefix = f"{plant}." if plant else ""
     for name in ("electricity", *fuels):
-        if packages:
-            elements.append(
-                {
-                    "kind": "property_package",
-                    "name": f"{name}_utility",
-                    "property_class": "SimpleUtility",
-                    "options": {"resource": name},
-                }
-            )
+        package = f"{prefix.replace('.', '_')}{name}_utility"
+        elements.append(
+            {
+                "kind": "property_package",
+                "name": package,
+                "property_class": "SimpleResource",
+                "options": {
+                    "resource": name,
+                    "units": nm.UTILITY_CARRIERS[nm.UtilityCarrier(name)][1],
+                },
+            }
+        )
         elements.append(
             {
                 "kind": "resource",
                 "name": f"{prefix}{name}",
-                "property_package": f"{name}_utility",
+                "property_package": package,
             }
         )
         if name != "electricity":
