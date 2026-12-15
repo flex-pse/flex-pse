@@ -1,0 +1,10 @@
+{
+  "id": "python-dependencies",
+  "title": "Python dependencies",
+  "description": "What pyproject.toml declares: required dependencies, each extra's optional dependencies, the supported Python versions and the build backend. There is no lockfile, so each dependency shows its declared range, not a resolved version or what it pulls in.",
+  "extractor": "python-dependencies",
+  "renderer": "dependencies",
+  "presentation": {
+    "versionAttributes": ["version", "resolved"]
+  }
+}
