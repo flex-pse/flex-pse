@@ -1,8 +1,8 @@
 """Print the structure of one flex-pse-examples model, built with this flex-pse.
 
 Run by the `example-models` projection (projection.json beside this file) once
-per example, after .github/projections/environment.json installs this flex-pse
-and the pinned flex-pse-examples into .venv-projections. Usage:
+per example, after .github/workflows/projections.yml installs this flex-pse and
+the pinned flex-pse-examples into .venv-projections. Usage:
 
     .venv-projections/bin/python .github/projections/example-models/dump.py \
         pump_scheduling

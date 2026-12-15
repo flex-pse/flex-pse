@@ -1,18 +1,41 @@
 {
   "id": "example-models",
   "title": "Example models",
-  "description": "Each flex-pse-examples flowsheet built (not solved) with this revision's flex-pse: one line per Pyomo component with its type and size, plus any warnings or build error. The examples are pinned in .github/projections/environment.json.",
+  "description": "Each flex-pse-examples flowsheet built (not solved) with this revision's flex-pse: one line per Pyomo component with its type and size, plus any warnings or build error. The examples are pinned in .github/workflows/projections.yml.",
   "extractor": "command-output",
   "renderer": "text-diff",
   "inputs": {
     "commands": [
-      {"id": "datacenter_flex", "label": "datacenter_flex", "command": [".venv-projections/bin/python", ".github/projections/example-models/dump.py", "datacenter_flex"]},
-      {"id": "desalination_scheduling", "label": "desalination_scheduling", "command": [".venv-projections/bin/python", ".github/projections/example-models/dump.py", "desalination_scheduling"]},
-      {"id": "pump_scheduling", "label": "pump_scheduling", "command": [".venv-projections/bin/python", ".github/projections/example-models/dump.py", "pump_scheduling"]}
+      {
+        "id": "datacenter_flex",
+        "label": "datacenter_flex",
+        "command": [
+          ".venv-projections/bin/python",
+          ".github/projections/example-models/dump.py",
+          "datacenter_flex"
+        ]
+      },
+      {
+        "id": "desalination_scheduling",
+        "label": "desalination_scheduling",
+        "command": [
+          ".venv-projections/bin/python",
+          ".github/projections/example-models/dump.py",
+          "desalination_scheduling"
+        ]
+      },
+      {
+        "id": "pump_scheduling",
+        "label": "pump_scheduling",
+        "command": [
+          ".venv-projections/bin/python",
+          ".github/projections/example-models/dump.py",
+          "pump_scheduling"
+        ]
+      }
     ]
   },
   "execution": {
-    "timeoutMs": 300000,
-    "prepare": ["venv", "flex-pse", "flex-pse-examples"]
+    "timeoutMs": 300000
   }
 }

@@ -5,8 +5,8 @@ name: Projections
 # Pushes to main give PRs a base to compare with.
 #
 # python-public-api and python-dependencies only read files. example-models
-# installs this commit's flex-pse plus the pinned flex-pse-examples (see
-# .github/projections/environment.json) and builds each example, so it needs
+# builds each flex-pse-examples flowsheet with this commit's flex-pse, using the
+# .venv-projections environment the step below installs, so it needs
 # `trust: true`: it runs the PR's own code, as the CI workflow's tests already
 # do. Kept safe the same way: plain pull_request event, no secrets, read-only
 # token, credentials not persisted.
@@ -22,6 +22,11 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # The flex-pse-examples commit example-models builds. Moving it is its own
+  # PR, whose comment then shows how the examples themselves changed.
+  EXAMPLES_REF: af0024bbffae27a5ceca6a9f48a4fd4c91176105
+
 jobs:
   projections:
     runs-on: ubuntu-latest
@@ -30,7 +35,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false # extractors never see the token
-      - uses: astral-sh/setup-uv@v6 # the example-models prepare steps run uv
+      - uses: astral-sh/setup-uv@v6
+      # --no-deps: the examples' own dependencies would pull flex-pse 0.4.0.
+      # Installed at all because their `extension` entry points import from it.
+      - name: Install flex-pse and the pinned examples for example-models
+        run: |
+          uv venv --python 3.13 .venv-projections
+          uv pip install --python .venv-projections -e .
+          uv pip install --python .venv-projections --no-deps \
+            "flex-pse-examples @ git+https://github.com/flex-pse/flex-pse-examples@${EXAMPLES_REF}"
       - uses: githubnext/projections@v0
         with:
           trust: true
