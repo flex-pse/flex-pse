@@ -18,6 +18,7 @@ from flexcore.exceptions import FlexConfigError, FlexResourceWarning
 from flexops.core.plant_block import PlantBlockData
 from flexops.core.task_block import TaskData, task_of
 from flexops.core.time_block import find_time_block
+from flexops.core.units import parse_units
 from flexops.logic._records import record
 
 
@@ -40,6 +41,8 @@ def _live_arcs(block) -> Iterator:
     for arc in block.component_data_objects(Arc, active=None, descend_into=True):
         if arc.active or arc.expanded_block is not None:
             yield arc
+
+
 def utility_of_port(port) -> str | None:
     """Return the carrier a unit's port draws, or ``None`` for a material port.
 
@@ -48,8 +51,10 @@ def utility_of_port(port) -> str | None:
 
     Returns:
         The carrier name, if ``port`` is a unit's ``utility_<carrier>`` port
-        built by ``register_power`` or ``register_fuel_usage``; else ``None``.
+        built by ``register_power`` or ``register_fuel_usage``, or a task port
+        standing for one; else ``None``.
     """
+    port = unit_port(port)
     registry = getattr(port.parent_block(), "_io_registry", None)
     if registry is None:
         return None
@@ -243,7 +248,7 @@ def _check_utility_port(port) -> None:
         node = far.parent_block()
         if _task_link(port, far):
             continue
-        if not (isinstance(node, ResourceData) and far is node.outlet):
+        if not (isinstance(node, ResourceData) and far is node.component("connection")):
             raise FlexConfigError(
                 f"{arc.name!r} joins {port.name!r} to {far.name!r}. A utility port "
                 f"carries what its unit draws of {name!r}, negative when the unit "
@@ -557,13 +562,14 @@ def _sides(node) -> tuple[bool, bool]:
         ``supplies_power``), and a consumer when at least two units share it: one
         unit can't balance itself.
     """
-    inlet_arcs = _live_port_arcs(node.inlet)
-    outlet_arcs = _live_port_arcs(node.outlet)
-    utility = node.utility
-    if utility is None:
-        return bool(inlet_arcs), bool(outlet_arcs)
-    units = [unit_port(arc.destination).parent_block() for arc in outlet_arcs]
-    return any(_can_supply(unit, utility) for unit in units), len(units) > 1
+    if node.carrier is None:
+        return bool(_live_port_arcs(node.inlet)), bool(_live_port_arcs(node.outlet))
+    units = [
+        unit_port(arc.destination).parent_block()
+        for arc in _live_port_arcs(node.connection)
+    ]
+    # shortcut: a free power var that may go either way isn't detected
+    return any(_can_supply(unit, node.carrier) for unit in units), len(units) > 1
 
 
 def check_stream_arcs(block) -> None:
@@ -991,26 +997,40 @@ def add_task_ports(model) -> list:
                         )
                 name = _port_name(unit, port, plant)
                 into_unit = moving[0].destination is port
-                package = next(
-                    p.parent_block() for p in moving[0].ports if p is not port
-                ).config.property_package
-                state = package.build_state_block(
-                    time_index=find_time_block(model).time_index
-                )
-                task.add_component(f"{name}_state", state)
-                conserve_flow(
-                    task.add_port(name=name, block=state),
-                    package.get_flow_basis_var_name(),
-                )
-                task_port = task.component(name)
+                time_index = find_time_block(model).time_index
+                carrier = utility_of_port(port)
+                if carrier is not None:
+                    # a utility port carries one time-indexed flow, as the unit's does
+                    flow = pyo.Var(
+                        time_index,
+                        initialize=0.0,
+                        units=parse_units(nm.UTILITY_CARRIERS[carrier][1]),
+                    )
+                    task.add_component(f"{name}_flow", flow)
+                    task_port = Port(doc=f"Draw of {carrier!r} by {port.name!r}.")
+                    task.add_component(name, task_port)
+                    task_port.add(flow, nm.UTILITY_FLOW, rule=stream_flow_rule)
+                else:
+                    package = next(
+                        p.parent_block() for p in moving[0].ports if p is not port
+                    ).config.property_package
+                    state = package.build_state_block(time_index=time_index)
+                    task.add_component(f"{name}_state", state)
+                    conserve_flow(
+                        task.add_port(name=name, block=state),
+                        package.get_flow_basis_var_name(),
+                    )
+                    task_port = task.component(name)
                 task.port_units[name] = port
-                if getattr(port, "_flex_utility", None) is not None:
-                    task_port._flex_utility = port._flex_utility
                 for arc in moving:
                     node = next(p.parent_block() for p in arc.ports if p is not port)
                     _drop_arc(arc)
+                    supply = node.component("connection")
                     ends = (
-                        {"source": node.outlet, "destination": task_port}
+                        {
+                            "source": node.outlet if supply is None else supply,
+                            "destination": task_port,
+                        }
                         if into_unit
                         else {"source": task_port, "destination": node.inlet}
                     )
