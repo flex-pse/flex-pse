@@ -12,7 +12,6 @@ from flexops import (
     NetworkBlock,
     PlantBlock,
     Resource,
-    SimpleUtility,
     Task,
     build_model,
     connect_utilities,
@@ -27,7 +26,7 @@ from flexops.costing.opex import currency_units
 from flexops.testing import dummy_time_block
 from flexops.tests.core.test_assembler import network_spec
 from flexops.tests.core.test_tasks import INTENSITY, _pump
-from flexops.tests.fixtures.utility_units import add_grid
+from flexops.tests.fixtures.utility_units import add_grid, utility_package
 from flexops.unit_models import Feed, Product, Pump, Tank
 
 DEMO = "src/flexops/tests/fixtures/plant_config_demo.json"
@@ -325,16 +324,15 @@ def test_connect_utilities_leaves_members_wired_by_hand_alone():
     m = dummy_time_block(2)
     p = m.plant = PlantBlock(time_block=m.time_block)
     p.pumps = Pump([1, 2], property_package=m.properties, energy_intensity=INTENSITY)
-    m.power = SimpleUtility(resource="electricity")
-    p.east = Resource(property_package=m.power)
-    p.hand = Arc(source=p.east.outlet, destination=p.pumps[1].utility_electricity)
+    p.east = Resource(property_package=utility_package(m, "electricity"))
+    p.hand = Arc(source=p.east.connection, destination=p.pumps[1].utility_electricity)
 
     connect_utilities(p)
 
     assert len(p.pumps[1].utility_electricity.arcs()) == 1
     assert len(p.pumps[2].utility_electricity.arcs()) == 1
     (arc,) = p.pumps[2].utility_electricity.arcs()
-    assert arc.source is p.east.outlet
+    assert arc.source is p.east.connection
 
 
 @pytest.mark.unit

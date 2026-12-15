@@ -12,6 +12,7 @@ from flexcore.exceptions import FlexConfigError
 from flexops.properties.simple_gas import SimpleGasFlowData
 from flexops.surrogates import MultilinearSurrogate
 from flexops.testing import UnitModelTestHarness, dummy_gas_time_block
+from flexops.tests.fixtures.utility_units import add_grid
 from flexops.unit_models import Combustor
 from flexops.unit_models.powergeneration.combustor import CombustorPowerRelation
 
@@ -578,18 +579,14 @@ def test_combustor_registers_single_utility_fuel_usage():
 
 
 @pytest.mark.unit
-def test_combustor_registers_multiple_utility_fuel_usage():
-    """Multiple utility_fuel_source names each get their own flow Var."""
-    _, unit = _combustor(
-        3,
-        inlet_names=("digester_gas",),
-        utility_fuel_source=["natural_gas", "propane"],
-    )
-    draws = unit._io_registry.utility_draws
-    assert set(draws) - {"electricity"} == {"natural_gas", "propane"}
-    assert all(len(draws[name]) == 1 for name in ("natural_gas", "propane"))
-    assert unit.find_component("utility_flow_natural_gas") is not None
-    assert unit.find_component("utility_flow_propane") is not None
+def test_combustor_refuses_a_utility_fuel_flex_pse_does_not_meter():
+    """Only natural gas is a metered utility fuel; others are material inlets."""
+    with pytest.raises(FlexConfigError, match="propane"):
+        _combustor(
+            3,
+            inlet_names=("digester_gas",),
+            utility_fuel_source=["natural_gas", "propane"],
+        )
 
 
 @pytest.mark.unit
@@ -700,34 +697,6 @@ def test_combustor_utility_fuel_only_heating_value():
 
 
 @pytest.mark.unit
-def test_combustor_utility_fuel_only_with_multiple_blend_ratios():
-    """Multiple utility fuels with no inlets and blend ratio constraints."""
-    _, unit = _combustor(
-        3,
-        inlet_names=(),
-        utility_fuel_source=["natural_gas", "propane"],
-        blend_ratio=[
-            {"natural_gas": "propane", "ratio": 2.0},
-        ],
-    )
-    ports = {
-        p.local_name
-        for p in unit.component_objects(Port, descend_into=False)
-        if not p.local_name.startswith(nm.UTILITY_PORT_PREFIX)
-    }
-    assert ports == {"outlet"}
-    for name in ("natural_gas", "propane"):
-        assert unit.find_component(f"utility_flow_{name}") is not None
-
-    constraint = unit.find_component("blend_ratio_natural_gas_propane_constraint")
-    assert constraint is not None
-    for t in range(3):
-        unit.utility_flow_propane[t].fix(1.0)
-        unit.utility_flow_natural_gas[t].fix(2.0)
-        assert pyo.value(constraint[t].body) == pytest.approx(0.0, abs=1e-9)
-
-
-@pytest.mark.unit
 def test_combustor_utility_fuel_only_rejects_unknown_fuel_in_blend():
     """blend_ratio with an unknown fuel name raises when no inlets exist."""
     with pytest.raises(FlexConfigError, match="blend_ratio"):
@@ -779,23 +748,6 @@ def test_combustor_blend_ratio_between_inlet_and_utility():
 
 
 @pytest.mark.unit
-def test_combustor_blend_ratio_between_two_utility_fuels():
-    """blend_ratio works when both fuels are utility fuel sources."""
-    _, unit = _combustor(
-        3,
-        inlet_names=("digester_gas",),
-        utility_fuel_source=["natural_gas", "propane"],
-        blend_ratio={"natural_gas": "propane", "ratio": 3.0},
-    )
-    constraint = unit.find_component("blend_ratio_natural_gas_propane_constraint")
-    assert constraint is not None
-    for t in range(3):
-        unit.utility_flow_propane[t].fix(1.0)
-        unit.utility_flow_natural_gas[t].fix(3.0)
-        assert pyo.value(constraint[t].body) == pytest.approx(0.0, abs=1e-9)
-
-
-@pytest.mark.unit
 def test_combustor_multiple_blend_ratios_builds_multiple_constraints():
     """A list of blend_ratio dicts builds multiple parameters and constraints."""
     _, unit = _combustor(
@@ -835,8 +787,8 @@ def test_combustor_multiple_blend_ratios_with_utility_fuel():
     """Multiple blend ratios work across inlet and utility fuel sources."""
     _, unit = _combustor(
         3,
-        inlet_names=("digester_gas",),
-        utility_fuel_source=["natural_gas", "propane"],
+        inlet_names=("digester_gas", "propane"),
+        utility_fuel_source=["natural_gas"],
         blend_ratio=[
             {"digester_gas": "natural_gas", "ratio": 2.0},
             {"digester_gas": "propane", "ratio": 4.0},
@@ -848,7 +800,7 @@ def test_combustor_multiple_blend_ratios_with_utility_fuel():
 
     for t in range(3):
         unit.utility_flow_natural_gas[t].fix(1.0)
-        unit.utility_flow_propane[t].fix(1.0)
+        unit.flow_in_propane[t].fix(1.0)
         unit.flow_in_digester_gas[t].fix(2.0)
         assert pyo.value(
             unit.blend_ratio_digester_gas_natural_gas_constraint[t].body
@@ -940,6 +892,7 @@ def test_combustor_exports_net_against_plant_load():
     m.plant = PlantBlock(time_block=m.time_block)
     m.plant.combustor = Combustor(property_package=m.properties, inlet_names=("fuel",))
     m.plant.load = ConstantEnergyIntensityModel(property_package=m.aqueous_properties)
+    add_grid(m.plant)
     m.plant._build_aggregates()
 
     for t in m.time_block.time_index:

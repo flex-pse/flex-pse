@@ -52,7 +52,6 @@ m.time_block = fo.TimeBlock(
     start_date="2025-01-01", end_date="2025-01-02", time_step=1 * pyunits.hr
 )
 m.properties = fo.SimpleAqueousFlow()
-m.power = fo.SimpleUtility(resource="electricity")
 m.costing = fo.FlexCosting(
     time_block=m.time_block,
     energy_prices={"electrical": 0.1 * currency_units("USD") / pyunits.kWh},
@@ -65,7 +64,8 @@ m.site.pump = fo.ConstantEnergyIntensityModel(
     costing_package=m.costing,
 )
 m.site.tank_to_pump = Arc(source=m.site.tank.outlet, destination=m.site.pump.inlet)
-m.site.electricity = fo.Resource(property_package=m.power)
+m.electricity = fo.SimpleResource(resource="electricity", units="kW")
+m.site.electricity = fo.Resource(property_package=m.electricity)
 m.site.grid = fo.GridConnection()
 fo.connect_utilities(m.site)  # the pump and the grid draw from the electricity resource
 pyo.TransformationFactory("network.expand_arcs").apply_to(m)
@@ -98,7 +98,7 @@ with warnings.catch_warnings():
 dump_spec(spec, "site.json")
 ```
 
-`site.json` lists the time horizon, the two packages, the costing block, the plant,
+`site.json` lists the time horizon, the property packages, the costing block, the plant,
 the electricity resource, the pump, the tank and the grid connection with their arcs, a `status` element, an `extension` element naming
 `plant_extensions:end_full`, the objective, and this element for the fix:
 

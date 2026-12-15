@@ -147,7 +147,7 @@ def network_spec(directory: Path) -> Path:
         {"kind": "plant", "name": "net.a"},
         *grid_elements("net.a"),
         {"kind": "plant", "name": "net.b"},
-        *grid_elements("net.b", packages=False),
+        *grid_elements("net.b"),
         pump("net.a.pump", connections=[{"port": "outlet", "to": "net.b.tank.inlet"}]),
         unit("net.a.tank", connections=[{"port": "outlet", "to": "net.a.pump.inlet"}]),
         pump("net.b.pump"),

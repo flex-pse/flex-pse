@@ -22,6 +22,7 @@ from flexops import (
     validate_rtn,
 )
 from flexops.core.compare import assert_models_equivalent
+from flexops.core.resources import utility_of_port
 from flexops.costing.opex import currency_units
 from flexops.testing import dummy_time_block
 from flexops.tests.core.test_assembler import pump, spec_dict, unit
@@ -199,7 +200,8 @@ def test_a_utility_task_port_passes_the_utility_checks():
     assert m.p.treatment.port_units["pump_utility_electricity"] is (
         m.p.pump.utility_electricity
     )
-    assert task_port._flex_utility == m.p.pump.utility_electricity._flex_utility
+    assert utility_of_port(task_port) == utility_of_port(m.p.pump.utility_electricity)
+    assert utility_of_port(task_port) == "electricity"
 
 
 @pytest.mark.unit

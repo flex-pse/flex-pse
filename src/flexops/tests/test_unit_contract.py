@@ -95,7 +95,7 @@ def build_grid_connection():
 def build_gas_connection():
     m = plant_model()
     m.plant.unit = fo.GasConnection(
-        fuel="biogas",
+        fuel="natural_gas",
         max_import=[5 * pyunits.m**3 / pyunits.hr] * 3,
         max_export=0 * pyunits.m**3 / pyunits.hr,
     )

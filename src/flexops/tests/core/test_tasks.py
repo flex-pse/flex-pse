@@ -2,11 +2,9 @@
 
 import pyomo.environ as pyo
 import pytest
-from pyomo.core.expr.visitor import identify_variables
 from pyomo.environ import units as pyunits
 from pyomo.network import Arc
 
-from flexcore import nomenclature as nm
 from flexcore.config.io import load_spec
 from flexcore.config.spec import SCHEMA_VERSION
 from flexcore.exceptions import FlexConfigError
@@ -15,7 +13,6 @@ from flexops import (
     NetworkBlock,
     PlantBlock,
     Resource,
-    SimpleUtility,
     Task,
     build_model,
     emit_model,
@@ -25,6 +22,7 @@ from flexops import (
 from flexops.core.compare import assert_models_equivalent
 from flexops.core.task_block import task_of
 from flexops.testing import dummy_time_block
+from flexops.tests.fixtures.utility_units import add_grid
 from flexops.unit_models import Feed, Product, Pump
 
 INTENSITY = 0.5 * pyunits.kWh / pyunits.m**3
@@ -135,32 +133,23 @@ def test_a_unit_cannot_be_in_two_tasks():
 
 
 @pytest.mark.unit
-def test_a_plant_totals_the_power_of_units_in_a_task():
+def test_the_plant_still_wires_the_units_in_a_task_to_its_utilities():
     m = _plant()
     task = _two_unit_task(m, "task")
 
-    m.plant._build_aggregates()
+    add_grid(m.plant, expand=False)
 
-    total = m.plant.component(nm.TOTAL_POWER_VARS[nm.PowerKind.ELECTRICAL][0])
-    found = {id(var) for var in identify_variables(total[0].expr)}
     for unit in task.units:
-        assert id(unit.power_electrical[0]) in found
+        (arc,) = unit.utility_electricity.arcs()
+        assert arc.source is m.plant.electricity.connection
 
 
 @pytest.mark.unit
 def test_units_in_a_task_draw_a_utility_through_their_own_ports():
     m = _plant()
     task = _two_unit_task(m, "task")
-    m.power = SimpleUtility(resource="electricity")
     p = m.plant
-    p.grid = Feed(property_package=m.power)
-    p.electricity = Resource(property_package=m.power)
-    p.from_grid = Arc(source=p.grid.outlet_a, destination=p.electricity.inlet)
-    for unit in task.units:
-        p.add_component(
-            f"{unit.local_name}_power",
-            Arc(source=p.electricity.outlet, destination=unit.utility_electricity),
-        )
+    add_grid(p, expand=False)
 
     edges = resource_graph(p).resources["plant.electricity"].edges
 
@@ -329,6 +318,8 @@ def test_a_mixed_flowsheet_builds_without_being_validated():
     m = _plant()
     first, second = _pump(m, m.plant, "first"), _pump(m, m.plant, "second")
     m.plant.link = Arc(source=first.outlet, destination=second.inlet)
+    m.plant.into_first = Arc(source=m.plant.raw.outlet, destination=first.inlet)
+    m.plant.out_second = Arc(source=second.outlet, destination=m.plant.treated.inlet)
     pyo.TransformationFactory("network.expand_arcs").apply_to(m)
 
     assert getattr(m, "rtn_validated", False) is False
@@ -396,6 +387,8 @@ def test_validation_still_sees_arcs_after_expansion():
     m = _plant()
     first, second = _pump(m, m.plant, "first"), _pump(m, m.plant, "second")
     m.plant.link = Arc(source=first.outlet, destination=second.inlet)
+    m.plant.into_first = Arc(source=m.plant.raw.outlet, destination=first.inlet)
+    m.plant.out_second = Arc(source=second.outlet, destination=m.plant.treated.inlet)
     pyo.TransformationFactory("network.expand_arcs").apply_to(m)
 
     with pytest.raises(FlexConfigError, match=r"plant\.link"):

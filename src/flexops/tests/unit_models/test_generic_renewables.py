@@ -8,6 +8,7 @@ from flexcore import nomenclature as nm
 from flexcore.exceptions import FlexConfigError
 from flexops.surrogates import MultilinearSurrogate
 from flexops.testing import UnitModelTestHarness, dummy_time_block
+from flexops.tests.fixtures.utility_units import add_grid
 from flexops.unit_models import GenericRenewables
 from flexops.unit_models.powergeneration.generic_renewables import RenewableTechnology
 
@@ -537,6 +538,7 @@ def test_generic_renewables_exports_net_against_plant_load():
         capacity=10 * pyunits.kW, capacity_factor=[0.2, 0.5, 0.8]
     )
     m.plant.load = ConstantEnergyIntensityModel(property_package=m.properties)
+    add_grid(m.plant)
     m.plant._build_aggregates()
 
     for t in m.time_block.time_index:
