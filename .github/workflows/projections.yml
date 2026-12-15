@@ -1,0 +1,26 @@
+name: Projections
+
+# Extracts the public API of the commit each run checked out (on PRs, GitHub's
+# merge commit) and uploads it as an artifact. Pushes to main give PRs a base
+# to compare with. The python-public-api extractor parses source with `ast`
+# and never imports or runs repository code, so no install step is needed.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  projections:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false # extractors never see the token
+      - uses: githubnext/projections@v0
