@@ -2141,20 +2141,24 @@
           "title": "Name",
           "type": "string"
         },
+        "ports": {
+          "default": false,
+          "description": "Give this task a port for each of its units' resource ports, which the resource connects to instead of the unit. The ports add only linear equalities, so the solved model is the same.",
+          "title": "Ports",
+          "type": "boolean"
+        },
         "units": {
-          "description": "Unit element names (or members, like 'p.pump[0]') in the task, all on the task's plant and each in at most one task.",
+          "description": "Unit element names (or members, like 'p.pump[0]') in the task, all on the task's plant and each in at most one task. Units named '<task>.<unit>' join the task without being listed.",
           "items": {
             "type": "string"
           },
-          "minItems": 1,
           "title": "Units",
           "type": "array"
         }
       },
       "required": [
         "kind",
-        "name",
-        "units"
+        "name"
       ],
       "title": "TaskElement",
       "type": "object"
@@ -2482,7 +2486,7 @@
     },
     "rtn": {
       "default": false,
-      "description": "Build the flowsheet as a resource-task network: each task gets a port for every port of its units that connects to a resource, and that resource connects to the task port. Needs at least one task element. The ports add only linear equalities, so the solved model is the same.",
+      "description": "Validate the flowsheet as a pure resource-task network: every arc joins a resource to a task, or two units in one task. Needs at least one task element.",
       "title": "Rtn",
       "type": "boolean"
     },

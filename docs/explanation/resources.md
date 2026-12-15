@@ -83,27 +83,47 @@ plant go through resources.
 
 - A unit in no task is a task by itself: a `Pump`, a `Tank`, a `Feed`, a
   `Product`, a `GridConnection`.
-- A {class}`~flexops.core.task_block.Task` names several units of one plant that act
-  and swap as one. Until it gets task ports, it holds no blocks of its own. The units stay where they are, so
-  their names don't change, and the arcs between them are the task's own.
+- A {class}`~flexops.core.task_block.Task` groups several units of one plant that act
+  and swap as one, and the arcs between them are the task's own. A task gets its
+  units in two ways, and one task may use both.
+
+A task can **list** units that already exist. They stay where they are, so their
+names don't change:
 
 ```python
 p.pretreat = fo.Task(units=[p.floc, p.filter])
 p.link = Arc(source=p.floc.outlet, destination=p.filter.inlet)
 ```
 
+Or units can be **built on** the task. A nested unit's name is
+`plant.task.unit`, and it joins the task without being listed:
+
+```python
+p.pretreat = fo.Task()
+p.pretreat.floc = fo.Pump(property_package=m.water, energy_intensity=0.5 * kWh / m**3)
+p.pretreat.filter = fo.Pump(property_package=m.water, energy_intensity=0.2 * kWh / m**3)
+p.pretreat.link = Arc(source=p.pretreat.floc.outlet, destination=p.pretreat.filter.inlet)
+```
+
 A `Task` is built directly on a `PlantBlock`, and every unit in it must be on that
-plant. A unit is in at most one task. {func}`~flexops.core.task_block.task_of` takes
-a unit, or any block inside one, and returns its `Task`, or the block it was given
-if the unit is in none. The plant's totals count each unit once.
+plant. A unit is in at most one task, so a unit built on one task can't be listed in
+another. {func}`~flexops.core.task_block.task_of` takes a unit, or any block inside
+one, and returns its `Task`, or the block it was given if the unit is in none.
+`task.units` lists both kinds. The plant's totals count each unit once.
 
 A task's place in the network is the set of resource connections it presents.
 Another task with the same set can replace it, whatever units it holds.
 
-In a spec, a `task` element lists the units:
+In a spec, a `task` element lists the units, or a `unit` element is named under the
+task (`plant.pretreat.floc`), or both. A task needs at least one unit of either kind:
 
 ```json
 {"kind": "task", "name": "plant.pretreat", "units": ["plant.floc", "plant.filter"]}
+```
+
+```json
+{"kind": "task", "name": "plant.pretreat"},
+{"kind": "unit", "name": "plant.pretreat.floc", "unit_model_class": "Pump"}
 ```
 
 The element is optional. A spec with no `task` element is as valid as before, and
@@ -430,18 +450,26 @@ building, expanding arcs and costing; only `validate_rtn` complains.
 (resources-make-rtn)=
 ## The resource-task view
 
+Two choices are independent. `rtn` validates the model as a pure resource-task
+network, and a task's `ports` gives that task a port for each of its units' resource
+ports. Either, both or neither can be on.
+
 A spec sets `"rtn": true` at the top level, or `build_model(spec, rtn=True)` asks for
 it. `rtn=None`, the default, uses the spec, and `rtn=False` turns it off. The spec
 must hold at least one `task` element: a spec with `"rtn": true` and none raises
 `FlexConfigError` when it loads, and `build_model(spec, rtn=True)` raises it when it
 builds. After the connections and default utility wiring, and before arcs are
-expanded, `build_model` runs {func}`~flexops.core.resources.add_task_ports` and then
-{func}`~flexops.core.resources.validate_rtn`.
+expanded, `build_model` runs {func}`~flexops.core.resources.add_task_ports` for the
+tasks whose element has `"ports": true`, then, with `rtn`,
+{func}`~flexops.core.resources.validate_rtn`. `rtn` adds no ports.
 
-`add_task_ports` gives each `Task` a port for every member-unit port that has arcs to
+`add_task_ports(model, tasks=None)` gives each task given (every task if `tasks` is
+omitted) a port for every member-unit port that has arcs to
 a resource, utility ports included. The task port is named `<unit>_<port>`, with the
-unit's path taken relative to the plant and each run of non-word characters changed
-to one `_` (`pumps[1]` gives `pumps_1_inlet`). It has its own state block,
+unit's path taken relative to the plant for a listed unit and to the task for a unit
+built on it, and each run of non-word characters changed
+to one `_` (`pumps[1]` gives `pumps_1_inlet`; a pump built on `treatment` gives
+`pump_inlet`). It has its own state block,
 `<name>_state`, on the resource's property package. Each resource arc on the unit
 port is replaced by two: resource outlet to task port, then task port to unit port
 (or unit outlet to task port, then task port to resource inlet). The second arc is
@@ -453,15 +481,16 @@ already expanded can't be moved, so it raises `FlexConfigError`.
 - A unit in no task is its own task, with no wrapper and no task ports.
 - Arcs between units of one task stay as they are. A direct arc between units of
   different tasks is an error in `validate_rtn`.
-- `emit_model` writes `"rtn": true` when any task has ports, and writes the units'
-  own resource connections, not the task-port links. The emitted spec rebuilds the
-  same ports.
+- `emit_model` writes `"ports": true` on each task that has ports, `"rtn": true`
+  when the model passed `validate_rtn`, and the units' own resource connections, not
+  the task-port links. The emitted spec rebuilds the same ports.
 
 In a spec:
 
 ```json
 {"rtn": true, "elements": [
-  {"kind": "task", "name": "plant.treatment", "units": ["plant.pump", "plant.tank"]}
+  {"kind": "task", "name": "plant.treatment", "ports": true,
+   "units": ["plant.pump", "plant.tank"]}
 ]}
 ```
 
@@ -476,7 +505,7 @@ p.tank_to_treated = Arc(source=p.tank.outlet, destination=p.treated.inlet)
 p.treatment = fo.Task(units=[p.pump, p.tank])
 fo.connect_utilities(p)
 
-fo.add_task_ports(m)     # task ports pump_inlet, pump_utility_electricity, tank_outlet
+fo.add_task_ports(m, tasks=[p.treatment])  # ports pump_inlet, pump_utility_electricity, tank_outlet
 fo.validate_rtn(m)       # raises FlexConfigError unless the model is a pure network
 ```
 
@@ -491,6 +520,16 @@ The task ports are the task's boundary: it takes from `plant.raw` and
 
 The ports add only linear equalities. The model that solves, the objective and the
 bill are the same with and without them.
+
+Without ports, the same plant keeps its resource arcs straight on the unit ports,
+and `validate_rtn` accepts it, since it maps each unit to its task:
+
+```python
+fo.validate_rtn(m)       # no add_task_ports: p.raw_to_pump and p.tank_to_treated stay
+```
+
+Ports are per task. With `tasks=[p.treatment]`, any other task keeps its resource
+arcs on its units.
 
 (resources-migrating)=
 ## Migrating an older spec

@@ -28,11 +28,10 @@ def build_model(
         expand_arcs: Whether to apply ``network.expand_arcs`` after the
             topology is built, so logic and extensions can use the expanded
             equalities.
-        rtn: Whether to build a resource-task network: each task gets a port for
-            every port of its units that reaches a resource
-            (:func:`~flexops.core.resources.add_task_ports`), and the network is
-            checked with :func:`~flexops.core.resources.validate_rtn`. ``None``
-            (the default) takes the spec's ``rtn``.
+        rtn: Whether to validate the network as a pure resource-task network
+            (:func:`~flexops.core.resources.validate_rtn`); it adds no task ports,
+            which a task element's ``ports`` does. ``None`` (the default) takes
+            the spec's ``rtn``.
 
     Returns:
         The constructed ``ConcreteModel``, carrying ``time_block``, the named

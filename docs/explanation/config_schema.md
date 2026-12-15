@@ -573,15 +573,18 @@ rebuilds it.
 .. flexops-config-table:: flexcore.config.spec.TaskElement
 ```
 
-A `task` element groups units that already exist on one plant (`units` lists their
-element names, or members such as `"p.pump[0]"`) and renames none of them. It is optional: a unit in no task is a task
-by itself, so a spec written without one stays valid. See {doc}`resources`.
+A `task` element groups units on one plant. `units` lists existing units (element
+names, or members such as `"p.pump[0]"`), which keep their names, and a `unit`
+element named `<task>.<unit>` joins the task without being listed. A task needs at
+least one unit of either kind. It is optional: a unit in no task is a task
+by itself, so a spec written without one stays valid. With `ports: true`, the task
+gets a port for every unit port that reaches a resource (`add_task_ports`). See
+{doc}`resources`.
 
-The top-level `rtn` field (default `false`) asks for the resource-task view: after
-the connections and default utility wiring, `build_model` runs `add_task_ports`,
-which gives each task a port for every unit port that reaches a resource, then
-`validate_rtn`, which raises unless tasks meet only at resources.
-`build_model(spec, rtn=True)` or `rtn=False` overrides the field. The rule: `rtn: true`
+The top-level `rtn` field (default `false`) validates the flowsheet as a pure
+resource-task network: after the connections and default utility wiring,
+`build_model` runs `validate_rtn`, which raises unless tasks meet only at resources.
+It adds no ports. `build_model(spec, rtn=True)` or `rtn=False` overrides the field. The rule: `rtn: true`
 needs at least one `task` element. A spec with `rtn: true` and none raises
 `FlexConfigError` when it loads, and `build_model(spec, rtn=True)` raises it when it
 builds a spec with no `task` element. `build_model` never groups units into tasks itself. The

@@ -14,6 +14,7 @@ from flexops import (
     PlantBlock,
     Resource,
     Task,
+    add_task_ports,
     build_model,
     emit_model,
     validate_rtn,
@@ -72,6 +73,23 @@ def _one_unit_task(m, name):
     p.add_component(f"{name}_in", Arc(source=p.raw.outlet, destination=pump.inlet))
     p.add_component(f"{name}_out", Arc(source=pump.outlet, destination=p.treated.inlet))
     return pump
+
+
+def _nested_task(m, name):
+    """Add two pumps built on a Task in series between ``raw`` and ``treated``."""
+    p = m.plant
+    p.add_component(name, Task())
+    task = p.find_component(name)
+    for unit in ("first", "second"):
+        _pump(m, task, unit)
+    task.link = Arc(source=task.first.outlet, destination=task.second.inlet)
+    p.add_component(
+        f"{name}_in", Arc(source=p.raw.outlet, destination=task.first.inlet)
+    )
+    p.add_component(
+        f"{name}_out", Arc(source=task.second.outlet, destination=p.treated.inlet)
+    )
+    return task
 
 
 # --- the task block ---------------------------------------------------------
@@ -137,6 +155,18 @@ def test_the_plant_still_wires_the_units_in_a_task_to_its_utilities():
         assert arc.source is m.plant.electricity.connection
 
 
+@pytest.mark.unit
+def test_the_plant_wires_a_unit_built_on_a_task_to_its_utilities():
+    m = _plant()
+    task = _nested_task(m, "task")
+
+    add_grid(m.plant, expand=False)
+
+    for unit in task.units:
+        (arc,) = unit.utility_electricity.arcs()
+        assert arc.source is m.plant.electricity.connection
+
+
 # --- the spec -----------------------------------------------------------------
 
 
@@ -182,6 +212,19 @@ def _spec_with_task(units):
     }
 
 
+def _spec_with_nested_task():
+    """Return the two-pump spec with both pumps built on the task, none listed."""
+    cfg = _spec_with_task(["p.a", "p.b"])
+    for el in cfg["elements"]:
+        if el["kind"] == "unit":
+            el["name"] = el["name"].replace("p.", "p.train.")
+        for c in el.get("connections", []):
+            c["to"] = c["to"].replace("p.", "p.train.")
+    task = next(e for e in cfg["elements"] if e["kind"] == "task")
+    del task["units"]
+    return cfg
+
+
 @pytest.mark.unit
 def test_a_spec_task_element_builds_a_task_naming_its_units():
     m = build_model(_spec_with_task(["p.a", "p.b"]), expand_arcs=False)
@@ -221,6 +264,106 @@ def test_emit_writes_a_task_element_and_build_rebuilds_the_task():
     assert_models_equivalent(m, rebuilt)
 
 
+# --- units built on a task ----------------------------------------------------
+
+
+@pytest.mark.unit
+def test_a_unit_built_on_a_task_resolves_to_it_and_is_listed():
+    m = _plant()
+    task = _nested_task(m, "task")
+
+    assert task_of(task.first) is task
+    assert task_of(task.first.power_electrical) is task
+    assert task_of(task) is task
+    assert list(task.units) == [task.first, task.second]
+
+
+@pytest.mark.unit
+def test_a_task_mixes_listed_and_nested_units():
+    m = _plant()
+    listed = _pump(m, m.plant, "listed")
+    m.plant.task = Task(units=[listed])
+    nested = _pump(m, m.plant.task, "nested")
+
+    assert task_of(listed) is m.plant.task
+    assert task_of(nested) is m.plant.task
+    assert list(m.plant.task.units) == [listed, nested]
+
+
+@pytest.mark.unit
+def test_a_nested_unit_another_task_lists_is_refused():
+    m = _plant()
+    task = _nested_task(m, "task")
+
+    with pytest.raises(FlexConfigError, match="already in the task"):
+        m.plant.other = Task(units=[task.first])
+
+
+@pytest.mark.unit
+def test_validate_rtn_counts_the_arc_between_two_nested_units_as_inside():
+    m = _plant()
+    _nested_task(m, "task")
+
+    validate_rtn(m)
+
+    assert m.rtn_validated is True
+
+
+@pytest.mark.unit
+def test_task_ports_on_a_nested_unit_are_named_relative_to_the_task():
+    m = _plant()
+    task = _nested_task(m, "task")
+
+    add_task_ports(m)
+
+    assert sorted(task.port_units) == ["first_inlet", "second_outlet"]
+
+
+@pytest.mark.unit
+def test_a_spec_unit_named_under_a_task_builds_on_the_task():
+    m = build_model(_spec_with_nested_task(), expand_arcs=False)
+
+    assert task_of(m.p.train.a) is m.p.train
+    assert [u.name for u in m.p.train.units] == ["p.train.a", "p.train.b"]
+
+
+@pytest.mark.unit
+def test_a_spec_task_with_neither_listed_nor_nested_units_is_refused():
+    cfg = _spec_with_nested_task()
+    cfg["elements"] = [e for e in cfg["elements"] if e["kind"] != "unit"]
+
+    with pytest.raises(FlexConfigError, match="at least one unit"):
+        load_spec(cfg)
+
+
+@pytest.mark.unit
+def test_a_spec_nested_unit_another_task_lists_is_refused():
+    cfg = _spec_with_nested_task()
+    cfg["elements"].append({"kind": "task", "name": "p.other", "units": ["p.train.a"]})
+
+    with pytest.raises(FlexConfigError, match="at most one task"):
+        load_spec(cfg)
+
+
+@pytest.mark.unit
+def test_emit_and_build_round_trip_a_nested_unit():
+    m = _plant()
+    task = _nested_task(m, "task")
+
+    spec = emit_model(m)
+
+    (element,) = [e for e in spec.elements if e.kind == "task"]
+    assert element.units == []
+    assert {e.name for e in spec.elements if e.kind == "unit"} >= {
+        "plant.task.first",
+        "plant.task.second",
+    }
+    rebuilt = build_model(spec, expand_arcs=False)
+    assert task_of(rebuilt.plant.task.first) is rebuilt.plant.task
+    assert len(rebuilt.plant.task.units) == len(task.units)
+    assert_models_equivalent(m, rebuilt)
+
+
 # --- the graph ---------------------------------------------------------------
 
 
@@ -241,6 +384,7 @@ def test_a_pure_rtn_validates_and_records_it_on_the_model():
 @pytest.mark.unit
 def test_a_mixed_flowsheet_builds_without_being_validated():
     m = _plant()
+    _one_unit_task(m, "single")  # gives raw and treated both sides
     first, second = _pump(m, m.plant, "first"), _pump(m, m.plant, "second")
     m.plant.link = Arc(source=first.outlet, destination=second.inlet)
     m.plant.into_first = Arc(source=m.plant.raw.outlet, destination=first.inlet)
@@ -310,6 +454,7 @@ def test_every_violation_is_listed_at_once():
 @pytest.mark.unit
 def test_validation_still_sees_arcs_after_expansion():
     m = _plant()
+    _one_unit_task(m, "single")  # gives raw and treated both sides
     first, second = _pump(m, m.plant, "first"), _pump(m, m.plant, "second")
     m.plant.link = Arc(source=first.outlet, destination=second.inlet)
     m.plant.into_first = Arc(source=m.plant.raw.outlet, destination=first.inlet)

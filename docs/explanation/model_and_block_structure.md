@@ -82,9 +82,9 @@ resources begin and end without changing the solved model. A
 ports: what enters equals what leaves. Water streams and utilities (electricity, a
 fuel) are both resources. A unit in no {class}`~flexops.core.task_block.Task` is a
 task by itself. A `Task` is a unit-model block: it names several units of one plant
-without moving or renaming them, and it can carry task ports.
-{func}`~flexops.core.resources.add_task_ports` gives each task a port for every
-member-unit port that reaches a resource, so resource, task port and unit port are
+without moving or renaming them, or holds units built on it, and it can carry task
+ports. {func}`~flexops.core.resources.add_task_ports` gives each task (or those
+named) a port for every member-unit port that reaches a resource, so resource, task port and unit port are
 linked by linear equalities. Units can still connect straight to each other: such a direct arc is
 allowed in any model, and {func}`~flexops.core.resources.validate_rtn` reports it
 unless both units are in one `Task`. A unit that registers a power

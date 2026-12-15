@@ -279,6 +279,8 @@ def test_solved_model_is_the_same_with_ports_x_time_more_constraints():
 
     assert objective_plain > 0
     assert objective_ported == pytest.approx(objective_plain, rel=1e-6)
+    validate_rtn(plain)
+    validate_rtn(ported)
     # measured: one extra constraint per task port per time point (3 steps)
     assert _n_constraints(ported) - _n_constraints(plain) == len(PORTS) * 3
 
@@ -311,7 +313,7 @@ def test_validate_rtn_fails_for_a_direct_arc_between_two_tasks():
 # --- specs ---------------------------------------------------------------------
 
 
-def _spec(*, rtn, task=True):
+def _spec(*, rtn, task=True, ports=False):
     """Feed -> raw -> [pump -> tank] -> clean -> Product, as a spec dict."""
     elements = [
         *grid_elements("p"),
@@ -333,7 +335,14 @@ def _spec(*, rtn, task=True):
             connections=[{"port": "inlet_a", "to": "p.clean"}],
         ),
         *(
-            [{"kind": "task", "name": "p.treatment", "units": ["p.pump", "p.tank"]}]
+            [
+                {
+                    "kind": "task",
+                    "name": "p.treatment",
+                    "units": ["p.pump", "p.tank"],
+                    "ports": ports,
+                }
+            ]
             if task
             else []
         ),
@@ -344,11 +353,26 @@ def _spec(*, rtn, task=True):
 
 
 @pytest.mark.unit
-def test_a_spec_with_rtn_and_a_task_builds_task_ports_and_validates():
-    m = build_model(_spec(rtn=True), expand_arcs=False)
+def test_a_spec_task_with_ports_builds_task_ports():
+    m = build_model(_spec(rtn=False, ports=True), expand_arcs=False)
 
     assert sorted(m.p.treatment.port_units) == PORTS
+
+
+@pytest.mark.unit
+def test_a_spec_with_rtn_and_no_ports_validates_and_adds_no_ports():
+    m = build_model(_spec(rtn=True), expand_arcs=False)
+
+    assert not m.p.treatment.port_units
     assert m.rtn_validated is True
+
+
+@pytest.mark.unit
+def test_a_spec_with_ports_and_no_rtn_adds_ports_without_validating():
+    m = build_model(_spec(rtn=False, ports=True), expand_arcs=False)
+
+    assert sorted(m.p.treatment.port_units) == PORTS
+    assert getattr(m, "rtn_validated", False) is False
 
 
 @pytest.mark.unit
@@ -361,7 +385,6 @@ def test_a_spec_with_rtn_and_no_task_raises_at_load():
 def test_rtn_false_overrides_a_spec_with_rtn():
     m = build_model(_spec(rtn=True), expand_arcs=False, rtn=False)
 
-    assert not m.p.treatment.port_units
     assert getattr(m, "rtn_validated", False) is False
 
 
@@ -369,16 +392,18 @@ def test_rtn_false_overrides_a_spec_with_rtn():
 def test_rtn_true_overrides_a_spec_without_it():
     m = build_model(_spec(rtn=False), expand_arcs=False, rtn=True)
 
-    assert sorted(m.p.treatment.port_units) == PORTS
+    assert m.rtn_validated is True
 
 
 @pytest.mark.unit
-def test_emit_model_of_a_task_port_model_writes_rtn_and_the_original_connections():
-    m = build_model(_spec(rtn=True), expand_arcs=False)
+def test_emit_model_of_a_task_port_model_writes_ports_rtn_and_the_connections():
+    m = build_model(_spec(rtn=True, ports=True), expand_arcs=False)
 
     spec = emit_model(m)
 
     assert spec.rtn is True
+    (task,) = [e for e in spec.elements if e.kind == "task"]
+    assert task.ports is True
     by_name = {getattr(e, "name", None): e for e in spec.elements}
     assert {(c.port, c.to) for c in by_name["p.pump"].connections} >= {
         ("inlet", "p.raw"),
@@ -389,7 +414,31 @@ def test_emit_model_of_a_task_port_model_writes_rtn_and_the_original_connections
     ]
     rebuilt = build_model(spec, expand_arcs=False)
     assert sorted(rebuilt.p.treatment.port_units) == PORTS
+    assert rebuilt.rtn_validated is True
     assert_models_equivalent(m, rebuilt)
+
+
+@pytest.mark.unit
+def test_emit_model_of_a_model_without_ports_or_validation_writes_neither():
+    spec = emit_model(_plant())
+
+    (task,) = [e for e in spec.elements if e.kind == "task"]
+    assert task.ports is False
+    assert spec.rtn is False
+
+
+@pytest.mark.unit
+def test_add_task_ports_only_handles_the_tasks_given():
+    m = _plant(task=False)
+    p = m.p
+    p.pumping = Task(units=[p.pump])
+    p.storing = Task(units=[p.tank])
+
+    add_task_ports(m, tasks=[p.pumping])
+
+    assert sorted(p.pumping.port_units) == ["pump_inlet", "pump_utility_electricity"]
+    assert not p.storing.port_units
+    assert p.a3.source is p.tank.outlet  # the unported task's arc stays on its unit
 
 
 @pytest.mark.unit
