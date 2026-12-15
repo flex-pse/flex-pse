@@ -30,6 +30,64 @@ POWER_ELECTRICAL = "power_electrical"
 POWER_THERMAL = "power_thermal"
 """str: name of a unit's thermal duty Var (kW), registered at a temperature."""
 
+
+class UtilityKind(enum.StrEnum):
+    """The class of a metered carrier: a power in kW or a fuel's volumetric flow.
+
+    Attributes:
+        POWER: Electrical power.
+        FUEL: A fuel's volumetric flow.
+    """
+
+    POWER = "power"
+    FUEL = "fuel"
+
+
+class UtilityCarrier(enum.StrEnum):
+    """A carrier flex-pse meters at the plant boundary.
+
+    Attributes:
+        ELECTRICITY: Grid electricity, metered by a ``GridConnection``.
+        NATURAL_GAS: Pipeline natural gas, metered by a ``GasConnection``.
+    """
+
+    ELECTRICITY = "electricity"
+    NATURAL_GAS = "natural_gas"
+
+
+UTILITY_CARRIERS: dict[UtilityCarrier, tuple[UtilityKind, str]] = {
+    UtilityCarrier.ELECTRICITY: (UtilityKind.POWER, "kW"),
+    UtilityCarrier.NATURAL_GAS: (UtilityKind.FUEL, "m^3/hr"),
+}
+"""dict: each metered carrier's class and the units its flow is held in
+everywhere in flex-pse. A unit's draw is converted to them on its utility port,
+so a connection never needs a conversion. A ``SimpleResource`` named
+for a key here is a utility; any other is a material stream."""
+
+
+def carriers_of_kind(kind: UtilityKind) -> tuple[UtilityCarrier, ...]:
+    """Return the metered carriers of one class, in declaration order.
+
+    Args:
+        kind: The carrier class to select.
+
+    Returns:
+        The carriers whose class is ``kind``.
+    """
+    return tuple(
+        carrier
+        for carrier, (its_kind, _) in UTILITY_CARRIERS.items()
+        if its_kind is kind
+    )
+
+
+UTILITY_FLOW = "flow"
+"""str: name of the flow on a utility port and on a utility resource's ports."""
+
+UTILITY_PORT_PREFIX = "utility_"
+"""str: a unit's port for a carrier it draws is ``f"{UTILITY_PORT_PREFIX}{name}"``,
+e.g. ``utility_electricity`` or ``utility_natural_gas``."""
+
 FUEL_USAGE = "fuel_usage"
 """str: name of a fuel-usage Var — a volumetric flow in m³/hr, **not** a power.
 A unit burning one named fuel uses ``f"{FUEL_USAGE}_{fuel_name}"`` (e.g.

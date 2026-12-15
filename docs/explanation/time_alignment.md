@@ -100,7 +100,7 @@ transition has the same form. In both, the level at a step is the level once
 that step's flows have acted.
 
 `FlexCosting` passes EECO the `TimeBlock`'s own start, end, and step, so
-EECO's charge array at position `t` prices `power[t]`.
+EECO's charge array at position `t` prices the grid net import at `t`.
 `flexops/tests/costing/test_time_alignment.py` checks the stamps EECO bills
 on, the peak window's edges at 15:00, 16:00, 20:00, and 21:00, and the bill
 for a one-hour load at each of those steps: energy charges after the fact and

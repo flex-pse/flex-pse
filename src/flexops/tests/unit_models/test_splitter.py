@@ -174,7 +174,7 @@ def test_splitter_declares_no_power():
     assert unit._io_registry.power == []
     assert unit.find_component("power_electrical") is None
     assert unit.find_component("power_thermal") is None
-    assert unit._io_registry.fuel == []
+    assert unit._io_registry.utility_draws == {}
 
 
 # -- intensive states -------------------------------------------------------

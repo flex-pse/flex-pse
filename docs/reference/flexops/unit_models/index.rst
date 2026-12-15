@@ -127,8 +127,9 @@ electrical power (``power_electrical`` upper-bounded at 0, the same sign convent
 used for battery discharge) under either a heating value relation or a
 constant intensity relation. The choice resolves automatically based on
 whether every fuel source was given a heating value. You can connect fuel sources via inlet
-ports (``inlet_names``), pull them from utilities (``utility_fuel_source``),
-or both. The relation determines ``power_generated``, the
+ports (``inlet_names``), pull them from utilities (``utility_fuel_source``,
+drawn through a ``utility_<name>`` port that connects to the plant's resource
+for that fuel), or both. The relation determines ``power_generated``, the
 nonnegative magnitude of generation and the unit's registered IO output. The separate, deliberately unregistered ``power_electrical_sign`` constraint
 then negates it into the draw, so the export convention holds under any surrogate
 swap.
@@ -304,7 +305,7 @@ Boundary blocks
 
 A source with zero inlets and an arbitrary number of named outlets. It owns a boundary
 stream (the reference outlet's states other than flow are the boundary conditions,
-and every other outlet is held at them), meters the total ``withdrawal[t]``
+and every other outlet is held at them), measures the total ``withdrawal[t]``
 crossing the boundary, optionally bounds it with mutable limit Params, and
 optionally prices it into opex. Its ``resource_name`` is the key the enclosing
 plant aggregates it under in ``total_feed[resource, t]``, independent of the
@@ -318,7 +319,7 @@ constraints, not two spellings of one. On the default
 it is a **quantity** over the whole horizon (``m**3``), such as a monthly abstraction
 permit or a take-or-pay contract, bounding a scalar ``withdrawal_total`` defined
 by ``eq_withdrawal_total`` as :math:`\sum_t withdrawal[t] \cdot dt`. This
-leaves the optimizer free to shape the profile that reaches it. The metered
+leaves the optimizer free to shape the profile that reaches it. The measured
 ``withdrawal[t]`` itself stays indexed by time either way, so costing, plant
 aggregation and ``set_external_dispatch`` are unaffected. A limit whose units
 contradict the declared basis raises ``FlexConfigError`` naming the config key.
@@ -349,32 +350,34 @@ disposal) and negative is revenue (potable water sold).
 
    Product
 
-.. currentmodule:: flexops.unit_models.general.grid_connection
+Utility connections
+-------------------
 
-The plant's point of interconnection with the electric grid. Built directly on a
-``PlantBlock`` (anywhere else raises ``FlexConfigError``), it splits the plant's
-net electrical draw into two non-negative flows,
+.. currentmodule:: flexops.unit_models.general.utility_connection
 
-.. math::
+A plant buys electricity from the grid and fuel from the gas main. Both are outside
+the plant, so each crossing is a task on the utility's resource, like a ``Feed`` on
+a stream. A ``GridConnection`` trades electricity (``grid_import`` and
+``grid_export``, in kW) and a ``GasConnection(fuel="natural_gas")`` trades one fuel
+(``gas_import`` and ``gas_export``, in m³/hr). Both subclass
+:class:`UtilityConnectionData`, which gives them two non-negative variables, the
+expression ``net_import[t] = import[t] - export[t]``, and a ``utility_<name>`` port
+that supplies ``net_import`` to the utility's resource (a draw of ``-net_import``).
+They connect to the resource like any unit, by an arc from its outlet or by default
+wiring.
 
-    P_{import}[t] - P_{export}[t] = P_{plant}[t],
+``min_import``/``max_import``/``min_export``/``max_export`` are optional per-period
+limits, built with the same ``<name>_min``/``<name>_max`` mutable Params and
+``_limit`` Constraints as ``Feed`` and ``Product``. ``None`` means unlimited. Each
+limit is a power or volumetric-flow scalar, a length-T series, or a time-indexed
+Pyomo component, so an interconnection limit that varies by hour is given directly.
 
-where :math:`P_{plant}[t]` is the plant's ``total_electrical_power[t]``, the
-sum of its units' ``power_electrical``. Generation is negative, so a surplus
-appears as export. The unit registers no power draw of its own, because it would
-then count itself in the total it balances. A unit added after the
-``GridConnection`` is still included: the constraint references the plant total
-by name, and ``cost_process()`` refreshes that total in place.
-
-``min_import``/``max_import``/``min_export``/``max_export`` are optional
-per-period limits, built with the same ``<name>_min``/``<name>_max`` mutable
-Params and ``_limit`` Constraints as ``Feed`` and ``Product``. ``None`` means
-unlimited. Each limit is a power scalar, a length-T series, or a time-indexed Pyomo
-component, so an interconnection limit that varies by hour is given directly.
-Billing is unchanged: costing still prices the plant's net draw. Nothing
-prevents importing and exporting in the same period. That is harmless while the
-two flows share a price, and an exclusivity binary belongs here once export is
-priced separately.
+``FlexCosting`` bills electricity on the sum of every ``GridConnection``'s
+``net_import`` and each fuel on the sum of its ``GasConnection`` units' ``net_import``.
+A unit's own draw is never billed. Nothing prevents importing and exporting in the
+same period. That is harmless while the two flows share a price, and
+``export_prices`` below the import price keeps an LP from doing it. See
+:doc:`/explanation/resources`.
 
 .. autosummary::
    :toctree: generated
@@ -382,6 +385,10 @@ priced separately.
    :nosignatures:
 
    GridConnection
+   GasConnection
+
+.. autoclass:: UtilityConnectionData
+   :members: build, imported, exported, utility_name
 
 Generic surrogate
 -----------------

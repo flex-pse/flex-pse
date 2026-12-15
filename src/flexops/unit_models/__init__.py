@@ -14,9 +14,13 @@ from flexops.unit_models.base.product import Product
 from flexops.unit_models.base.splitter import Splitter
 from flexops.unit_models.datacenter import Server
 from flexops.unit_models.general.battery import BatteryModel
-from flexops.unit_models.general.grid_connection import GridConnection
 from flexops.unit_models.general.pump import Pump
 from flexops.unit_models.general.tank import Tank
+from flexops.unit_models.general.utility_connection import (
+    GasConnection,
+    GridConnection,
+    UtilityConnectionData,
+)
 from flexops.unit_models.powergeneration.boiler import Boiler
 from flexops.unit_models.powergeneration.combustor import Combustor
 from flexops.unit_models.powergeneration.generic_renewables import GenericRenewables
@@ -41,7 +45,9 @@ __all__ = [
     "Exchanger",
     "Feed",
     "GenericRenewables",
+    "GasConnection",
     "GridConnection",
+    "UtilityConnectionData",
     "Mixer",
     "Product",
     "Pump",

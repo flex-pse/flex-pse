@@ -33,6 +33,7 @@ from flexops.surrogates import (
 from flexops.surrogates._config import VariablesConfig
 from flexops.surrogates.base import Surrogate
 from flexops.tests.core.test_assembler import pump, spec_dict, unit
+from flexops.tests.fixtures.utility_units import grid_elements
 
 HISTORY = {
     "start_date": "2025-01-01T00:00:00",
@@ -77,7 +78,12 @@ def element(unit_name, relation, spec):
     ).model_dump(mode="json")
 
 
-BASE = [{"kind": "plant", "name": "p"}, unit("p.ro", "ReverseOsmosis"), pump("p.pump")]
+BASE = [
+    {"kind": "plant", "name": "p"},
+    *grid_elements("p"),
+    unit("p.ro", "ReverseOsmosis"),
+    pump("p.pump"),
+]
 FULL = [
     element("p.ro", "split_definition", RO_SPLIT),
     element("p.ro", "power_electrical_relation", RO_POWER),
@@ -511,6 +517,7 @@ def test_indexed_unit_shares_one_surrogate(tmp_path):
     model = build_model(
         spec_dict(
             {"kind": "plant", "name": "p"},
+            *grid_elements("p"),
             *indexed_pump(),
             element("p.pump", "power_electrical_relation", PUMP_POWER),
         )
@@ -529,6 +536,7 @@ def test_indexed_members_with_different_values_round_trip(tmp_path):
     model = build_model(
         spec_dict(
             {"kind": "plant", "name": "p"},
+            *grid_elements("p"),
             *indexed_pump(),
             element("p.pump", "power_electrical_relation", PUMP_POWER),
         )
@@ -550,6 +558,7 @@ def test_indexed_members_with_different_types_cannot_be_written():
     model = build_model(
         spec_dict(
             {"kind": "plant", "name": "p"},
+            *grid_elements("p"),
             *indexed_pump(),
             element("p.pump", "power_electrical_relation", PUMP_POWER),
         )

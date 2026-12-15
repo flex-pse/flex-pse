@@ -180,6 +180,7 @@ elements, in any order. Pydantic is the schema authority, and
    StartupDelayElement
    ConditionalElement
    ParallelGroupElement
+   ResourceElement
    DegradationElement
    DispatchElement
    FixElement
@@ -306,6 +307,16 @@ The canonical names for energy variables (see
 
 .. autodata:: FUEL_USAGE
 
+.. autodata:: UTILITY_FLOW
+
+.. autodata:: UTILITY_CARRIERS
+
+.. autoclass:: UtilityKind
+   :members:
+
+.. autoclass:: UtilityCarrier
+   :members:
+
 .. autoclass:: PowerKind
    :members:
 
@@ -323,6 +334,8 @@ Exceptions
 .. autoexception:: FlexDataError
 
 .. autoexception:: FlexEmitWarning
+
+.. autoexception:: FlexResourceWarning
 
 .. autoexception:: FlexFixWarning
 

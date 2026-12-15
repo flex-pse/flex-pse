@@ -15,6 +15,7 @@ from flexcore import nomenclature as nm
 from flexops import NetworkBlock, PlantBlock
 from flexops.core.ops_block import OpsBlockData
 from flexops.testing import dummy_time_block
+from flexops.tests.fixtures.utility_units import add_grid
 from flexops.unit_models import ConstantEnergyIntensityModel
 
 _POWER_KW = {"plant_a": 3.0, "plant_b": 7.0}
@@ -49,14 +50,17 @@ class DummyFuelUnitData(OpsBlockData):
 DummyFuelUnit = globals()["DummyFuelUnit"]
 
 
-def _network(n: int = 3):
-    """Build a two-plant network, each plant holding one energy-consuming unit."""
+def _network(n: int = 3, gas: bool = False):
+    """Build a two-plant network, each plant on the grid, with a gas main if ``gas``."""
     m = dummy_time_block(n)
     m.network = NetworkBlock(time_block=m.time_block)
     for name in _POWER_KW:
         m.network.add_component(name, PlantBlock(time_block=m.time_block))
         plant = m.network.find_component(name)
         plant.surrogate = ConstantEnergyIntensityModel(property_package=m.properties)
+        if gas:
+            plant.gen = DummyFuelUnit(fuel_name="natural_gas")
+        add_grid(plant, fuels=("natural_gas",) if gas else (), expand=False)
     # An inter-plant connection between the two plants' unit ports.
     m.network.plant_a_to_b = Arc(
         source=m.network.plant_a.surrogate.outlet,
@@ -67,12 +71,15 @@ def _network(n: int = 3):
         plant = m.network.find_component(name)
         for t in m.time_block.time_index:
             plant.surrogate.power_electrical[t].fix(kw)
+            plant.grid.imported[t].fix(kw)
+            if gas:
+                plant.natural_gas_main.imported[t].fix(2.0)
     return m
 
 
 @pytest.mark.unit
 def test_network_aggregates_over_plants():
-    """Network total == sum of plant totals == sum of unit power_electrical."""
+    """Network total == sum of plant totals == sum of the grids' imports."""
     m = _network()
     total = sum(_POWER_KW.values())
     for t in m.time_block.time_index:
@@ -91,38 +98,26 @@ def test_network_aggregates_over_plants():
 
 @pytest.mark.unit
 def test_no_double_count_units():
-    """Each unit's power appears exactly once, with coefficient 1, in the total."""
+    """Each grid's import and export appear exactly once, and no unit draw does."""
     m = _network()
-    unit_power = [
-        m.network.find_component(name).surrogate.power_electrical[0]
-        for name in _POWER_KW
+    meters = [m.network.find_component(name).grid for name in _POWER_KW]
+    expected = [(id(g.imported[0]), 1.0) for g in meters] + [
+        (id(g.exported[0]), -1.0) for g in meters
     ]
-    # A fixed Var folds into the linear repn's constant, hiding the very terms
-    # this test counts, so read the total with the draws free.
-    for var in unit_power:
-        var.unfix()
+    # A fixed Var folds into the linear repn's constant, so read with imports free.
+    for g in meters:
+        g.imported[0].unfix()
     repn = generate_standard_repn(
         m.network.total_electrical_power[0].expr, compute_values=True
     )
-    contributors = [id(v) for v in repn.linear_vars]
-    assert sorted(contributors) == sorted(id(v) for v in unit_power)
-    assert list(repn.linear_coefs) == [pytest.approx(1.0)] * len(unit_power)
+    found = sorted(zip(map(id, repn.linear_vars), repn.linear_coefs, strict=True))
+    assert found == sorted((i, pytest.approx(c)) for i, c in expected)
 
 
 @pytest.mark.unit
 def test_network_aggregates_fuel_usage_over_plants():
     """Network total_fuel_usage == sum of each plant's own fuel total."""
-    m = _network()
-    for name in _POWER_KW:
-        plant = m.network.find_component(name)
-        plant.gen = DummyFuelUnit(fuel_name="natural_gas")
-    m.network._build_aggregates()
-
-    for name in _POWER_KW:
-        plant = m.network.find_component(name)
-        for t in m.time_block.time_index:
-            plant.gen.fuel_usage_natural_gas[t].fix(2.0)
-
+    m = _network(gas=True)
     for t in m.time_block.time_index:
         plant_totals = sum(
             pyo.value(m.network.find_component(name).total_fuel_usage["natural_gas", t])
@@ -136,23 +131,19 @@ def test_network_aggregates_fuel_usage_over_plants():
 
 @pytest.mark.unit
 def test_no_double_count_fuel_usage():
-    """Each unit's fuel flow appears exactly once, with coefficient 1, in the total."""
-    m = _network()
-    for name in _POWER_KW:
-        plant = m.network.find_component(name)
-        plant.gen = DummyFuelUnit(fuel_name="natural_gas")
-    m.network._build_aggregates()
-
-    unit_fuel = [
-        m.network.find_component(name).gen.fuel_usage_natural_gas[0]
-        for name in _POWER_KW
-    ]
+    """Each gas main's import and export appear once, with no unit's burn alongside."""
+    m = _network(gas=True)
+    mains = [m.network.find_component(name).natural_gas_main for name in _POWER_KW]
+    for g in mains:
+        g.imported[0].unfix()
     repn = generate_standard_repn(
         m.network.total_fuel_usage["natural_gas", 0].expr, compute_values=True
     )
-    contributors = [id(v) for v in repn.linear_vars]
-    assert sorted(contributors) == sorted(id(v) for v in unit_fuel)
-    assert list(repn.linear_coefs) == [pytest.approx(1.0)] * len(unit_fuel)
+    expected = [(id(g.imported[0]), 1.0) for g in mains] + [
+        (id(g.exported[0]), -1.0) for g in mains
+    ]
+    found = sorted(zip(map(id, repn.linear_vars), repn.linear_coefs, strict=True))
+    assert found == sorted((i, pytest.approx(c)) for i, c in expected)
 
 
 @pytest.mark.unit

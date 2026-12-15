@@ -251,27 +251,32 @@ def test_placeholder_allowed_with_unit_index():
 
 
 @pytest.mark.unit
-def test_duplicate_connection_source_rejected():
-    """Two connections out of one port is a mistake."""
-    rejects(
+def test_a_port_may_have_several_connections():
+    """Fan-out and fan-in pass the spec; the build checks they share a flow."""
+    FlowsheetSpec.model_validate(
         connected(
             {"port": "outlet", "to": "p.b.inlet"},
             {"port": "outlet", "to": "p.b_bypass.inlet"},
-        ),
-        "p.a",
-        "outlet",
+        )
+    )
+    FlowsheetSpec.model_validate(
+        connected(
+            {"port": "outlet", "to": "p.b.inlet"},
+            {"port": "waste", "to": "p.b.inlet"},
+        )
     )
 
 
 @pytest.mark.unit
-def test_duplicate_connection_destination_rejected():
-    """Two connections into one port is a mistake."""
+def test_the_same_connection_twice_is_rejected():
+    """Writing one connection twice would build two arcs for one stream."""
     rejects(
         connected(
             {"port": "outlet", "to": "p.b.inlet"},
-            {"port": "waste", "to": "p.b.inlet"},
+            {"port": "outlet", "to": "p.b.inlet"},
         ),
-        "p.b.inlet",
+        "p.a",
+        "twice",
     )
 
 

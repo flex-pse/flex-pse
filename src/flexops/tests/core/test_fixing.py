@@ -18,6 +18,7 @@ from flexcore.exceptions import FlexConfigError, FlexEmitWarning, FlexFixWarning
 from flexops import apply_spec, build_model, emit_model, logic
 from flexops.core.compare import assert_models_equivalent
 from flexops.core.fixing import FixReport, FixViolation, apply_state
+from flexops.tests.fixtures.utility_units import grid_elements
 
 M3_HR = pyunits.m**3 / pyunits.hr
 
@@ -524,6 +525,7 @@ def spec_dict(*extra) -> dict:
                     "energy_prices": {"electrical": {"value": 0.1, "units": "USD/kWh"}},
                 },
                 {"kind": "plant", "name": "p"},
+                *grid_elements("p"),
                 {"kind": "set", "name": "p.trains", "values": [0, 1]},
                 *(
                     {
