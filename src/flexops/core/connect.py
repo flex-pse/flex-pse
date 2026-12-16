@@ -199,9 +199,10 @@ def connect(source, destination, *, name=None, directed=True, **arc_kwargs):
         The new arc.
 
     Raises:
-        FlexConfigError: If an end is neither a port nor a resource, the ends are
-            on different models or are the same port, both ends are resources,
-            ``arc_kwargs`` sets the ends, or the name is taken.
+        FlexConfigError: If an end is neither a port nor a resource, the ends
+            are on different models or are the same port, both ends are
+            resources, the ports carry different members, ``arc_kwargs`` sets
+            the ends, or the name is taken.
 
     Warns:
         FlexConnectionWarning: If a directed arc leaves a unit's inlet or enters
@@ -261,10 +262,12 @@ def _connect(source, destination, *, name, directed, arc_kwargs):
         first, second = unit_port.parent_block(), node
         port, tail = unit_port.local_name, ""
     else:
-        if directed:
-            _warn_if_reversed(source, destination)
         first, second = source.parent_block(), destination.parent_block()
         port, tail = source.local_name, f"_{destination.local_name}"
+    if directed:
+        _check_members_match(source, destination)
+        if not any(node is not None for node in nodes):
+            _warn_if_reversed(source, destination)
     block = _closest_common_block(first.parent_block(), second.parent_block())
     if name is None:
         name = derive_arc_name(
@@ -281,6 +284,25 @@ def _connect(source, destination, *, name, directed, arc_kwargs):
         arc = Arc(ports=(source, destination), **arc_kwargs)
     block.add_component(name, arc)
     return arc
+
+
+def _check_members_match(source, destination) -> None:
+    """Refuse ports that carry different members.
+
+    An arc joins every member of one port to the same-named member of the
+    other, so a member only one side carries would be silently dropped.
+    """
+    only_source = sorted(set(source.vars) - set(destination.vars))
+    only_destination = sorted(set(destination.vars) - set(source.vars))
+    if only_source or only_destination:
+        raise FlexConfigError(
+            f"{source.name!r} and {destination.name!r} carry different members, "
+            f"so they can't be connected: {only_source} only on {source.name!r}, "
+            f"{only_destination} only on {destination.name!r}. Connect ports that "
+            "carry the same members, such as a stream outlet to a stream inlet, "
+            "or a utility port to its resource.",
+            field="destination",
+        )
 
 
 def _resource_of(end, resource_class):
