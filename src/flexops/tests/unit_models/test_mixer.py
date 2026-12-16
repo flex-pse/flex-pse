@@ -517,7 +517,6 @@ def test_mixer_is_in_the_unit_model_registry():
 @pytest.mark.needs_highs
 def test_mixer_joins_two_upstream_streams_through_arcs():
     """Two pumps feeding a mixer over arcs solve to the summed outlet flow."""
-    from pyomo.network import Arc
 
     from flexcore.exceptions import FlexSolverError
     from flexcore.solvers import get_solver
@@ -529,8 +528,8 @@ def test_mixer_joins_two_upstream_streams_through_arcs():
     m.plant.pump_a = Pump(property_package=m.properties)
     m.plant.pump_b = Pump(property_package=m.properties)
     m.plant.mixer = Mixer(property_package=m.properties, inlet_names=("a", "b"))
-    m.plant.arc_a = Arc(source=m.plant.pump_a.outlet, destination=m.plant.mixer.inlet_a)
-    m.plant.arc_b = Arc(source=m.plant.pump_b.outlet, destination=m.plant.mixer.inlet_b)
+    m.plant.pump_a.outlet.connect_to(m.plant.mixer.inlet_a)
+    m.plant.pump_b.outlet.connect_to(m.plant.mixer.inlet_b)
     m.plant._build_aggregates()
     pyo.TransformationFactory("network.expand_arcs").apply_to(m)
 

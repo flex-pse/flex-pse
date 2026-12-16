@@ -94,10 +94,10 @@ def _powered_pump(n: int = 3):
     m = _water_plant(n, through=False)
     p = m.plant
     pump = _pump(m, "pump")
-    p.into_pump = Arc(source=p.line.outlet, destination=pump.inlet)
+    p.line.outlet.connect_to(pump.inlet, name="into_pump")
     p.treated = Resource(property_package=m.properties)
-    p.out_of_pump = Arc(source=pump.outlet, destination=p.treated.inlet)
-    p.to_product = Arc(source=p.treated.outlet, destination=p.product.inlet_a)
+    pump.outlet.connect_to(p.treated.inlet, name="out_of_pump")
+    p.treated.outlet.connect_to(p.product.inlet_a, name="to_product")
     p.power = Resource(property_package=utility_package(m, "electricity"))
     p.grid = GridConnection()
     _feeds(m, p.power, pump, p.grid)
@@ -155,8 +155,8 @@ def test_a_feed_task_limits_what_its_resource_can_supply():
     )
     p.raw = Resource(property_package=m.properties)
     p.customer = Product(property_package=m.properties)
-    p.a1 = Arc(source=p.well.outlet_a, destination=p.raw.inlet)
-    p.a2 = Arc(source=p.raw.outlet, destination=p.customer.inlet_a)
+    p.well.outlet_a.connect_to(p.raw.inlet, name="a1")
+    p.raw.outlet.connect_to(p.customer.inlet_a, name="a2")
     _expand(m)
     steps = list(m.time_block.time_index)
     m.reward = pyo.Objective(
@@ -180,8 +180,8 @@ def test_a_product_task_sets_what_its_resource_must_deliver():
     p.customer = Product(
         property_package=m.properties, min_demand=6 * pyunits.m**3 / pyunits.hr
     )
-    p.a1 = Arc(source=p.well.outlet_a, destination=p.clean.inlet)
-    p.a2 = Arc(source=p.clean.outlet, destination=p.customer.inlet_a)
+    p.well.outlet_a.connect_to(p.clean.inlet, name="a1")
+    p.clean.outlet.connect_to(p.customer.inlet_a, name="a2")
     _expand(m)
     steps = list(m.time_block.time_index)
     m.cost = pyo.Objective(expr=sum(p.well.withdrawal[t] for t in steps))
@@ -308,10 +308,10 @@ def test_solar_and_a_battery_power_a_pump_with_no_grid():
     m = _water_plant(3, through=False)
     p = m.plant
     pump = _pump(m, "pump")
-    p.into_pump = Arc(source=p.line.outlet, destination=pump.inlet)
+    p.line.outlet.connect_to(pump.inlet, name="into_pump")
     p.treated = Resource(property_package=m.properties)
-    p.out_of_pump = Arc(source=pump.outlet, destination=p.treated.inlet)
-    p.to_product = Arc(source=p.treated.outlet, destination=p.product.inlet_a)
+    pump.outlet.connect_to(p.treated.inlet, name="out_of_pump")
+    p.treated.outlet.connect_to(p.product.inlet_a, name="to_product")
     p.solar = GenericRenewables(capacity=10 * pyunits.kW, capacity_factor=[1, 0, 0])
     p.battery = BatteryModel(
         energy_capacity=20 * pyunits.kWh,
@@ -569,8 +569,8 @@ def test_a_unit_port_may_take_several_arcs_when_its_flow_sums():
     m = dummy_time_block(2)
     m.plant = PlantBlock(time_block=m.time_block)
     first, second, third = _pump(m, "a"), _pump(m, "b"), _pump(m, "c")
-    m.plant.one = Arc(source=first.outlet, destination=third.inlet)
-    m.plant.two = Arc(source=second.outlet, destination=third.inlet)
+    first.outlet.connect_to(third.inlet, name="one")
+    second.outlet.connect_to(third.inlet, name="two")
 
     check_shared_ports(m)
     _expand(m)
@@ -711,13 +711,9 @@ def _water_plant(n: int = 4, package=None, through=True):
     m.plant.feed = Feed(property_package=package)
     m.plant.product = Product(property_package=package)
     m.plant.line = Resource(property_package=package)
-    m.plant.into_line = Arc(
-        source=m.plant.feed.outlet_a, destination=m.plant.line.inlet
-    )
+    m.plant.feed.outlet_a.connect_to(m.plant.line.inlet)
     if through:
-        m.plant.out_of_line = Arc(
-            source=m.plant.line.outlet, destination=m.plant.product.inlet_a
-        )
+        m.plant.line.outlet.connect_to(m.plant.product.inlet_a)
     return m
 
 
@@ -764,10 +760,10 @@ def test_fan_in_and_fan_out_write_no_split_fraction():
     m.plant = PlantBlock(time_block=m.time_block)
     m.plant.node = Resource(property_package=m.properties)
     first, second, third, fourth = (_pump(m, n) for n in ("a", "b", "c", "d"))
-    m.plant.a1 = Arc(source=first.outlet, destination=m.plant.node.inlet)
-    m.plant.a2 = Arc(source=second.outlet, destination=m.plant.node.inlet)
-    m.plant.a3 = Arc(source=m.plant.node.outlet, destination=third.inlet)
-    m.plant.a4 = Arc(source=m.plant.node.outlet, destination=fourth.inlet)
+    first.outlet.connect_to(m.plant.node.inlet, name="a1")
+    second.outlet.connect_to(m.plant.node.inlet, name="a2")
+    m.plant.node.outlet.connect_to(third.inlet, name="a3")
+    m.plant.node.outlet.connect_to(fourth.inlet, name="a4")
 
     _expand(m)
 
@@ -783,9 +779,9 @@ def test_fan_in_arc_flows_carry_units():
     m.plant = PlantBlock(time_block=m.time_block)
     m.plant.node = Resource(property_package=m.properties)
     first, second = _pump(m, "a"), _pump(m, "b")
-    m.plant.a1 = Arc(source=first.outlet, destination=m.plant.node.inlet)
-    m.plant.a2 = Arc(source=second.outlet, destination=m.plant.node.inlet)
-    m.plant.a3 = Arc(source=m.plant.node.outlet, destination=_pump(m, "c").inlet)
+    first.outlet.connect_to(m.plant.node.inlet, name="a1")
+    second.outlet.connect_to(m.plant.node.inlet, name="a2")
+    m.plant.node.outlet.connect_to(_pump(m, "c").inlet, name="a3")
 
     _expand(m)
 
@@ -800,10 +796,9 @@ def test_fan_in_on_a_package_with_temperature_points_at_the_mixer():
     for name in ("a", "b"):
         feed = Feed(property_package=m.properties)
         m.plant.add_component(f"feed_{name}", feed)
-        arc = Arc(source=feed.outlet_a, destination=m.plant.node.inlet)
-        m.plant.add_component(f"in_{name}", arc)
+        feed.outlet_a.connect_to(m.plant.node)
     m.plant.sink = Product(property_package=m.properties)
-    m.plant.out = Arc(source=m.plant.node.outlet, destination=m.plant.sink.inlet_a)
+    m.plant.node.outlet.connect_to(m.plant.sink.inlet_a, name="out")
 
     with pytest.raises(FlexConfigError, match="Mixer"):
         _expand(m)
@@ -814,7 +809,7 @@ def test_a_directed_arc_between_units_writes_the_same_equality():
     m = dummy_time_block(3)
     m.plant = PlantBlock(time_block=m.time_block)
     first, second = _pump(m, "a"), _pump(m, "b")
-    m.plant.link = Arc(source=first.outlet, destination=second.inlet)
+    first.outlet.connect_to(second.inlet, name="link")
 
     _expand(m)
 
@@ -828,7 +823,7 @@ def test_an_undirected_arc_between_units_keeps_its_equality():
     m = dummy_time_block(3)
     m.plant = PlantBlock(time_block=m.time_block)
     first, second = _pump(m, "a"), _pump(m, "b")
-    m.plant.link = Arc(ports=(first.outlet, second.inlet))
+    first.outlet.connect_to(second.inlet, name="link", directed=False)
 
     _expand(m)
 
@@ -966,7 +961,7 @@ def test_graph_does_not_also_report_a_connected_feeds_total_as_open():
     m.plant = PlantBlock(time_block=m.time_block)
     m.plant.feed = Feed(property_package=m.properties)
     m.plant.node = Resource(property_package=m.properties)
-    m.plant.into = Arc(source=m.plant.feed.outlet_a, destination=m.plant.node.inlet)
+    m.plant.feed.outlet_a.connect_to(m.plant.node.inlet, name="into")
 
     assert "water" not in resource_graph(m.plant).resources
 
@@ -975,7 +970,7 @@ def test_graph_does_not_also_report_a_connected_feeds_total_as_open():
 def test_graph_still_reports_arcs_after_expansion():
     m = _water_plant(3)
     first, second = _pump(m, "first"), _pump(m, "second")
-    m.plant.link = Arc(source=first.outlet, destination=second.inlet)
+    first.outlet.connect_to(second.inlet, name="link")
     _expand(m)
 
     graph = resource_graph(m.plant)
@@ -1121,8 +1116,8 @@ def test_a_node_passes_its_intensive_state_between_ports():
     m.plant.feed = Feed(property_package=m.pressurized)
     m.plant.product = Product(property_package=m.pressurized)
     m.plant.node = Resource(property_package=m.pressurized)
-    m.plant.one = Arc(source=m.plant.feed.outlet_a, destination=m.plant.node.inlet)
-    m.plant.two = Arc(source=m.plant.node.outlet, destination=m.plant.product.inlet_a)
+    m.plant.feed.outlet_a.connect_to(m.plant.node.inlet, name="one")
+    m.plant.node.outlet.connect_to(m.plant.product.inlet_a, name="two")
     _expand(m)
     steps = list(m.time_block.time_index)
     for t in steps:
@@ -1167,21 +1162,17 @@ def test_a_tank_process_solves_the_same_through_nodes_and_through_arcs():
         return pyo.value(m.cost)
 
     def with_arcs(m):
-        m.plant.into_tank = Arc(
-            source=m.plant.feed.outlet_a, destination=m.plant.tank.inlet
-        )
-        m.plant.out_of_tank = Arc(
-            source=m.plant.tank.outlet, destination=m.plant.product.inlet_a
-        )
+        m.plant.feed.outlet_a.connect_to(m.plant.tank.inlet)
+        m.plant.tank.outlet.connect_to(m.plant.product.inlet_a)
 
     def with_nodes(m):
         p = m.plant
         p.raw = Resource(property_package=m.properties)
         p.stored = Resource(property_package=m.properties)
-        p.a1 = Arc(source=p.feed.outlet_a, destination=p.raw.inlet)
-        p.a2 = Arc(source=p.raw.outlet, destination=p.tank.inlet)
-        p.a3 = Arc(source=p.tank.outlet, destination=p.stored.inlet)
-        p.a4 = Arc(source=p.stored.outlet, destination=p.product.inlet_a)
+        p.feed.outlet_a.connect_to(p.raw.inlet, name="a1")
+        p.raw.outlet.connect_to(p.tank.inlet, name="a2")
+        p.tank.outlet.connect_to(p.stored.inlet, name="a3")
+        p.stored.outlet.connect_to(p.product.inlet_a, name="a4")
 
     assert solve(with_nodes) == pytest.approx(solve(with_arcs))
 
@@ -1197,12 +1188,12 @@ def test_parallel_pumps_between_nodes_can_change_their_split_every_step():
     p.raw = Resource(property_package=m.properties)
     p.treated = Resource(property_package=m.properties)
     first, second = _pump(m, "a"), _pump(m, "b")
-    p.a1 = Arc(source=p.feed.outlet_a, destination=p.raw.inlet)
-    p.a2 = Arc(source=p.raw.outlet, destination=first.inlet)
-    p.a3 = Arc(source=p.raw.outlet, destination=second.inlet)
-    p.a4 = Arc(source=first.outlet, destination=p.treated.inlet)
-    p.a5 = Arc(source=second.outlet, destination=p.treated.inlet)
-    p.a6 = Arc(source=p.treated.outlet, destination=p.product.inlet_a)
+    p.feed.outlet_a.connect_to(p.raw.inlet, name="a1")
+    p.raw.outlet.connect_to(first.inlet, name="a2")
+    p.raw.outlet.connect_to(second.inlet, name="a3")
+    first.outlet.connect_to(p.treated.inlet, name="a4")
+    second.outlet.connect_to(p.treated.inlet, name="a5")
+    p.treated.outlet.connect_to(p.product.inlet_a, name="a6")
     _expand(m)
     steps = list(m.time_block.time_index)
     for t in steps:
@@ -1263,10 +1254,10 @@ def test_ipopt_on_a_closed_recycle_lands_where_its_start_takes_it():
         first, second = _pump(m, "a"), _pump(m, "b")
         p.ab = Resource(property_package=m.properties)
         p.ba = Resource(property_package=m.properties)
-        p.a1 = Arc(source=first.outlet, destination=p.ab.inlet)
-        p.a2 = Arc(source=p.ab.outlet, destination=second.inlet)
-        p.a3 = Arc(source=second.outlet, destination=p.ba.inlet)
-        p.a4 = Arc(source=p.ba.outlet, destination=first.inlet)
+        first.outlet.connect_to(p.ab.inlet, name="a1")
+        p.ab.outlet.connect_to(second.inlet, name="a2")
+        second.outlet.connect_to(p.ba.inlet, name="a3")
+        p.ba.outlet.connect_to(first.inlet, name="a4")
         _expand(m)
         if start is not None:
             for var in m.component_data_objects(pyo.Var):
@@ -1292,9 +1283,9 @@ def test_verify_warns_when_a_stream_has_arcs_on_one_side(side):
     m.plant.node = Resource(property_package=m.properties)
     pump = _unpowered_pump(m, "pump")
     if side == "supply":
-        m.plant.one = Arc(source=pump.outlet, destination=m.plant.node.inlet)
+        pump.outlet.connect_to(m.plant.node.inlet, name="one")
     else:
-        m.plant.one = Arc(source=m.plant.node.outlet, destination=pump.inlet)
+        m.plant.node.outlet.connect_to(pump.inlet, name="one")
 
     with pytest.warns(FlexResourceWarning, match="plant.node"):
         verify_resources(m, error_type="warn")
@@ -1306,7 +1297,7 @@ def test_a_second_expansion_on_a_node_is_refused():
     m = _water_plant(2)
     _expand(m)
     m.plant.feed_2 = Feed(property_package=m.properties)
-    m.plant.second = Arc(source=m.plant.feed_2.outlet_a, destination=m.plant.line.inlet)
+    m.plant.feed_2.outlet_a.connect_to(m.plant.line.inlet, name="second")
 
     with pytest.raises(FlexConfigError, match="expanded"):
         _expand(m)
@@ -1318,9 +1309,9 @@ def test_an_arc_to_a_deactivated_unit_is_refused():
     p = m.plant = PlantBlock(time_block=m.time_block)
     p.node = Resource(property_package=m.properties)
     first, second = _pump(m, "a"), _pump(m, "b")
-    p.one = Arc(source=first.outlet, destination=p.node.inlet)
-    p.two = Arc(source=second.outlet, destination=p.node.inlet)
-    p.three = Arc(source=p.node.outlet, destination=_pump(m, "c").inlet)
+    first.outlet.connect_to(p.node.inlet, name="one")
+    second.outlet.connect_to(p.node.inlet, name="two")
+    p.node.outlet.connect_to(_pump(m, "c").inlet)
     _expand(m)
     second.deactivate()
 
@@ -1340,12 +1331,12 @@ def test_fixing_a_candidates_flow_to_zero_switches_it_off():
     p.raw = Resource(property_package=m.properties)
     p.treated = Resource(property_package=m.properties)
     first, second = _pump(m, "a"), _pump(m, "b")
-    p.a1 = Arc(source=p.feed.outlet_a, destination=p.raw.inlet)
-    p.a2 = Arc(source=p.raw.outlet, destination=first.inlet)
-    p.a3 = Arc(source=p.raw.outlet, destination=second.inlet)
-    p.a4 = Arc(source=first.outlet, destination=p.treated.inlet)
-    p.a5 = Arc(source=second.outlet, destination=p.treated.inlet)
-    p.a6 = Arc(source=p.treated.outlet, destination=p.product.inlet_a)
+    p.feed.outlet_a.connect_to(p.raw.inlet, name="a1")
+    p.raw.outlet.connect_to(first.inlet, name="a2")
+    p.raw.outlet.connect_to(second.inlet, name="a3")
+    first.outlet.connect_to(p.treated.inlet, name="a4")
+    second.outlet.connect_to(p.treated.inlet, name="a5")
+    p.treated.outlet.connect_to(p.product.inlet_a, name="a6")
     _expand(m)
     steps = list(m.time_block.time_index)
     for t in steps:
@@ -1369,10 +1360,8 @@ def test_verify_checks_the_package_a_port_actually_uses():
     m.plant.unit = Pump(property_package=m.properties, energy_intensity=INTENSITY)
     m.plant.unit.config.property_package = None
     m.plant.unit.power_electrical.fix(0.0)
-    m.plant.one = Arc(source=m.plant.unit.outlet, destination=m.plant.node.inlet)
-    m.plant.two = Arc(
-        source=m.plant.node.outlet, destination=_unpowered_pump(m, "b").inlet
-    )
+    m.plant.unit.outlet.connect_to(m.plant.node.inlet, name="one")
+    m.plant.node.outlet.connect_to(_unpowered_pump(m, "b").inlet, name="two")
 
     verify_resources(m)
 
@@ -1437,10 +1426,10 @@ def test_graph_edges_on_a_shared_port_are_the_arc_flows():
     p = m.plant = PlantBlock(time_block=m.time_block)
     p.node = Resource(property_package=m.properties)
     first, second = _pump(m, "a"), _pump(m, "b")
-    p.one = Arc(source=first.outlet, destination=p.node.inlet)
-    p.two = Arc(source=second.outlet, destination=p.node.inlet)
+    first.outlet.connect_to(p.node.inlet, name="one")
+    second.outlet.connect_to(p.node.inlet, name="two")
     p.sink = Product(property_package=m.properties)
-    p.out = Arc(source=p.node.outlet, destination=p.sink.inlet_a)
+    p.node.outlet.connect_to(p.sink.inlet_a, name="out")
 
     def pump_edges():
         edges = resource_graph(p).resources["plant.node"].edges
@@ -1461,7 +1450,7 @@ def test_graph_of_a_plant_shows_a_node_outside_it_that_its_units_reach():
     m.plant = PlantBlock(time_block=m.time_block)
     m.raw = Resource(property_package=m.properties)
     pump = _pump(m, "pump")
-    m.one = Arc(source=m.raw.outlet, destination=pump.inlet)
+    m.raw.outlet.connect_to(pump.inlet, name="one")
 
     graph = resource_graph(m.plant)
 
@@ -1476,9 +1465,9 @@ def _one_sided_stream(side):
     m.plant.node = Resource(property_package=m.properties)
     pump = _unpowered_pump(m, "pump")
     if side == "supply":
-        m.plant.one = Arc(source=pump.outlet, destination=m.plant.node.inlet)
+        pump.outlet.connect_to(m.plant.node.inlet, name="one")
     else:
-        m.plant.one = Arc(source=m.plant.node.outlet, destination=pump.inlet)
+        m.plant.node.outlet.connect_to(pump.inlet, name="one")
     return m
 
 

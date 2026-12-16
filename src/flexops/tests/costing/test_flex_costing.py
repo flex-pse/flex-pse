@@ -18,7 +18,6 @@ import pyomo.environ as pyo
 import pytest
 from pyomo.core.base.units_container import InconsistentUnitsError, UnitsError
 from pyomo.environ import units as pyunits
-from pyomo.network import Arc
 from pyomo.util.calc_var_value import calculate_variable_from_constraint
 from pyomo.util.check_units import assert_units_consistent, assert_units_equivalent
 
@@ -152,7 +151,7 @@ def _pump_tank_costing(
             m.pump, m.tank = pump, tank
         else:
             m.tank, m.pump = tank, pump
-        m.arc = Arc(source=m.pump.outlet, destination=m.tank.inlet)
+        m.pump.outlet.connect_to(m.tank.inlet)
         _add_utility(m, "electricity", GridConnection())
         pyo.TransformationFactory("network.expand_arcs").apply_to(m)
 
