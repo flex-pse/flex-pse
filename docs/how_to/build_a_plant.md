@@ -7,7 +7,7 @@ A flex-pse model builds in one order:
 3. costing
 4. the plant and its units
 5. the electricity resource and grid connection
-6. arcs
+6. connections between units
 7. `cost_process()`
 8. the objective
 
@@ -15,16 +15,16 @@ Costing comes *before* the units on purpose. `FlexCosting` aggregates power at
 `cost_process()` time, so you can construct it while the plant is still empty. Plant
 totals are deferred for the same reason.
 
-The script below is the frozen script, line for line. A component test runs it
-unpatched on every pull request. If a change breaks it, that change breaks the
-public API.
+The script below builds the same model as the frozen API script, which a component
+test runs unpatched on every pull request. If a change breaks the frozen script,
+that change breaks the public API. The frozen script still builds its arc with
+Pyomo's `Arc` directly, which keeps working.
 
 ## The imperative path
 
 ```python
 import pyomo.environ as pyo
 from pyomo.environ import units as pyunits
-from pyomo.network import Arc
 import flexops as fo
 
 m = pyo.ConcreteModel()
@@ -46,9 +46,7 @@ m.waterfacility.plant = fo.ConstantEnergyIntensityModel(
     energy_intensity=0.5 * pyunits.kWh / pyunits.m**3,
     costing_package=m.costing,
 )
-m.waterfacility.tank_to_plant = Arc(
-    source=m.waterfacility.tank.outlet, destination=m.waterfacility.plant.inlet
-)
+m.waterfacility.tank.outlet.connect_to(m.waterfacility.plant.inlet)
 m.waterfacility.battery = fo.BatteryModel(
     energy_capacity=1 * pyunits.kWh, costing_package=m.costing
 )
@@ -81,6 +79,33 @@ After solving, read the **reported** cost, never the raw objective, from
 `m.costing.report_cost(m)`. It returns a categorized breakdown, operating
 against capital, each itemized.
 
+## Connecting units
+
+`tank.outlet.connect_to(plant.inlet)` builds the Pyomo `Arc` from the tank's outlet
+to the plant's inlet, so you never build one by hand. Every port on a flex-pse unit,
+resource, or task has `connect_to`. `fo.connect(a, b)` does the same thing, and also
+works on ports from outside flex-pse. Both return the arc.
+
+- **The arc is placed for you.** It goes on the closest block that holds both units:
+  the plant for two units in one plant, the network for units in two plants, and the
+  model for units in no plant.
+- **The arc is named for you.** It's called `<unit>_<port>_to_<unit>_<port>`, here
+  `tank_outlet_to_plant_inlet`, the same name a config gives that connection. Pass
+  `name="feed"` to choose your own. Connecting the same two ports twice raises a
+  `FlexConfigError` that asks for a name.
+- **Arc options pass through.** Any other keyword, such as `doc="Feed line"`, goes to
+  the `Arc`. `directed=False` builds an undirected arc.
+- **A resource can be either end.** `pump.utility_electricity.connect_to(
+  plant.electricity)` connects the pump to the electricity resource. The port picks
+  the side: a port that draws (an inlet or a utility port) connects from the
+  resource's `outlet`, and any other port to its `inlet`. See
+  {doc}`../explanation/resources`.
+- **A backwards arc warns.** An arc out of an inlet, or into an outlet, raises a
+  `FlexConnectionWarning` that says which end is wrong. Turn it into an error with
+  `warnings.simplefilter("error", FlexConnectionWarning)`.
+
+`connect_to` doesn't expand the arc, and neither does anything else in flex-pse.
+
 ## Bracketing the plant with Feed and Product
 
 Nothing above owns the streams that cross the facility boundary, the raw
@@ -104,14 +129,8 @@ m.waterfacility.potable = fo.Product(
     price=-1.20,                      # negative price = revenue
     costing_package=m.costing,
 )
-m.waterfacility.feed_to_tank = Arc(
-    source=m.waterfacility.raw_water.outlet_a,
-    destination=m.waterfacility.tank.inlet,
-)
-m.waterfacility.plant_to_product = Arc(
-    source=m.waterfacility.plant.outlet,
-    destination=m.waterfacility.potable.inlet_a,
-)
+m.waterfacility.raw_water.outlet_a.connect_to(m.waterfacility.tank.inlet)
+m.waterfacility.plant.outlet.connect_to(m.waterfacility.potable.inlet_a)
 ```
 
 The plant **discovers** these by reading what each unit registered, the same way it
