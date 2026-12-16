@@ -13,6 +13,7 @@ from flexops.core.registration import iter_io_registry
 from flexops.costing import currency_units
 from flexops.surrogates import MultilinearSurrogate, surrogate_from_spec
 from flexops.testing import UnitModelTestHarness, dummy_time_block
+from flexops.tests.fixtures.utility_units import add_grid
 from flexops.unit_models import AluminumSmelter
 from flexops.unit_models.metals import correlations as corr
 
@@ -702,6 +703,7 @@ def _day_ahead_model(fidelity, step_minutes):
         energy_prices={"electrical": prices},
     )
     m.unit = AluminumSmelter(fidelity=fidelity, costing_package=m.costing)
+    add_grid(m)
     m.costing.cost_process()
     rated_daily_kg = 156.032958 * 24
     n = m.time_block.n_points

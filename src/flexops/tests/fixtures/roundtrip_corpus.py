@@ -87,6 +87,7 @@ def aluminum_smelter() -> pyo.ConcreteModel:
         cyclic=True,
         costing_package=m.costing,
     )
+    add_grid(m.line, expand=False)
     m.costing.cost_process()
     m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
     return m
