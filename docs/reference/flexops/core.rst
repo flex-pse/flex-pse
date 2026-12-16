@@ -96,6 +96,8 @@ indexed arc. The spec build, :func:`~flexops.core.resources.connect_utilities` a
 
 .. autofunction:: as_flex_port
 
+.. autofunction:: index_template
+
 Config-driven build
 -------------------
 

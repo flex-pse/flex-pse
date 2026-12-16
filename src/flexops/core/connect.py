@@ -149,8 +149,11 @@ def derive_arc_name(
             derived,
         )
         return derived.replace(".", "_")
-    # Drop indices and {i} so the derived name is a plain Pyomo name.
-    return re.sub(r"\[[^\]]*\]|\{i\}", "", derived).replace(".", "_")
+    # Drop indices and {i} so the derived name is a plain Pyomo name, with the
+    # "_" or "." beside them: ro_[{i}].inlet -> ro_inlet, outlet_{i} -> outlet.
+    derived = re.sub(r"_\[[^\]]*\]\.", "_", derived)
+    derived = re.sub(r"_\{i\}|\[[^\]]*\]|\{i\}", "", derived)
+    return derived.replace(".", "_")
 
 
 def claim_arc_name(block, name: str, hint: str) -> None:
@@ -261,13 +264,18 @@ def _connect(
     index=None,
     rule=None,
     check_template=True,
+    warn=True,
+    block=None,
 ):
     """Build the arc for :func:`connect` and :meth:`FlexPort.connect_to`.
 
     Both call this directly, so a warning raised here points at the caller's line.
-    The spec build passes ``check_template=False`` with a ``name``: its members
-    come from a template already, and a spec whose template can't be re-derived
-    still builds and is refused only when emitted, as before.
+    The spec build passes ``check_template=False`` with a ``name``: the spec's
+    ``{i}`` template is where its members come from, so it isn't derived again.
+    It also passes ``warn=False`` and says itself, in a spec's terms, when a
+    connection runs backwards. The spec build, :func:`connect_utilities` and
+    :func:`add_task_ports` pass ``block``, the block they chose and checked the
+    name on, so the arc goes there and not on the closest block holding both ends.
     """
     # Imported here: resources imports this module for FlexPortsMixin.
     from flexops.core.resources import ResourceData
@@ -281,8 +289,8 @@ def _connect(
         )
     pairs, arc_index = _members(source, destination, index, rule)
     if pairs is None:
-        end = _resolve(source, destination, directed, ResourceData, warn=True)
-        block = end.block()
+        end = _resolve(source, destination, directed, ResourceData, warn=warn)
+        block = end.block() if block is None else block
         if name is None:
             name = derive_arc_name(
                 end.first.parent_block().getname(
@@ -301,36 +309,24 @@ def _connect(
         block.add_component(name, arc)
         return arc
 
-    ends, templates, blocks = {}, {}, {}
+    given, ends, templates, blocks = block, {}, {}, {}
     for count, (member, (first, second)) in enumerate(pairs.items()):
-        end = _resolve(first, second, directed, ResourceData, warn=count == 0)
+        end = _resolve(first, second, directed, ResourceData, warn=warn and count == 0)
         ends[member] = (end.source, end.destination)
-        block = end.block()
+        block = end.block() if given is None else given
         blocks[id(block)] = block
         if check_template:
-            template = _template_of(end, member, block)
-            templates.setdefault(template, []).append(member)
+            templates[member] = _member_parts(end, block)
     if len(blocks) > 1:
         raise FlexConfigError(
             "An indexed arc's members must all sit on one block, but these sit on "
             f"{sorted(b.name for b in blocks.values())}. Connect them separately.",
             field="index",
         )
-    if len(templates) > 1:
-        shown = sorted(
-            f"{first}.{port} -> {second}{tail}"
-            for first, port, second, tail in templates
-        )
-        raise FlexConfigError(
-            "An indexed arc's members don't fit one '{i}' template "
-            f"({shown}), so it couldn't be written to a spec. Rename the "
-            "ports so the index appears only where it varies, or connect the "
-            "members separately.",
-            field="index",
-        )
+    if check_template:
+        first, port, second, tail = _arc_template(templates)
     (block,) = blocks.values()
     if name is None:
-        ((first, port, second, tail),) = templates
         name = derive_arc_name(first, port, second, tail)
     claim_arc_name(block, name, "Pass another name with name=.")
     if directed:
@@ -497,36 +493,134 @@ def _members(source, destination, index, rule):
     return pairs, members
 
 
-def _template_of(end, member, block):
-    """Return one member's ``(first, port, second, tail)`` with its index as ``{i}``.
+def _member_parts(end, block):
+    """Return one member's ``(first, port path, second, destination port path)``.
 
-    The same rule as :func:`~flexops.core.emit.emit_model`'s: every occurrence of
-    the member in a port's path past its unit is ``{i}``. The parts name the arc
-    as a spec names the same connection.
-
-    Raises:
-        FlexConfigError: If the first end's unit is indexed but the arc isn't
-            indexed over its members.
+    ``first`` and ``second`` are the units' (or the resource's) component paths
+    relative to ``block``; the port paths still hold the member's index. The
+    destination port path is ``None`` for a resource.
     """
     first, port = _unit_and_rest(end.first, block)
-    port = port.replace(str(member), "{i}")
-    if end.first.parent_block().parent_component().is_indexed():
+    if end.second_port is None:
+        second = end.second_block.getname(fully_qualified=True, relative_to=block)
+        return first, port, second, None
+    second, rest = _unit_and_rest(end.second_port, block)
+    return first, port, second, rest
+
+
+def _arc_template(parts: dict):
+    """Return an indexed arc's ``(first, port, second, tail)`` with ``{i}``.
+
+    The parts name the arc as a spec names the same connection, and the ``{i}``
+    templates are the ones :func:`~flexops.core.emit.emit_model` writes.
+
+    Args:
+        parts: Each member's :func:`_member_parts`.
+
+    Raises:
+        FlexConfigError: If the members join different units, no one ``{i}``
+            template gives every member's ports, or the first end's unit is
+            indexed but the arc isn't indexed over its members.
+    """
+    units = {(first, second) for first, _, second, _ in parts.values()}
+    port = index_template({m: part[1] for m, part in parts.items()})
+    rests = {m: part[3] for m, part in parts.items()}
+    to_node = all(rest is None for rest in rests.values())
+    tail = "" if to_node else index_template(rests)
+    if len(units) > 1 or port is None or tail is None:
+        shown = sorted(
+            {
+                f"{f}.{p} -> {s}{'' if r is None else '.' + r}"
+                for f, p, s, r in parts.values()
+            }
+        )
+        raise FlexConfigError(
+            "An indexed arc's members don't fit one '{i}' template, so it "
+            f"couldn't be written to a spec: {shown[:4]}. Rename the ports so the "
+            "index appears only where it varies, or connect the members "
+            "separately.",
+            field="index",
+        )
+    first, second = next(iter(units))
+    member = next(iter(parts))
+    if parts[member][1].startswith("["):  # the first end's unit is indexed
         if not port.startswith("[{i}]."):
             raise FlexConfigError(
-                f"{end.first.name!r} is a member of an indexed unit, so an arc from "
-                "it must be indexed over the unit's own members.",
+                f"{first!r} is an indexed unit, so an arc from it must be indexed "
+                "over the unit's own members.",
                 field="index",
             )
         port = port.removeprefix("[{i}].")
-    if end.second_port is None:
-        return (
-            first,
-            port,
-            end.second_block.getname(fully_qualified=True, relative_to=block),
-            "",
-        )
-    second, rest = _unit_and_rest(end.second_port, block)
-    return first, port, second, f"_{rest.replace(str(member), '{i}')}"
+    return first, port, second, "" if to_node else f"_{tail}"
+
+
+# a member's text in more places than this is templated by replacing all of them
+_MAX_OCCURRENCES = 10
+
+
+def index_template(paths: dict) -> str | None:
+    """Return the one ``{i}`` template that gives each member its path.
+
+    For each member, every way of making some of the places its text appears into
+    ``{i}`` is a candidate. The template is the candidate every member shares. So
+    member ``"y"`` of ``pump[y].utility_electricity`` gives
+    ``pump[{i}].utility_electricity``: the ``y`` in ``utility`` and in
+    ``electricity`` stays, because member ``"x"`` has it too. When several
+    candidates are shared, as with one member, the one with the most ``{i}`` in
+    brackets and the fewest elsewhere wins.
+
+    :func:`connect` and :func:`~flexops.core.emit.emit_model` both use it, so a
+    model wired with ``connect`` can be written to a spec.
+
+    Args:
+        paths: Each member's path, keyed by member. A ``None`` key is a scalar
+            arc, whose path is its own template.
+
+    Returns:
+        The template, or ``None`` if no one template gives every member's path,
+        or if several tie.
+    """
+    shared = None
+    for member, path in paths.items():
+        if member is None:
+            found = {path}
+        else:
+            found = _candidates(path, str(member))
+        shared = found if shared is None else shared & found
+        if not shared:
+            return None
+    ranked = sorted(shared, key=_template_rank, reverse=True)
+    if len(ranked) > 1 and _template_rank(ranked[0]) == _template_rank(ranked[1]):
+        return None
+    return ranked[0]
+
+
+def _candidates(path: str, text: str) -> set:
+    """Return ``path`` with each set of non-overlapping ``text`` made ``{i}``."""
+    starts = [i for i in range(len(path)) if path.startswith(text, i)]
+    if not starts:
+        return {path}
+    if len(starts) > _MAX_OCCURRENCES:
+        return {path.replace(text, "{i}")}
+    found = set()
+
+    def build(k, at, done):
+        if k == len(starts):
+            found.add(done + path[at:])
+            return
+        build(k + 1, at, done)  # leave this occurrence
+        start = starts[k]
+        if start >= at:  # make it {i}, unless it overlaps the last one made
+            build(k + 1, start + len(text), done + path[at:start] + "{i}")
+
+    build(0, 0, "")
+    return found
+
+
+def _template_rank(template: str) -> tuple:
+    """Rank a template: most ``[{i}]``, then fewest ``{i}`` elsewhere."""
+    bracketed = template.count("[{i}]")
+    return bracketed, -(template.count("{i}") - bracketed)
 
 
 def _unit_and_rest(port, block):
@@ -647,13 +741,28 @@ def resource_ends(unit_port, node, *, draws: bool):
     return unit_port, inlet
 
 
-def _warn_if_reversed(source, destination) -> None:
-    """Warn if a directed arc leaves a unit's inlet or enters its outlet."""
+def reversed_ends(source, destination) -> list[str]:
+    """Return why a directed arc from ``source`` to ``destination`` runs backwards.
+
+    Args:
+        source: The port the arc leaves.
+        destination: The port the arc enters.
+
+    Returns:
+        One line per wrong end, such as ``"'p.tank.inlet' is an inlet"``; empty if
+        neither end is wrong, or neither has a registered direction.
+    """
     problems = []
     if (_port_coeff(source) or 0) < 0:
         problems.append(f"{source.name!r} is an inlet")
     if (_port_coeff(destination) or 0) > 0:
         problems.append(f"{destination.name!r} is an outlet")
+    return problems
+
+
+def _warn_if_reversed(source, destination) -> None:
+    """Warn if a directed arc leaves a unit's inlet or enters its outlet."""
+    problems = reversed_ends(source, destination)
     if problems:
         warnings.warn(
             f"The arc from {source.name!r} to {destination.name!r} runs backwards: "

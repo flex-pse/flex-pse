@@ -21,7 +21,6 @@ from flexops.core.connect import (
     FlexPort,
     FlexPortsMixin,
     _connect,
-    connect,
     derive_arc_name,
     resource_ends,
     resource_supply,
@@ -904,12 +903,12 @@ def connect_utilities(plant) -> list:
         node = nodes[name][0]
         port_name = port.local_name
         path = component.getname(fully_qualified=True, relative_to=plant)
-        # the name and template are this function's own, kept as they were
+        # the block and name are this function's own, kept as they were
         options = {
+            "block": plant,
             "name": derive_arc_name(path, port_name, node.local_name, ""),
             "directed": True,
             "arc_kwargs": {},
-            "check_template": False,
         }
         if component.is_indexed():
             # members wired by hand keep their own arc; connect only the rest
@@ -1281,13 +1280,16 @@ def add_task_ports(model, tasks=None) -> list:
                     source, destination = resource_ends(
                         task_port, node, draws=into_unit
                     )
-                    connect(
+                    _connect(
                         source,
                         destination,
                         name=_free_name(
                             plant,
                             derive_arc_name(task.local_name, name, node.local_name, ""),
                         ),
+                        directed=True,
+                        arc_kwargs={},
+                        block=plant,
                     )
                 link = (
                     {"source": task_port, "destination": port}

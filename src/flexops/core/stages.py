@@ -1,5 +1,6 @@
 """The ordered build stages build_model runs, and apply_spec."""
 
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -26,9 +27,14 @@ from flexcore.config.spec import (
     find_unit,
     parent_name,
 )
-from flexcore.exceptions import FlexConfigError
+from flexcore.exceptions import FlexConfigError, FlexConnectionWarning
 from flexops import logic
-from flexops.core.connect import _connect, claim_arc_name, derive_arc_name
+from flexops.core.connect import (
+    _connect,
+    claim_arc_name,
+    derive_arc_name,
+    reversed_ends,
+)
 from flexops.core.extensions import resolve_extension
 from flexops.core.fixing import FixReport, apply_state
 from flexops.core.network_block import NetworkBlock
@@ -792,7 +798,7 @@ def _build_node_connection(
             or the arc's name is taken.
     """
     node = model.find_component(conn.to)
-    _, name = _arc_place(model, conn, unit_name, conn.to, "")
+    block, name = _arc_place(model, conn, unit_name, conn.to, "")
     unit = model.find_component(unit_name)
 
     def ends(member):
@@ -812,10 +818,10 @@ def _build_node_connection(
             None,
             index=unit.index_set(),
             rule=lambda i: ends(unit[i]),
-            **_spec_arc(conn, name),
+            **_spec_arc(conn, block, name),
         )
     else:
-        _connect(*ends(unit), **_spec_arc(conn, name))
+        _connect(*ends(unit), **_spec_arc(conn, block, name))
 
 
 def _build_connection(
@@ -838,7 +844,7 @@ def _build_connection(
     else:
         index_set = source_unit.index_set() if source_unit.is_indexed() else None
     destination_unit, destination_port = find_unit(ctx.members, conn.to)
-    _, name = _arc_place(
+    block, name = _arc_place(
         model, conn, unit_name, destination_unit, f"_{destination_port}"
     )
     source_template = f"{unit_name}.{conn.port}"
@@ -851,29 +857,54 @@ def _build_connection(
             _port(model, ctx, destination_unit, conn.to.replace("{i}", str(member))),
         )
 
+    first = None if index_set is None else next(iter(index_set), None)
+    if conn.directed and (index_set is None or first is not None):
+        _warn_if_backwards(unit_name, conn, *ends(first))
     if index_set is None:
-        _connect(*ends(None), **_spec_arc(conn, name))
+        _connect(*ends(None), **_spec_arc(conn, block, name))
     else:
         _connect(
             None,
             None,
             index=index_set,
             rule=ends,
-            **_spec_arc(conn, name),
+            **_spec_arc(conn, block, name),
         )
 
 
-def _spec_arc(conn: Connection, name: str) -> dict:
+def _warn_if_backwards(unit_name: str, conn: Connection, source, destination):
+    """Warn, in a spec's terms, if a directed connection runs backwards.
+
+    Args:
+        unit_name: Element name of the connection's unit.
+        conn: The connection.
+        source: The arc's source port (the first member's, for an indexed arc).
+        destination: The arc's destination port.
+    """
+    problems = reversed_ends(source, destination)
+    if problems:
+        warnings.warn(
+            f"Spec connection on {unit_name!r}, port {conn.port!r} to {conn.to!r}, "
+            f"runs backwards: {' and '.join(problems)}. Swap 'port' and 'to', or "
+            'set "directed": false if it has no direction.',
+            FlexConnectionWarning,
+            stacklevel=2,
+        )
+
+
+def _spec_arc(conn: Connection, block, name: str) -> dict:
     """Return the :func:`~flexops.core.connect.connect` options a spec arc shares.
 
-    The name is the one :func:`_arc_place` claimed, and the template is the
-    spec's own, so it isn't re-derived.
+    The block and name are the ones :func:`_arc_place` chose and claimed, and
+    the template is the spec's own, so it isn't re-derived.
     """
     return {
         "name": name,
+        "block": block,
         "directed": conn.directed,
         "arc_kwargs": {"doc": conn.doc},
         "check_template": False,
+        "warn": False,
     }
 
 
