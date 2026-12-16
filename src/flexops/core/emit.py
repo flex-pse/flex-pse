@@ -53,7 +53,7 @@ from flexops.core.plant_block import PlantBlock
 from flexops.core.resources import ResourceData, _task_link, unit_port
 from flexops.core.serialize import to_jsonable, units_to_str
 from flexops.core.sources import resolve_model_sources
-from flexops.core.task_block import Task, TaskData
+from flexops.core.task_block import Task
 from flexops.core.time_block import find_time_block
 from flexops.costing import FlexCosting
 from flexops.properties import PROPERTY_PACKAGES
@@ -186,7 +186,7 @@ def emit_model(
         schema_version=SCHEMA_VERSION,
         name=model.name,
         elements=elements,
-        rtn=_has_task_ports(model),
+        rtn=_rtn(model, elements),
     )
     spec._base_dir = None if base_dir is None else Path(base_dir)
     if zip_source is not None and (
@@ -647,8 +647,16 @@ def _structure(block, packages, costings, elements, sets, units) -> None:
             elements.append(NetworkElement(kind="network", name=name))
             _structure(component, packages, costings, elements, sets, units)
         elif isinstance(component, Task):
-            members = [unit.getname(fully_qualified=True) for unit in component.units]
-            elements.append(TaskElement(kind="task", name=name, units=members))
+            listed = [u.getname(fully_qualified=True) for u in component._listed]
+            elements.append(
+                TaskElement(
+                    kind="task",
+                    name=name,
+                    units=listed,
+                    ports=bool(component.port_units),
+                )
+            )
+            _structure(component, packages, costings, elements, sets, units)
         elif isinstance(component, PlantBlock):
             elements.append(PlantElement(kind="plant", name=name))
             _structure(component, packages, costings, elements, sets, units)
@@ -673,11 +681,10 @@ def _template(rest: str, member) -> str:
     return rest if member is None else rest.replace(str(member), "{i}")
 
 
-def _has_task_ports(model) -> bool:
-    """Return whether the model has task ports, so was built as an RTN."""
-    return any(
-        isinstance(block, TaskData) and block.port_units
-        for block in model.component_data_objects(pyo.Block, descend_into=True)
+def _rtn(model, elements) -> bool:
+    """Return whether the model was validated as an RTN and has a task to say so."""
+    return getattr(model, "rtn_validated", False) and any(
+        e.kind == "task" for e in elements
     )
 
 
@@ -700,7 +707,7 @@ def _connections(model, unit_elements: dict, units: dict, sets: dict) -> None:
             label = data.getname(fully_qualified=True)
             src, dst = (data.source, data.destination) if data.directed else data.ports
             if _task_link(src, dst):
-                continue  # a task port's link to its unit's port: rebuilt from rtn
+                continue  # a task port's link to its unit: rebuilt from ports
             src, dst = (unit_port(end) for end in (src, dst))
             node = None
             for end, other in ((src, dst), (dst, src)):
@@ -950,7 +957,7 @@ def _state_elements(model, elements: list, base_dir) -> list:
         schema_version=SCHEMA_VERSION,
         name=model.name,
         elements=[*elements, *kept],
-        rtn=_has_task_ports(model),
+        rtn=_rtn(model, elements),
     )
     pristine_spec._base_dir = None if base_dir is None else Path(base_dir)
     try:

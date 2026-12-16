@@ -242,9 +242,16 @@ class TaskElement(_StrictModel):
     kind: Literal["task"]
     name: str = Field(description="Dotted path of the task, directly on a plant.")
     units: list[str] = Field(
-        min_length=1,
+        default_factory=list,
         description="Unit element names (or members, like 'p.pump[0]') in the "
-        "task, all on the task's plant and each in at most one task.",
+        "task, all on the task's plant and each in at most one task. Units named "
+        "'<task>.<unit>' join the task without being listed.",
+    )
+    ports: bool = Field(
+        default=False,
+        description="Give this task a port for each of its units' resource ports, "
+        "which the resource connects to instead of the unit. The ports add only "
+        "linear equalities, so the solved model is the same.",
     )
 
 
@@ -786,7 +793,7 @@ PARENT_KINDS: dict[str, tuple[str, ...]] = {
     "plant": ("network",),
     "task": ("plant",),
     "set": ("plant", "network"),
-    "unit": ("plant", "network"),
+    "unit": ("plant", "network", "task"),
     "resource": ("plant", "network"),
 }
 """Kinds of element each kind may sit under; the model root is always allowed."""
@@ -906,10 +913,9 @@ class FlowsheetSpec(_StrictModel):
     )
     rtn: bool = Field(
         default=False,
-        description="Build the flowsheet as a resource-task network: each task gets "
-        "a port for every port of its units that connects to a resource, and that "
-        "resource connects to the task port. Needs at least one task element. The "
-        "ports add only linear equalities, so the solved model is the same.",
+        description="Validate the flowsheet as a pure resource-task network: every "
+        "arc joins a resource to a task, or two units in one task. Needs at least "
+        "one task element.",
     )
 
     _base_dir: Path | None = PrivateAttr(default=None)
@@ -1183,7 +1189,18 @@ class FlowsheetSpec(_StrictModel):
     def _tasks_name_units(self) -> "FlowsheetSpec":
         """Require every task's units to be units, each in at most one task."""
         owner = {}
+        names = {el.name for el in self.of_kind("task")}
+        for el in self.of_kind("unit"):
+            if parent_name(el.name) in names:
+                for member in self._members(el.name):
+                    owner[member] = parent_name(el.name)
         for el in self.of_kind("task"):
+            nested = any(parent_name(u.name) == el.name for u in self.of_kind("unit"))
+            if not el.units and not nested:
+                raise ValueError(
+                    f"task {el.name!r} needs at least one unit, listed or built "
+                    f"on it as '{el.name}.<unit>'."
+                )
             for ref in el.units:
                 try:
                     members = self._members(ref)

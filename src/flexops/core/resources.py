@@ -18,7 +18,7 @@ from pyomo.util.check_units import check_units_equivalent
 from flexcore import nomenclature as nm
 from flexcore.exceptions import FlexConfigError, FlexResourceWarning
 from flexops.core.plant_block import PlantBlockData
-from flexops.core.task_block import Task, TaskData, join, task_of
+from flexops.core.task_block import Task, TaskData, task_of
 from flexops.core.task_block import _plant_of as _task_plant
 from flexops.core.time_block import find_time_block
 from flexops.core.units import parse_units
@@ -1172,13 +1172,17 @@ def _drop_arc(arc) -> None:
         component.parent_block().del_component(component)
 
 
-def _port_name(unit, port, plant) -> str:
-    """Return a task port's name: the unit's path on the plant, then its port."""
-    path = re.sub(r"\W+", "_", unit.getname(fully_qualified=True, relative_to=plant))
+def _port_name(unit, port, task) -> str:
+    """Return a task port's name: the unit's path, then its port.
+
+    The path is relative to the task for a unit built on it, else to the plant.
+    """
+    root = task if unit.parent_block() is task else task.parent_block()
+    path = re.sub(r"\W+", "_", unit.getname(fully_qualified=True, relative_to=root))
     return f"{path.strip('_')}_{port.local_name}"
 
 
-def add_task_ports(model) -> list:
+def add_task_ports(model, tasks=None) -> list:
     """Give each ``Task`` a port for every port of its units that reaches a resource.
 
     The port is named ``<unit>_<port>``, has its own state on the resource's
@@ -1186,10 +1190,12 @@ def add_task_ports(model) -> list:
     port, and the task port to the unit's port. Each such resource arc is moved
     onto the task port, so the task's resource boundary is explicit. The ports add
     only linear equalities, so the solved model is the same. Run it after every arc
-    is added and before arcs are expanded; a spec with ``rtn`` does it on build.
+    is added and before arcs are expanded; a spec task with ``ports`` does it on
+    build.
 
     Args:
         model: The whole model.
+        tasks: The tasks to give ports; ``None`` (the default) means every task.
 
     Returns:
         The task ports added.
@@ -1198,11 +1204,12 @@ def add_task_ports(model) -> list:
         FlexConfigError: If an arc to move is already expanded.
     """
     added = []
-    tasks = [
-        block
-        for block in model.component_data_objects(pyo.Block, descend_into=True)
-        if isinstance(block, TaskData)
-    ]
+    if tasks is None:
+        tasks = [
+            block
+            for block in model.component_data_objects(pyo.Block, descend_into=True)
+            if isinstance(block, TaskData)
+        ]
     for task in tasks:
         plant = task.parent_block()
         for unit in task.units:
@@ -1224,7 +1231,7 @@ def add_task_ports(model) -> list:
                             field="arc",
                             value=arc.name,
                         )
-                name = _port_name(unit, port, plant)
+                name = _port_name(unit, port, task)
                 into_unit = moving[0].destination is port
                 time_index = find_time_block(model).time_index
                 carrier = utility_of_port(port)
@@ -1336,10 +1343,7 @@ def group_tasks(model) -> list:
     for units, plant, tasks in plans:
         if tasks:
             task = tasks[0]
-            for unit in units:
-                if getattr(unit, "_flex_task", None) is not task:
-                    task.units.append(unit)
-                    join(unit, task)
+            task.add_units([u for u in units if task_of(u) is not task])
         else:
             name = "_".join(
                 dict.fromkeys(

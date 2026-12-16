@@ -76,9 +76,8 @@ class BuildContext:
     Attributes:
         base_dir: The spec file's directory, for relative source paths.
         expand_arcs: Whether the topology stage expands arcs.
-        rtn: Whether the topology stage builds a resource-task network: task
-            ports (:func:`~flexops.core.resources.add_task_ports`), then
-            :func:`~flexops.core.resources.validate_rtn`.
+        rtn: Whether the topology stage validates the flowsheet as a resource-task
+            network (:func:`~flexops.core.resources.validate_rtn`).
         members: Each unit element's name mapped to its block data: one for a
             scalar unit, one per index for an indexed unit.
     """
@@ -171,8 +170,8 @@ def stage_topology(model, spec: FlowsheetSpec, ctx: BuildContext) -> None:
 
     After the connections the spec lists, each unit's unconnected utility port is
     connected to its plant's one resource for that utility (or, for a unit in no
-    plant, the model's). With ``ctx.rtn``, each task then gets its ports and the
-    network is checked.
+    plant, the model's). Tasks whose element has ``ports`` then get task ports, and
+    with ``ctx.rtn`` the network is checked.
 
     Args:
         model: The model with its declared blocks.
@@ -193,12 +192,15 @@ def stage_topology(model, spec: FlowsheetSpec, ctx: BuildContext) -> None:
         _attach(model, element.name, PlantBlock(time_block=model.time_block))
     for element in elements_of(spec, "set"):
         _attach(model, element.name, pyo.Set(initialize=element.values, ordered=True))
+    tasks = elements_of(spec, "task")
+    for element in tasks:  # before the units built on them
+        _attach(model, element.name, Task())
     units = elements_of(spec, "unit")
     for element in units:
         _build_unit(model, spec, element, ctx)
-    for element in elements_of(spec, "task"):
+    for element in tasks:
         members = [m for ref in element.units for m in _members(model, ctx, ref)]
-        _attach(model, element.name, Task(units=members))
+        model.find_component(element.name).add_units(members)
     nodes = {node.name: node for node in elements_of(spec, "resource")}
     for node in nodes.values():
         _attach(model, node.name, _resource(model, node))
@@ -212,14 +214,16 @@ def stage_topology(model, spec: FlowsheetSpec, ctx: BuildContext) -> None:
     for element in elements_of(spec, "plant"):
         connect_utilities(model.find_component(element.name))
     connect_utilities(model)
+    ported = [model.find_component(el.name) for el in tasks if el.ports]
+    if ported:
+        add_task_ports(model, tasks=ported)
     if ctx.rtn:
-        if not elements_of(spec, "task"):
+        if not tasks:
             raise FlexConfigError(
                 "rtn is true but the spec has no task element; add at least one "
                 "task, or build with rtn false.",
                 field="rtn",
             )
-        add_task_ports(model)
         validate_rtn(model)
     model._flex_rtn = ctx.rtn
     check_stream_arcs(model)
