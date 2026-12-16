@@ -12,6 +12,10 @@ Two directives:
     Renders a pydantic model's fields (name, type, default, description) as
     one table.
 
+It also hooks ``autodoc-process-docstring`` so an IDAES process block's page
+(and its autosummary row) leads with the unit's own docstring, from its
+``*Data`` class, and folds IDAES's generated constructor text into a dropdown.
+
 :func:`collect_unit_tables` and :func:`collect_config_table` are plain
 functions with no Sphinx dependency, so the unit test in
 ``src/flexops/tests/docs/test_flexdoc_tables.py`` calls them directly.
@@ -28,6 +32,8 @@ from docutils import nodes
 from docutils.parsers.rst import Directive
 from docutils.statemachine import StringList
 from pyomo.environ import units as pyunits
+from sphinx.ext.napoleon.docstring import GoogleDocstring
+from sphinx.util.docstrings import prepare_docstring
 
 from flexcore.config.schema import UnitCommitmentConfig
 from flexops.properties.simple_aqueous import SimpleAqueousFlow
@@ -47,6 +53,7 @@ from flexops.unit_models.general.battery import BatteryModel
 from flexops.unit_models.general.pump import Pump
 from flexops.unit_models.general.tank import Tank
 from flexops.unit_models.metals.aluminum_smelter import AluminumSmelter
+from flexops.unit_models.powergeneration.boiler import Boiler
 from flexops.unit_models.powergeneration.combustor import Combustor
 from flexops.unit_models.powergeneration.generic_renewables import GenericRenewables
 from flexops.unit_models.thermalmanagement import SpaceCooling
@@ -146,6 +153,19 @@ def _build_combustor():
     return m, m.unit
 
 
+def _build_boiler():
+    m = dummy_gas_time_block(3)
+    m._water_pkg = SimpleAqueousFlow()
+    m.unit = Boiler(
+        feedwater_property_package=m._water_pkg,
+        steam_property_package=m.properties,
+        utility_fuel_source="natural_gas",
+        heating_values={"natural_gas": 10.5 * pyunits.kWh / pyunits.m**3},
+        unit_commitment=UnitCommitmentConfig(status=False),
+    )
+    return m, m.unit
+
+
 def _build_generic_renewables():
     m = dummy_time_block(3)
     m.unit = GenericRenewables(
@@ -214,6 +234,7 @@ _BUILDERS: dict[type, Callable[[], tuple[Any, Any]]] = {
     Mixer: _build_mixer,
     Splitter: _build_splitter,
     Combustor: _build_combustor,
+    Boiler: _build_boiler,
     GenericRenewables: _build_generic_renewables,
     Digester: _build_digester,
     Electrolyzer: lambda: _build_electrolyzer(Electrolyzer),
@@ -345,10 +366,7 @@ def collect_config_table(cls: type) -> list[list[str]]:
 
 def _rows_to_list_table(title: str, rows: list[list[str]]) -> list[str]:
     """Render ``rows`` (a header row + data rows) as RST ``list-table`` lines."""
-    lines = [
-        title,
-        "" if not title else "",
-    ]
+    lines = [f".. rubric:: {title}", ""] if title else []
     if len(rows) == 1:
         # A header with no data rows is legitimate (e.g. a unit with no inputs).
         return [*lines, "None.", ""]
@@ -405,8 +423,34 @@ class FlexopsConfigTable(Directive):
         return node.children
 
 
+def _lead_with_own_docstring(app, what, name, obj, options, lines) -> None:
+    """Put a process block's own docstring first and fold the IDAES text away.
+
+    ``declare_process_block_class`` gives the wrapper class a generated
+    docstring (``rule``, ``concrete``, ``ctype``, the config args), so the
+    unit's description on its ``*Data`` class never reached its page or its
+    autosummary summary.
+    """
+    data_cls = getattr(obj, "_ComponentDataClass", None) if what == "class" else None
+    if data_cls is None or not data_cls.__doc__:
+        return
+    # Runs after napoleon (priority 600), so convert the Data docstring here.
+    own = GoogleDocstring(
+        prepare_docstring(data_cls.__doc__), app.config, app, what, name, obj, options
+    ).lines()
+    generic = [f"   {line}" if line else "" for line in lines]
+    lines[:] = [
+        *own,
+        "",
+        ".. dropdown:: Constructor arguments and config options",
+        "",
+        *generic,
+    ]
+
+
 def setup(app) -> dict[str, bool]:
-    """Register the ``flexops-unit-tables``/``flexops-config-table`` directives."""
+    """Register the directives and the process-block docstring hook."""
     app.add_directive("flexops-unit-tables", FlexopsUnitTables)
     app.add_directive("flexops-config-table", FlexopsConfigTable)
+    app.connect("autodoc-process-docstring", _lead_with_own_docstring, priority=600)
     return {"parallel_read_safe": True, "parallel_write_safe": True}

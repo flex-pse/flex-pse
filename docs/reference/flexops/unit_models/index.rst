@@ -1,6 +1,8 @@
 flexops.unit_models
 ====================
 
+.. currentmodule:: flexops.unit_models
+
 Unit models are organized by inlet and outlet topology first (the ``base``
 sub-package), then specialized physically. The topology
 base owns port construction and the per-stream mass balance, and a physical subclass
@@ -15,112 +17,50 @@ relationship by deactivating exactly that Constraint and attaching a fitted
 replacement, and it reuses the same registered IO variables, so there is no separate
 regression unit class.
 
-**Picking a base when adding a new unit model**. Ask whether every port
-shares one ``property_package``.
-
-- If so, subclass the topology base that matches the port count
-  (``SISOBlock``/``SIDOBlock``/``DIDOBlock``). It already owns port
-  construction and the per-stream mass balance, and the new class only renames the
-  topology's generic roles into its own nomenclature and adds the
-  relationship between flow and energy in ``build()``. To rename, pass a complete
-  ``naming_dict`` up to the base ``build()``. Spread the base's
-  ``_component_names`` and override the subset you're renaming, as
-  :class:`~flexops.unit_models.watertreatment.reverseosmosis.ReverseOsmosis` does, and the
-  base registers it before building anything named. Ports are never renamed.
-- If the unit needs more than one property package (e.g. a fuel stream and an
-  air stream on different flow bases), subclass
-  :class:`~flexops.core.ops_block.OpsBlockData` directly instead. Declare one
-  named property package config slot per stream family and hand-write the
-  ports and balance across them, rather than forcing a topology base
-  built around a single shared package to fit halfway.
-- If the unit's **port count is itself a config option** (e.g. an arbitrary
-  number of gas inlets), no topology base with fixed arity fits either. Subclass
-  :class:`~flexops.core.ops_block.OpsBlockData` directly and hand-write the
-  ports and balance, as :class:`~flexops.unit_models.powergeneration.combustor.Combustor`,
-  :class:`~flexops.unit_models.base.mixer.Mixer`, and
-  :class:`~flexops.unit_models.base.splitter.Splitter` do. Give each stream its own
-  port. Port members are equalities, so one port carries one arc. N streams
-  mean N ports, never one port fed by N arcs.
+Each section below starts with a table of its units. Click a unit for its
+variables, constraints, degrees of freedom and config options. Notes on how a
+unit behaves follow the table.
 
 Topology bases
 --------------
 
-.. currentmodule:: flexops.unit_models.base.siso
-
 .. autosummary::
    :toctree: generated
    :template: autosummary/unit_model.rst
    :nosignatures:
 
-   SISOBlock
-
-.. currentmodule:: flexops.unit_models.base.sido
-
-.. autosummary::
-   :toctree: generated
-   :template: autosummary/unit_model.rst
-   :nosignatures:
-
-   SIDOBlock
-
-.. currentmodule:: flexops.unit_models.base.dido
-
-.. autosummary::
-   :toctree: generated
-   :template: autosummary/unit_model.rst
-   :nosignatures:
-
-   DIDOBlock
+   ~base.siso.SISOBlock
+   ~base.sido.SIDOBlock
+   ~base.dido.DIDOBlock
 
 Physical units
 --------------
 
-.. currentmodule:: flexops.unit_models.general.pump
-
 .. autosummary::
    :toctree: generated
    :template: autosummary/unit_model.rst
    :nosignatures:
 
-   Pump
+   ~general.pump.Pump
+   ~general.tank.Tank
+   ~general.battery.BatteryModel
+   ~base.exchanger.Exchanger
+   ~watertreatment.reverseosmosis.ReverseOsmosis
+   ~powergeneration.combustor.Combustor
+   ~powergeneration.boiler.Boiler
+   ~powergeneration.generic_renewables.GenericRenewables
+   ~base.mixer.Mixer
+   ~base.splitter.Splitter
+   ~watertreatment.digester.Digester
+   ~watertreatment.electrolyzer.Electrolyzer
+   ~watertreatment.electrolyzer.WaterElectrolyzer
+   ~watertreatment.electrolyzer.CO2Electrolyzer
+   ~datacenter.server.Server
+   ~thermalmanagement.SpaceCooling
+   ~metals.aluminum_smelter.AluminumSmelter
 
-.. currentmodule:: flexops.unit_models.general.tank
-
-.. autosummary::
-   :toctree: generated
-   :template: autosummary/unit_model.rst
-   :nosignatures:
-
-   Tank
-
-.. currentmodule:: flexops.unit_models.general.battery
-
-.. autosummary::
-   :toctree: generated
-   :template: autosummary/unit_model.rst
-   :nosignatures:
-
-   BatteryModel
-
-.. currentmodule:: flexops.unit_models.base.exchanger
-
-.. autosummary::
-   :toctree: generated
-   :template: autosummary/unit_model.rst
-   :nosignatures:
-
-   Exchanger
-
-.. currentmodule:: flexops.unit_models.watertreatment.reverseosmosis
-
-.. autosummary::
-   :toctree: generated
-   :template: autosummary/unit_model.rst
-   :nosignatures:
-
-   ReverseOsmosis
-
-.. currentmodule:: flexops.unit_models.powergeneration.combustor
+Combustor
+^^^^^^^^^
 
 An arbitrary number of fuel sources mix into one flue gas outlet, exporting
 electrical power (``power_electrical`` upper-bounded at 0, the same sign convention
@@ -134,14 +74,8 @@ nonnegative magnitude of generation and the unit's registered IO output. The sep
 then negates it into the draw, so the export convention holds under any surrogate
 swap.
 
-.. autosummary::
-   :toctree: generated
-   :template: autosummary/unit_model.rst
-   :nosignatures:
-
-   Combustor
-
-.. currentmodule:: flexops.unit_models.powergeneration.boiler
+Boiler
+^^^^^^
 
 A linear steam boiler with a first-order thermal lag, fired (``BoilerType.FIRED``)
 or heat recovery (``BoilerType.HEAT_RECOVERY``, with optional duct firing). Fuel
@@ -151,12 +85,9 @@ steam leaves at ``outlet_steam``. Steam heat is a thermal export
 (``power_thermal`` upper-bounded at 0). See :doc:`/explanation/boiler` for the
 equations and for how to set its parameters from a detailed boiler model.
 
-.. autosummary::
-   :toctree: generated
-   :template: unit_model.rst
-   :nosignatures:
+The boiler's options are set with these enums:
 
-   Boiler
+.. currentmodule:: flexops.unit_models.powergeneration.boiler
 
 .. autosummary::
    :toctree: generated
@@ -167,7 +98,10 @@ equations and for how to set its parameters from a detailed boiler model.
    FiringOption
    HeatRecoveryOption
 
-.. currentmodule:: flexops.unit_models.powergeneration.generic_renewables
+.. currentmodule:: flexops.unit_models
+
+Generic renewables
+^^^^^^^^^^^^^^^^^^
 
 Like ``Combustor`` and ``BatteryModel``, this unit has no fluid ports (no
 ``property_package``). It turns an exogenous production profile, whether that's solar
@@ -181,14 +115,8 @@ is subtracted from the available ``power_generated`` to give
 ``power_delivered``, which is what gets exported. By default ``power_curtailed``
 is fixed at 0, and every available kWh is exported.
 
-.. autosummary::
-   :toctree: generated
-   :template: autosummary/unit_model.rst
-   :nosignatures:
-
-   GenericRenewables
-
-.. currentmodule:: flexops.unit_models.base.mixer
+Mixer
+^^^^^
 
 An arbitrary number of named inlet streams join into one outlet at constant
 density, so volume is conserved directly and no energy is involved. Pressure
@@ -196,14 +124,18 @@ stays equal across the inlets and passes through to the outlet. The outlet
 temperature is either equal to the inlets' (the linear default) or a blend
 weighted by volume, depending on ``temperature_mixing``.
 
+.. currentmodule:: flexops.unit_models.base.mixer
+
 .. autosummary::
    :toctree: generated
-   :template: autosummary/unit_model.rst
    :nosignatures:
 
-   Mixer
+   MixerTemperatureRule
 
-.. currentmodule:: flexops.unit_models.base.splitter
+.. currentmodule:: flexops.unit_models
+
+Splitter
+^^^^^^^^
 
 One inlet stream divides among an arbitrary number of named outlets at
 constant density. Conservation is its only flow constraint, so the routing
@@ -211,14 +143,8 @@ stays a decision variable, with :math:`(N-1)` degrees of freedom per time point
 that the enclosing model's objective resolves. Use ``SIDOBlock`` instead when
 you want the split prescribed rather than optimized.
 
-.. autosummary::
-   :toctree: generated
-   :template: autosummary/unit_model.rst
-   :nosignatures:
-
-   Splitter
-
-.. currentmodule:: flexops.unit_models.watertreatment.digester
+Digester
+^^^^^^^^
 
 An anaerobic digester that accepts an arbitrary number of feed streams, each
 carrying its own property package, and converts them into one biogas outlet
@@ -226,14 +152,8 @@ and an optional treated sludge outlet. A fixed fraction correlation of the
 total inlet volume drives biogas volume, and you can replace it with a linear
 surrogate.
 
-.. autosummary::
-   :toctree: generated
-   :template: autosummary/unit_model.rst
-   :nosignatures:
-
-   Digester
-
-.. currentmodule:: flexops.unit_models.watertreatment.electrolyzer
+Electrolyzers
+^^^^^^^^^^^^^
 
 An electrolyzer system whose boundary takes in the stack, the gas-liquid
 separators on both electrode sides, and the electrolyte recirculation loop, so
@@ -256,16 +176,8 @@ port builds from ``gas_property_package`` unless it is given its own package
 (``cathode_gas_property_package``, ``anode_gas_property_package``, or
 ``co2_property_package``), so each stream can carry a different gas.
 
-.. autosummary::
-   :toctree: generated
-   :template: autosummary/unit_model.rst
-   :nosignatures:
-
-   Electrolyzer
-   WaterElectrolyzer
-   CO2Electrolyzer
-
-.. currentmodule:: flexops.unit_models.datacenter.server
+Server
+^^^^^^
 
 ``Server`` is one server of a data center, with no fluid ports and every
 quantity a mean over the time step (see :doc:`/explanation/datacenter_model`).
@@ -275,14 +187,8 @@ built elsewhere, such as a curtailment decision. Its heat leaves to room air
 (``air_heat``) and a liquid loop (``liquid_heat``). A server can carry its own
 on/off status, which gates both its draw and the heat it releases.
 
-.. autosummary::
-   :toctree: generated
-   :template: autosummary/unit_model.rst
-   :nosignatures:
-
-   Server
-
-.. currentmodule:: flexops.unit_models.thermalmanagement
+Space cooling
+^^^^^^^^^^^^^
 
 ``SpaceCooling`` removes a ``cooling_load`` input at a coefficient of
 performance, plus fan and pump power proportional to the load. It has no ports:
@@ -291,14 +197,8 @@ servers a space-cooling unit serves. The COP is constant, so the unit is an LP.
 It defaults to a COP of 3, for a CRAH or CRAC; a chiller plant is the same unit
 built as ``SpaceCooling(cop=5.0)``. Both values are placeholders to calibrate.
 
-.. autosummary::
-   :toctree: generated
-   :template: autosummary/unit_model.rst
-   :nosignatures:
-
-   SpaceCooling
-
-.. currentmodule:: flexops.unit_models.metals.aluminum_smelter
+Aluminum smelter
+^^^^^^^^^^^^^^^^
 
 A potline of aluminum reduction cells, with no fluid ports. The decision is the
 cell current, which sets the potline power (a first-order Taylor expansion of
@@ -316,17 +216,19 @@ work as for ``Tank``, so a smelter can sit in a design study.
 The unit does not limit how fast the current may change; add that with the
 ramp logic.
 
+Boundary blocks
+---------------
+
 .. autosummary::
    :toctree: generated
    :template: autosummary/unit_model.rst
    :nosignatures:
 
-   AluminumSmelter
+   ~base.feed.Feed
+   ~base.product.Product
 
-Boundary blocks
----------------
-
-.. currentmodule:: flexops.unit_models.base.feed
+Feed
+^^^^
 
 A source with zero inlets and an arbitrary number of named outlets. It owns a boundary
 stream (the reference outlet's states other than flow are the boundary conditions,
@@ -351,14 +253,8 @@ contradict the declared basis raises ``FlexConfigError`` naming the config key.
 On the period basis a limit may also be a length-T series (or a time-indexed
 Pyomo component), which sets each period's Param value directly.
 
-.. autosummary::
-   :toctree: generated
-   :template: autosummary/unit_model.rst
-   :nosignatures:
-
-   Feed
-
-.. currentmodule:: flexops.unit_models.base.product
+Product
+^^^^^^^
 
 The mirror sink, with an arbitrary number of named inlets and zero outlets, aggregates
 what arrives into ``delivery[t]`` and aggregates into
@@ -368,17 +264,18 @@ put a ``Mixer`` upstream when you want a single blended stream. Its price
 follows the ``register_scalar_cost`` sign convention, where positive is a cost (brine
 disposal) and negative is revenue (potable water sold).
 
-.. autosummary::
-   :toctree: generated
-   :template: autosummary/unit_model.rst
-   :nosignatures:
-
-   Product
-
 Utility connections
 -------------------
 
 .. currentmodule:: flexops.unit_models.general.utility_connection
+
+.. autosummary::
+   :toctree: generated
+   :template: unit_model.rst
+   :nosignatures:
+
+   GridConnection
+   GasConnection
 
 A plant buys electricity from the grid and fuel from the gas main. Both are outside
 the plant, so each crossing is a task on the utility's resource, like a ``Feed`` on
@@ -404,28 +301,65 @@ same period. That is harmless while the two flows share a price, and
 ``export_prices`` below the import price keeps an LP from doing it. See
 :doc:`/explanation/resources`.
 
-.. autosummary::
-   :toctree: generated
-   :template: unit_model.rst
-   :nosignatures:
-
-   GridConnection
-   GasConnection
-
 .. autoclass:: UtilityConnectionData
    :members: build, imported, exported, utility_name
 
+.. currentmodule:: flexops.unit_models
+
 Generic surrogate
 -----------------
-
-.. currentmodule:: flexops.unit_models.base.constant_intensity
-
-The default building block for anything without a bespoke physical topology,
-such as a whole plant modeled as one surrogate, as in the frozen API script.
 
 .. autosummary::
    :toctree: generated
    :template: autosummary/unit_model.rst
    :nosignatures:
 
-   ConstantEnergyIntensityModel
+   ~base.constant_intensity.ConstantEnergyIntensityModel
+
+The default building block for anything without a bespoke physical topology,
+such as a whole plant modeled as one surrogate, as in the frozen API script.
+
+Adding a new unit model
+-----------------------
+
+Pick the base class by asking whether every port shares one
+``property_package``, and whether the number of ports is fixed.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 30 30
+
+   * - Your unit
+     - Subclass
+     - For example
+   * - Every port shares one ``property_package`` and the port count is fixed
+     - The matching topology base: ``SISOBlock``, ``SIDOBlock`` or ``DIDOBlock``
+     - ``Pump``, ``Tank``, ``ReverseOsmosis``
+   * - Streams need different property packages (a fuel stream and an air
+       stream on different flow bases, say)
+     - :class:`~flexops.core.ops_block.OpsBlockData`, with one named property
+       package config slot per stream family
+     - ``Boiler``, ``Digester``
+   * - The port count is itself a config option (an arbitrary number of gas
+       inlets, say)
+     - :class:`~flexops.core.ops_block.OpsBlockData`, with ports and balance
+       written by hand
+     - :class:`~flexops.unit_models.powergeneration.combustor.Combustor`,
+       :class:`~flexops.unit_models.base.mixer.Mixer`,
+       :class:`~flexops.unit_models.base.splitter.Splitter`
+
+A topology base already owns port construction and the per-stream mass
+balance, so the new class only renames the topology's generic roles into its own
+nomenclature and adds the relationship between flow and energy in ``build()``.
+To rename, pass a complete ``naming_dict`` up to the base ``build()``. Spread the
+base's ``_component_names`` and override the subset you're renaming, as
+:class:`~flexops.unit_models.watertreatment.reverseosmosis.ReverseOsmosis` does,
+and the base registers it before building anything named. Ports are never
+renamed.
+
+.. note::
+
+   Give each stream its own port. Port members are equalities, so one port
+   carries one arc. N streams mean N ports, never one port fed by N arcs.
+
+See ``CONTRIBUTING.md`` ("Building a Unit Model") for the full checklist.

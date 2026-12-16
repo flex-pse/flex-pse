@@ -1,0 +1,9 @@
+/* The sidebar shows only the app-icon mark; the project name is live text. */
+.sidebar-logo { max-width: 56px; }
+.sidebar-brand { flex-direction: row; align-items: center; gap: 0.75rem; }
+.sidebar-logo-container { margin: 0; }
+
+/* Home-page cards: a quiet border that turns teal on hover. */
+.sd-card { border-color: var(--color-background-border); }
+.sd-card:hover { border-color: var(--color-brand-primary); }
+.sd-card-title { color: var(--color-brand-content); }

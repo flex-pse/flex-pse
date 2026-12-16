@@ -18,6 +18,8 @@ extensions = [
     "sphinx.ext.napoleon",
     "sphinx.ext.intersphinx",
     "myst_parser",
+    "sphinx_design",
+    "sphinx_copybutton",
     "flexdoc",
 ]
 
@@ -73,6 +75,13 @@ nitpick_ignore = [
     ("py:class", "Le"),
     # A recursive type alias (number or nested lists) is not a class target.
     ("py:class", "flexcore.config.schema.ParameterValue"),
+    # A unit's own docstring (from its *Data class, see _ext/flexdoc.py) names
+    # things that have no page of their own: a topology Data base, a built Var
+    # attribute and private helpers.
+    ("py:class", "flexops.unit_models.base.siso.SISOBlockData"),
+    ("py:attr", "flexops.unit_models.general.battery.BatteryModel.energy_capacity"),
+    ("py:meth", "_split_parameter_value"),
+    ("py:meth", "_split_parameter_bounds"),
 ]
 
 # autodoc renders the subscripted generics in a pydantic model's constructor
@@ -95,7 +104,25 @@ nitpick_ignore_regex = [
 
 html_theme = "furo"
 html_static_path = ["_static"]
-html_logo = "_static/logo/flex-pse-horizontal-light.png"
+html_title = "flex-pse"
+# The mark alone: the full logo's dark lettering vanishes in dark mode and its
+# tagline is illegible at sidebar size. flex-docs still reads the full logo.
+html_logo = "_static/logo/flex-pse-mark.png"
+html_css_files = ["css/flexpse.css"]
+# Colours from the flex-pse design system (ink #0f172a, teal #0e7490).
+html_theme_options = {
+    "light_css_variables": {
+        "color-brand-primary": "#0e7490",
+        "color-brand-content": "#0e7490",
+        "color-foreground-primary": "#0f172a",
+    },
+    "dark_css_variables": {
+        "color-brand-primary": "#5ec4dc",
+        "color-brand-content": "#5ec4dc",
+    },
+}
+copybutton_prompt_text = r"\$ |>>> |\.\.\. "
+copybutton_prompt_is_regexp = True
 
 
 def _skip_deprecated_or_todo(app, what, name, obj, skip, options):
