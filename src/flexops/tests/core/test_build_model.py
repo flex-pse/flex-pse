@@ -37,6 +37,7 @@ from flexops.core.fixing import apply_state
 from flexops.core.ops_block import OpsBlock
 from flexops.core.stages import BuildContext
 from flexops.properties import PROPERTY_PACKAGES
+from flexops.tests.fixtures.utility_units import add_grid, grid_elements
 
 _FIXTURES = Path(__file__).parent.parent / "fixtures"
 _CONFIG = _FIXTURES / "plant_config_demo.json"
@@ -67,6 +68,7 @@ def _hand_built() -> pyo.ConcreteModel:
         energy_capacity=10.0 * pyunits.kWh, costing_package=m.costing
     )
     m.demo.arc_0 = Arc(source=m.demo.tank.outlet, destination=m.demo.surrogate.inlet)
+    add_grid(m.demo)
     m.costing.cost_process()
     m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
     return m
@@ -143,6 +145,7 @@ def test_emit_model_refuses_a_tariff_passed_as_a_dataframe():
     m.costing = FlexCosting(
         time_block=m.time_block, tariff=load_tariff(_FIXTURES / "tariff_tou_demo.json")
     )
+    add_grid(m)
     m.costing.cost_process()
     with pytest.raises(FlexConfigError, match="DataFrame"):
         emit_model(m, check=False)
@@ -588,6 +591,7 @@ def _solar_spec(capacity_factor) -> dict:
                     "capacity_factor": capacity_factor,
                 },
             },
+            *grid_elements(""),
             {"kind": "objective"},
         ],
     }

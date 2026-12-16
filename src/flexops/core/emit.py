@@ -35,6 +35,7 @@ from flexcore.config.spec import (
     SourcedPrice,
     SourceRef,
     SurrogateElement,
+    TaskElement,
     TimeElement,
     UnfixElement,
     UnitElement,
@@ -49,8 +50,10 @@ from flexops.core.fixing import element_points, time_of, variable_points
 from flexops.core.network_block import NetworkBlock
 from flexops.core.ops_block import OpsBlockData
 from flexops.core.plant_block import PlantBlock
+from flexops.core.resources import ResourceData, _task_link, unit_port
 from flexops.core.serialize import to_jsonable, units_to_str
 from flexops.core.sources import resolve_model_sources
+from flexops.core.task_block import Task
 from flexops.core.time_block import find_time_block
 from flexops.costing import FlexCosting
 from flexops.properties import PROPERTY_PACKAGES
@@ -180,7 +183,10 @@ def emit_model(
             zip_base,
         )
     spec = FlowsheetSpec(
-        schema_version=SCHEMA_VERSION, name=model.name, elements=elements
+        schema_version=SCHEMA_VERSION,
+        name=model.name,
+        elements=elements,
+        rtn=_rtn(model, elements),
     )
     spec._base_dir = None if base_dir is None else Path(base_dir)
     if zip_source is not None and (
@@ -502,7 +508,10 @@ def _unit_element(unit, name: str, packages: dict, costings: dict) -> UnitElemen
                 "it can't be written to a spec.",
                 field=f"{name}.{field}",
             )
-        return AUTO if len(named) == 1 else matches[0]
+        # a utility's package is never 'auto': a spec's auto skips it
+        autos = [o for o in named.values() if getattr(o, "utility", None) is None]
+        is_auto = getattr(block, "utility", None) is None and len(autos) == 1
+        return AUTO if is_auto else matches[0]
 
     io_variables = [
         {
@@ -637,6 +646,17 @@ def _structure(block, packages, costings, elements, sets, units) -> None:
         if isinstance(component, NetworkBlock):
             elements.append(NetworkElement(kind="network", name=name))
             _structure(component, packages, costings, elements, sets, units)
+        elif isinstance(component, Task):
+            listed = [u.getname(fully_qualified=True) for u in component._listed]
+            elements.append(
+                TaskElement(
+                    kind="task",
+                    name=name,
+                    units=listed,
+                    ports=bool(component.port_units),
+                )
+            )
+            _structure(component, packages, costings, elements, sets, units)
         elif isinstance(component, PlantBlock):
             elements.append(PlantElement(kind="plant", name=name))
             _structure(component, packages, costings, elements, sets, units)
@@ -661,8 +681,15 @@ def _template(rest: str, member) -> str:
     return rest if member is None else rest.replace(str(member), "{i}")
 
 
+def _rtn(model, elements) -> bool:
+    """Return whether the model was validated as an RTN and has a task to say so."""
+    return getattr(model, "rtn_validated", False) and any(
+        e.kind == "task" for e in elements
+    )
+
+
 def _connections(model, unit_elements: dict, units: dict, sets: dict) -> None:
-    """Add a connection to its source unit element for every Arc on the model.
+    """Add a connection to each unit element for every Arc.
 
     Args:
         model: The model.
@@ -671,19 +698,26 @@ def _connections(model, unit_elements: dict, units: dict, sets: dict) -> None:
         sets: Set elements by name, filled for arcs over their own set.
 
     Raises:
-        FlexConfigError: If an arc's ends are not unit ports, or no ``{i}``
-            template reproduces every member of an indexed arc.
+        FlexConfigError: If an arc's ends are not unit or resource ports, or no
+            ``{i}`` template reproduces every member of an indexed arc.
     """
     for arc in model.component_objects(Arc, active=None, descend_into=True):
         found = set()
         for member, data in arc.items() if arc.is_indexed() else [(None, arc)]:
             label = data.getname(fully_qualified=True)
             src, dst = (data.source, data.destination) if data.directed else data.ports
+            if _task_link(src, dst):
+                continue  # a task port's link to its unit: rebuilt from ports
+            src, dst = (unit_port(end) for end in (src, dst))
+            node = None
+            for end, other in ((src, dst), (dst, src)):
+                if isinstance(end.parent_block(), ResourceData):
+                    node, src = end.parent_block(), other
             src_path = src.getname(fully_qualified=True)
             dst_path = dst.getname(fully_qualified=True)
             source = find_unit(unit_elements, src_path)
             destination = find_unit(unit_elements, dst_path)
-            if source is None or destination is None:
+            if source is None or (destination is None and node is None):
                 raise FlexConfigError(
                     f"Arc {label} joins {src_path} and {dst_path}; both ends must be "
                     "ports of units to be written to a spec.",
@@ -700,9 +734,12 @@ def _connections(model, unit_elements: dict, units: dict, sets: dict) -> None:
                         field=label,
                     )
                 port = port.removeprefix("[{i}].")
-            end, end_rest = destination
-            to = end + ("" if end_rest.startswith("[") else ".")
-            to += _template(end_rest, member)
+            if node is not None:
+                to = node.getname(fully_qualified=True)
+            else:
+                end, end_rest = destination
+                to = end + ("" if end_rest.startswith("[") else ".")
+                to += _template(end_rest, member)
             found.add((unit, port, to))
             if len(found) > 1:
                 raise FlexConfigError(
@@ -711,6 +748,8 @@ def _connections(model, unit_elements: dict, units: dict, sets: dict) -> None:
                     "appears only where it varies.",
                     field=label,
                 )
+        if not found:
+            continue
         ((unit, port, to),) = found
         index = None
         if arc.is_indexed():
@@ -718,6 +757,13 @@ def _connections(model, unit_elements: dict, units: dict, sets: dict) -> None:
             if not source_index.is_indexed() or (
                 source_index.index_set() is not arc.index_set()
             ):
+                if node is not None:
+                    raise FlexConfigError(
+                        f"Arc {arc.name} is indexed over its own set, but an arc to a "
+                        "resource can only be indexed over its unit, to be written "
+                        "to a spec.",
+                        field=arc.name,
+                    )
                 index = _set_element(arc, sets)
         unit_elements[unit].connections.append(
             Connection(
@@ -908,7 +954,10 @@ def _state_elements(model, elements: list, base_dir) -> list:
         if _agrees(model, e, base)
     ]
     pristine_spec = FlowsheetSpec(
-        schema_version=SCHEMA_VERSION, name=model.name, elements=[*elements, *kept]
+        schema_version=SCHEMA_VERSION,
+        name=model.name,
+        elements=[*elements, *kept],
+        rtn=_rtn(model, elements),
     )
     pristine_spec._base_dir = None if base_dir is None else Path(base_dir)
     try:

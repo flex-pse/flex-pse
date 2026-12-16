@@ -23,6 +23,7 @@ schedule flexible industrial energy operations.
    explanation/reformulation
    explanation/config_schema
    explanation/energy_nomenclature
+   explanation/resources
    explanation/reported_cost
    explanation/demand_response
    explanation/pass_through_and_bypass
@@ -31,6 +32,7 @@ schedule flexible industrial energy operations.
    explanation/boiler
    explanation/electrolyzer_model
    explanation/datacenter_model
+   explanation/aluminum_smelter_model
 
 .. toctree::
    :maxdepth: 2
