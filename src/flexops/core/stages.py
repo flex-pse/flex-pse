@@ -6,7 +6,7 @@ from typing import Any
 
 import pyomo.environ as pyo
 from pydantic import TypeAdapter
-from pyomo.network import Arc, Port
+from pyomo.network import Port
 
 from flexcore import nomenclature as nm
 from flexcore.config.io import resolve_source_path, resolve_sources
@@ -28,7 +28,7 @@ from flexcore.config.spec import (
 )
 from flexcore.exceptions import FlexConfigError
 from flexops import logic
-from flexops.core.connect import claim_arc_name, derive_arc_name, resource_ends
+from flexops.core.connect import _connect, claim_arc_name, derive_arc_name
 from flexops.core.extensions import resolve_extension
 from flexops.core.fixing import FixReport, apply_state
 from flexops.core.network_block import NetworkBlock
@@ -792,27 +792,30 @@ def _build_node_connection(
             or the arc's name is taken.
     """
     node = model.find_component(conn.to)
-    block, name = _arc_place(model, conn, unit_name, conn.to, "")
+    _, name = _arc_place(model, conn, unit_name, conn.to, "")
     unit = model.find_component(unit_name)
 
     def ends(member):
         port = _port(model, ctx, unit_name, f"{member.name}.{conn.port}")
-        coeffs = member._io_registry.port_coeffs
-        if conn.port not in coeffs:
+        if conn.port not in member._io_registry.port_coeffs:
             raise FlexConfigError(
                 f"{unit_name!r} has no flow direction registered for port "
                 f"{conn.port!r}, so it cannot connect to {conn.to!r}.",
                 field="port",
                 value=conn.port,
             )
-        source, destination = resource_ends(port, node, draws=coeffs[conn.port] < 0)
-        return {"source": source, "destination": destination}
+        return port, node
 
     if unit.is_indexed():
-        arc = Arc(unit.index_set(), rule=lambda _, i: ends(unit[i]), doc=conn.doc)
+        _connect(
+            None,
+            None,
+            index=unit.index_set(),
+            rule=lambda i: ends(unit[i]),
+            **_spec_arc(conn, name),
+        )
     else:
-        arc = Arc(**ends(unit), doc=conn.doc)
-    block.add_component(name, arc)
+        _connect(*ends(unit), **_spec_arc(conn, name))
 
 
 def _build_connection(
@@ -835,36 +838,43 @@ def _build_connection(
     else:
         index_set = source_unit.index_set() if source_unit.is_indexed() else None
     destination_unit, destination_port = find_unit(ctx.members, conn.to)
-    block, name = _arc_place(
+    _, name = _arc_place(
         model, conn, unit_name, destination_unit, f"_{destination_port}"
     )
     source_template = f"{unit_name}.{conn.port}"
     if source_unit.is_indexed():
         source_template = f"{unit_name}[{{i}}].{conn.port}"
-    endpoints = {
-        member: (
+
+    def ends(member):
+        return (
             _port(model, ctx, unit_name, source_template.replace("{i}", str(member))),
             _port(model, ctx, destination_unit, conn.to.replace("{i}", str(member))),
         )
-        for member in ([None] if index_set is None else list(index_set))
-    }
+
     if index_set is None:
-        source, destination = endpoints[None]
-        if conn.directed:
-            arc = Arc(source=source, destination=destination, doc=conn.doc)
-        else:
-            arc = Arc(ports=(source, destination), doc=conn.doc)
+        _connect(*ends(None), **_spec_arc(conn, name))
     else:
-        arc = Arc(
-            index_set,
-            rule=lambda b, i: (
-                {"source": endpoints[i][0], "destination": endpoints[i][1]}
-                if conn.directed
-                else endpoints[i]
-            ),
-            doc=conn.doc,
+        _connect(
+            None,
+            None,
+            index=index_set,
+            rule=ends,
+            **_spec_arc(conn, name),
         )
-    block.add_component(name, arc)
+
+
+def _spec_arc(conn: Connection, name: str) -> dict:
+    """Return the :func:`~flexops.core.connect.connect` options a spec arc shares.
+
+    The name is the one :func:`_arc_place` claimed, and the template is the
+    spec's own, so it isn't re-derived.
+    """
+    return {
+        "name": name,
+        "directed": conn.directed,
+        "arc_kwargs": {"doc": conn.doc},
+        "check_template": False,
+    }
 
 
 def _apply_surrogate(model, element: SurrogateElement, ctx: BuildContext) -> None:

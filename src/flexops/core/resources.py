@@ -20,8 +20,11 @@ from flexcore.exceptions import FlexConfigError, FlexResourceWarning
 from flexops.core.connect import (
     FlexPort,
     FlexPortsMixin,
+    _connect,
+    connect,
     derive_arc_name,
     resource_ends,
+    resource_supply,
 )
 from flexops.core.plant_block import PlantBlockData
 from flexops.core.task_block import Task, TaskData, task_of
@@ -901,7 +904,13 @@ def connect_utilities(plant) -> list:
         node = nodes[name][0]
         port_name = port.local_name
         path = component.getname(fully_qualified=True, relative_to=plant)
-        arc_name = derive_arc_name(path, port_name, node.local_name, "")
+        # the name and template are this function's own, kept as they were
+        options = {
+            "name": derive_arc_name(path, port_name, node.local_name, ""),
+            "directed": True,
+            "arc_kwargs": {},
+            "check_template": False,
+        }
         if component.is_indexed():
             # members wired by hand keep their own arc; connect only the rest
             open_members = [
@@ -914,20 +923,18 @@ def connect_utilities(plant) -> list:
                 if len(open_members) == len(component)
                 else open_members
             )
-            arc = Arc(
-                indices,
-                rule=lambda _, i, c=component, p=port_name, n=node: dict(
-                    zip(
-                        ("source", "destination"),
-                        resource_ends(c[i].component(p), n, draws=True),
-                        strict=True,
-                    )
+            arc = _connect(
+                None,
+                None,
+                index=indices,
+                rule=lambda i, c=component, p=port_name, n=node: (
+                    resource_supply(n),
+                    c[i].component(p),
                 ),
+                **options,
             )
         else:
-            source, destination = resource_ends(port, node, draws=True)
-            arc = Arc(source=source, destination=destination)
-        plant.add_component(arc_name, arc)
+            arc = _connect(resource_supply(node), port, **options)
         added.append(arc)
     return added
 
@@ -1274,12 +1281,13 @@ def add_task_ports(model, tasks=None) -> list:
                     source, destination = resource_ends(
                         task_port, node, draws=into_unit
                     )
-                    plant.add_component(
-                        _free_name(
+                    connect(
+                        source,
+                        destination,
+                        name=_free_name(
                             plant,
                             derive_arc_name(task.local_name, name, node.local_name, ""),
                         ),
-                        Arc(source=source, destination=destination),
                     )
                 link = (
                     {"source": task_port, "destination": port}

@@ -69,7 +69,7 @@ def _plain_plant():
 def _stream_arcs(model) -> set:
     """Each arc that isn't a utility's, as (block, name, source, destination)."""
     found = set()
-    for arc in model.component_objects(Arc, descend_into=True):
+    for arc in model.component_data_objects(Arc, descend_into=True):
         if "utility" in arc.local_name:
             continue
         found.add(
@@ -244,6 +244,170 @@ def test_members_of_an_indexed_unit_get_their_own_arcs():
     assert first.local_name == "pumps_1_outlet_to_tanks_1_inlet"
     assert second.local_name == "pumps_2_outlet_to_tanks_2_inlet"
     assert second.destination is p.tanks[2].inlet
+
+
+# --- indexed arcs ----------------------------------------------------------------
+
+
+def _indexed_elements(*connections):
+    """A plant with a set, an indexed tank and ro, a mixer and a resource."""
+    return [
+        {"kind": "plant", "name": "p"},
+        *grid_elements("p"),
+        {"kind": "set", "name": "p.s", "values": [0, 1]},
+        unit("p.tank", index="p.s", connections=list(connections)),
+        pump("p.ro", index="p.s"),
+        unit(
+            "p.mix",
+            "Mixer",
+            construction_options={"inlet_names": ["t0", "t1"]},
+        ),
+        {"kind": "resource", "name": "p.raw", "property_package": "properties"},
+    ]
+
+
+@pytest.mark.unit
+def test_a_slice_builds_one_indexed_arc_named_like_a_spec():
+    connection = {"port": "outlet", "to": "p.ro[{i}].inlet"}
+    from_spec = build_model(
+        spec_dict(*_indexed_elements(connection)), expand_arcs=False
+    )
+
+    m = build_model(spec_dict(*_indexed_elements()), expand_arcs=False)
+    arc = connect(m.p.tank[:].outlet, m.p.ro[:].inlet)
+
+    assert arc.parent_block() is m.p
+    # the spec's name: "_[{i}].inlet" loses its index and keeps the dot's "_"
+    assert arc.local_name == "tank_outlet_to_ro__inlet"
+    assert arc.index_set() is m.p.tank.index_set()
+    assert arc[1].source is m.p.tank[1].outlet
+    assert arc[1].destination is m.p.ro[1].inlet
+    assert _stream_arcs(m) == _stream_arcs(from_spec)
+
+
+@pytest.mark.unit
+def test_a_rule_builds_an_indexed_arc_that_round_trips_through_a_spec():
+    m = build_model(spec_dict(*_indexed_elements()), expand_arcs=False)
+    arc = connect(
+        index=m.p.s,
+        rule=lambda i: (m.p.tank[i].outlet, m.p.mix.component(f"inlet_t{i}")),
+        doc="Tanks to the mixer.",
+    )
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", FlexConnectionWarning)
+        spec = emit_model(m)
+    rebuilt = build_model(spec, expand_arcs=False)
+
+    assert arc.local_name == "tank_outlet_to_mix_inlet_t"
+    assert _stream_arcs(rebuilt) == _stream_arcs(m)
+    assert rebuilt.p.find_component(arc.local_name).doc == "Tanks to the mixer."
+
+
+@pytest.mark.unit
+def test_a_slice_to_a_resource_takes_each_members_side_like_a_spec():
+    connection = {"port": "inlet", "to": "p.raw"}
+    elements = [
+        (
+            pump("p.ro", index="p.s", connections=[connection])
+            if e.get("name") == "p.ro"
+            else e
+        )
+        for e in _indexed_elements()
+    ]
+    from_spec = build_model(spec_dict(*elements), expand_arcs=False)
+
+    m = build_model(spec_dict(*_indexed_elements()), expand_arcs=False)
+    arc = connect(m.p.raw, m.p.ro[:].inlet)
+
+    assert arc.local_name == "ro_inlet_to_raw"
+    assert arc[0].source is m.p.raw.outlet
+    assert arc[0].destination is m.p.ro[0].inlet
+    assert _stream_arcs(m) == _stream_arcs(from_spec)
+
+
+@pytest.mark.unit
+def test_index_picks_some_members_of_a_slice():
+    m = build_model(spec_dict(*_indexed_elements()), expand_arcs=False)
+    m.p.tank[0].outlet.connect_to(m.p.ro[0].inlet, name="by_hand")
+
+    arc = connect(m.p.tank[:].outlet, m.p.ro[:].inlet, index=[1])
+
+    assert list(arc) == [1]
+    assert arc[1].destination is m.p.ro[1].inlet
+
+
+@pytest.mark.unit
+def test_an_undirected_indexed_arc_holds_both_ports():
+    m = build_model(spec_dict(*_indexed_elements()), expand_arcs=False)
+
+    arc = connect(m.p.tank[:].outlet, m.p.ro[:].inlet, directed=False)
+
+    assert not arc[0].directed
+    assert set(arc[0].ports) == {m.p.tank[0].outlet, m.p.ro[0].inlet}
+
+
+@pytest.mark.unit
+def test_a_backwards_indexed_arc_warns_once():
+    m = build_model(spec_dict(*_indexed_elements()), expand_arcs=False)
+
+    with pytest.warns(FlexConnectionWarning, match="backwards") as caught:
+        connect(m.p.ro[:].inlet, m.p.tank[:].outlet)
+
+    assert len(caught) == 1
+    assert caught[0].filename == __file__
+
+
+@pytest.mark.unit
+def test_members_that_dont_fit_one_template_are_refused():
+    m = build_model(spec_dict(*_indexed_elements()), expand_arcs=False)
+    m.p.mix10 = fo.Mixer(property_package=m.properties, inlet_names=("10", "11"))
+
+    # inlet_10 and inlet_11 read as inlet_1{i} and inlet_{i}{i}: no one template
+    with pytest.raises(FlexConfigError, match=r"template") as excinfo:
+        connect(
+            index=m.p.s,
+            rule=lambda i: (m.p.tank[i].outlet, m.p.mix10.component(f"inlet_1{i}")),
+        )
+
+    assert excinfo.value.field == "index"
+    assert m.p.component("tank_outlet_to_mix10_inlet_1") is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("arguments", "match"),
+    [
+        ({"index": [0]}, "a rule"),
+        ({"rule": lambda i: None}, "index="),
+        ({"index": [0], "rule": lambda i: None}, "pair"),
+        ({"index": [5], "slices": True}, r"\[5\]"),
+        ({"index": [0], "rule": lambda i: None, "ends": True}, "not both"),
+    ],
+)
+def test_connect_refuses_mixed_or_incomplete_indexed_arguments(arguments, match):
+    m = build_model(spec_dict(*_indexed_elements()), expand_arcs=False)
+    arguments = dict(arguments)
+    ends = ()
+    if arguments.pop("slices", False):
+        ends = (m.p.tank[:].outlet, m.p.ro[:].inlet)
+    if arguments.pop("ends", False):
+        ends = (m.p.tank[0].outlet, m.p.ro[0].inlet)
+
+    with pytest.raises(FlexConfigError, match=match):
+        connect(*ends, **arguments)
+
+
+@pytest.mark.unit
+def test_two_slices_need_the_same_members():
+    m = build_model(spec_dict(*_indexed_elements()), expand_arcs=False)
+    m.p.more = Tank([0, 1, 2], property_package=m.properties)
+
+    with pytest.raises(FlexConfigError, match="different members"):
+        connect(m.p.more[:].outlet, m.p.ro[:].inlet)
+
+    arc = connect(m.p.more[:].outlet, m.p.ro[:].inlet, index=[0, 1])
+    assert list(arc) == [0, 1]
 
 
 # --- unit to resource -----------------------------------------------------------

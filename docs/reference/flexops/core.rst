@@ -82,7 +82,10 @@ between two ports, or between a port and a resource. It puts the arc on the
 closest block holding both ends and names it the way a spec names that
 connection (see :doc:`../../how_to/build_a_plant`). Every port on a flex-pse unit,
 resource, or task is a :class:`FlexPort`, which is where ``connect_to`` comes
-from. Pyomo's own ``Port`` is left alone.
+from. Pyomo's own ``Port`` is left alone. Given a slice such as
+``p.train[:].outlet``, or an ``index`` and a ``rule``, ``fo.connect`` builds one
+indexed arc. The spec build, :func:`~flexops.core.resources.connect_utilities` and
+:func:`~flexops.core.resources.add_task_ports` build their arcs through it.
 
 .. autofunction:: connect
 

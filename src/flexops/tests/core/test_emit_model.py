@@ -183,9 +183,9 @@ def test_indexed_arc_becomes_a_templated_connection():
     m.p.trains = pyo.Set(initialize=[0, 1], ordered=True)
     m.p.tank = fo.Tank(m.p.trains, property_package=m.properties)
     m.p.mix = fo.Mixer(property_package=m.properties, inlet_names=("t0", "t1"))
-    m.p.to_mix = Arc(
-        m.p.trains,
-        rule=lambda b, i: (b.tank[i].outlet, b.mix.find_component(f"inlet_t{i}")),
+    fo.connect(
+        index=m.p.trains,
+        rule=lambda i: (m.p.tank[i].outlet, m.p.mix.find_component(f"inlet_t{i}")),
     )
 
     spec = emit_quietly(m)
@@ -202,12 +202,9 @@ def test_indexed_arc_from_a_scalar_unit_names_its_set():
     m.p.trains = pyo.Set(initialize=["a", "b"], ordered=True)
     m.p.split = fo.Splitter(property_package=m.properties, outlet_names=("a", "b"))
     m.p.tank = fo.Tank(m.p.trains, property_package=m.properties)
-    m.p.fan = Arc(
-        m.p.trains,
-        rule=lambda b, i: {
-            "source": b.split.find_component(f"outlet_{i}"),
-            "destination": b.tank[i].inlet,
-        },
+    fo.connect(
+        index=m.p.trains,
+        rule=lambda i: (m.p.split.find_component(f"outlet_{i}"), m.p.tank[i].inlet),
     )
 
     (connection,) = elements(emit_quietly(m), "unit")["p.split"].connections

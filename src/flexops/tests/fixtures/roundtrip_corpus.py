@@ -5,7 +5,6 @@ from pathlib import Path
 
 import pyomo.environ as pyo
 from pyomo.environ import units as pyunits
-from pyomo.network import Arc
 
 import flexops as fo
 from flexcore.config.schema import DegradationSpec, UnitCommitmentConfig
@@ -281,52 +280,49 @@ def desalination() -> pyo.ConcreteModel:
     )
     plant.intake_pump.outlet.connect_to(plant.feed_header.inlet)
 
-    @plant.Arc(plant.trains, doc="Feed header to each train's pretreatment.")
-    def header_to_pretreatment(b, i):
-        return (
+    fo.connect(
+        index=plant.trains,
+        rule=lambda i: (
             plant.feed_header.find_component(f"outlet_t{i}"),
             plant.pretreatment[i].inlet,
-        )
-
-    @plant.Arc(plant.trains)
-    def pretreatment_to_split(b, i):
-        return (plant.pretreatment[i].outlet, plant.train_split[i].inlet)
-
-    @plant.Arc(plant.trains)
-    def split_to_ro(b, i):
-        return (plant.train_split[i].outlet_ro, plant.ro[i].inlet)
-
-    @plant.Arc(plant.trains)
-    def ro_to_permeate_split(b, i):
-        return (plant.ro[i].outlet_a, plant.permeate_split[i].inlet)
-
-    @plant.Arc(plant.trains)
-    def permeate_split_to_header(b, i):
-        return (
+        ),
+        name="header_to_pretreatment",
+        doc="Feed header to each train's pretreatment.",
+    )
+    fo.connect(
+        plant.pretreatment[:].outlet,
+        plant.train_split[:].inlet,
+        name="pretreatment_to_split",
+    )
+    fo.connect(plant.train_split[:].outlet_ro, plant.ro[:].inlet, name="split_to_ro")
+    fo.connect(
+        plant.ro[:].outlet_a, plant.permeate_split[:].inlet, name="ro_to_permeate_split"
+    )
+    fo.connect(
+        index=plant.trains,
+        rule=lambda i: (
             plant.permeate_split[i].outlet_header,
             plant.permeate_header.find_component(f"inlet_t{i}"),
-        )
+        ),
+        name="permeate_split_to_header",
+    )
 
     plant.permeate_header.outlet.connect_to(plant.post_treatment.inlet)
     plant.post_treatment.outlet.connect_to(plant.product_pump.inlet)
     plant.product_pump.outlet.connect_to(plant.potable.inlet_a)
 
-    @plant.Arc(plant.trains)
-    def brine_to_outfall(b, i):
-        return (plant.ro[i].outlet_b, plant.outfall.find_component(f"inlet_brine_{i}"))
-
-    @plant.Arc(plant.trains)
-    def bypass_to_outfall(b, i):
-        return (
-            plant.train_split[i].outlet_bypass,
-            plant.outfall.find_component(f"inlet_bypass_{i}"),
-        )
-
-    @plant.Arc(plant.trains)
-    def offspec_to_outfall(b, i):
-        return (
-            plant.permeate_split[i].outlet_offspec,
-            plant.outfall.find_component(f"inlet_offspec_{i}"),
+    for kind, unit, outlet in (
+        ("brine", plant.ro, "outlet_b"),
+        ("bypass", plant.train_split, "outlet_bypass"),
+        ("offspec", plant.permeate_split, "outlet_offspec"),
+    ):
+        fo.connect(
+            index=plant.trains,
+            rule=lambda i, u=unit, o=outlet, k=kind: (
+                u[i].component(o),
+                plant.outfall.find_component(f"inlet_{k}_{i}"),
+            ),
+            name=f"{kind}_to_outfall",
         )
 
     pyo.TransformationFactory("network.expand_arcs").apply_to(m)
@@ -415,22 +411,12 @@ def indexed_trains() -> pyo.ConcreteModel:
     )
     p.out = fo.Product(p.trains, property_package=m.properties, inlet_names=("a",))
     p.mix = fo.Mixer(property_package=m.properties, inlet_names=("t0", "t1", "t2"))
-    p.train_to_split = Arc(
-        p.trains,
-        rule=lambda b, i: {
-            "source": b.train[i].outlet,
-            "destination": b.split[i].inlet,
-        },
-    )
-    p.split_to_out = Arc(
-        p.trains, rule=lambda b, i: (b.split[i].outlet_a, b.out[i].inlet_a)
-    )
-    p.split_to_mix = Arc(
-        p.trains,
-        rule=lambda b, i: {
-            "source": b.split[i].outlet_b,
-            "destination": b.mix.find_component(f"inlet_t{i}"),
-        },
+    fo.connect(p.train[:].outlet, p.split[:].inlet, name="train_to_split")
+    fo.connect(p.split[:].outlet_a, p.out[:].inlet_a, name="split_to_out")
+    fo.connect(
+        index=p.trains,
+        rule=lambda i: (p.split[i].outlet_b, p.mix.find_component(f"inlet_t{i}")),
+        name="split_to_mix",
     )
     add_grid(m.p, expand=False)
     m.costing.cost_process()
@@ -588,13 +574,7 @@ def resource_on_an_indexed_unit() -> pyo.ConcreteModel:
     )
     m.site.raw = Resource(property_package=m.properties)
     m.site.well.outlet_a.connect_to(m.site.raw.inlet, name="a1")
-    m.site.a2 = Arc(
-        m.site.pump.index_set(),
-        rule=lambda b, i: {
-            "source": b.raw.outlet,
-            "destination": b.pump[i].inlet,
-        },
-    )
+    fo.connect(m.site.raw, m.site.pump[:].inlet, name="a2")
     add_grid(m.site, expand=False)
     return m
 
