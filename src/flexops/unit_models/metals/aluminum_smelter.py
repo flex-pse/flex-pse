@@ -33,11 +33,16 @@ References:
     Smelting Loads for Safe Demand Response Participation", *IEEE Trans. Smart
     Grid*, 2026, DOI 10.1109/TSG.2026.3736640. The equations and parameters of
     both fidelities are in ``docs/explanation/aluminum_smelter_model.md``.
+    The liquidus correlation is the expression in ``matlab/Setup_base.m``, lines
+    223 to 227, of tag ``v1.1.0`` of the public reproduction repository,
+    https://github.com/ruikelyu/thermal-mass-coupled-aluminum-smelting/blob/v1.1.0/matlab/Setup_base.m#L223-L227
+    It has no LiF term. No other source is cited for it.
 """
 
 import enum
 import math
 import numbers
+from typing import NamedTuple
 
 import pyomo.environ as pyo
 from idaes.core import declare_process_block_class
@@ -46,16 +51,169 @@ from pyomo.environ import units as pyunits
 
 from flexcore import nomenclature as nm
 from flexcore.exceptions import FlexConfigError
+from flexops.core.constants import (
+    ELECTRONS_PER_ALUMINUM,
+    FARADAY,
+    KELVIN_OFFSET,
+    MOLAR_MASS_ALUMINA,
+    MOLAR_MASS_ALUMINUM,
+)
 from flexops.core.ops_block import OpsBlockData
 from flexops.core.registration import BoundaryKind
-from flexops.unit_models.metals import correlations as corr
 
-K = corr.KELVIN_OFFSET
+K = KELVIN_OFFSET
+
+# Bath composition of the reference cell, wt.% (paper Table II). LiF is part of the
+# composition but does not enter the liquidus correlation.
+REFERENCE_COMPOSITION_WT = {
+    "al2o3": 3.0,
+    "alf3": 11.0,
+    "caf2": 6.0,
+    "lif": 1.5,
+    "mgf2": 1.0,
+}
+
+# The steady-state heat loss of the reference cell leaves through the top, the
+# side ledge and the bottom in these shares. The split is a tuning choice of the
+# authors' reference code and a modeling choice, not a measured value; the
+# resistances of the paper's Table II follow from it.
+HEAT_LOSS_SPLIT = {"top": 0.55, "side": 0.30, "bottom": 0.15}
+
+
+def liquidus_temperature(al2o3_wt, alf3_wt, caf2_wt, mgf2_wt):
+    """Liquidus temperature of the cryolite bath, in K.
+
+    Args:
+        al2o3_wt: Dissolved alumina, wt.%.
+        alf3_wt: Excess aluminum fluoride, wt.%.
+        caf2_wt: Calcium fluoride, wt.%.
+        mgf2_wt: Magnesium fluoride, wt.%.
+
+    Returns:
+        The temperature below which the bath starts to freeze, K.
+    """
+    celsius = (
+        1011
+        + 0.5 * alf3_wt
+        - 0.13 * alf3_wt**2.2
+        - (3.45 * caf2_wt) / (1 + 0.0173 * caf2_wt)
+        + 0.124 * caf2_wt * alf3_wt
+        - 0.00542 * (caf2_wt * alf3_wt) ** 1.5
+        - (7.93 * al2o3_wt)
+        / (1 + 0.0936 * al2o3_wt - 0.0017 * al2o3_wt**2 - 0.0023 * alf3_wt * al2o3_wt)
+        - 3.95 * mgf2_wt
+    )
+    return celsius + KELVIN_OFFSET
+
+
+def reference_liquidus_temperature() -> float:
+    """Liquidus temperature of the reference cell's bath, in K."""
+    composition = REFERENCE_COMPOSITION_WT
+    return liquidus_temperature(
+        composition["al2o3"],
+        composition["alf3"],
+        composition["caf2"],
+        composition["mgf2"],
+    )
+
+
+def cell_heat_loss(
+    *,
+    current_ka: float,
+    emf_v: float,
+    voltage_slope_v_per_ka: float,
+    faradaic_efficiency: float,
+    reaction_heat_kwh_per_kg: float,
+) -> float:
+    """Heat that one cell loses to its surroundings at steady state, in W.
+
+    The electrical input ``(emf + slope * I) * I`` minus the heat the reduction
+    reaction absorbs, which is proportional to the aluminum made (Faraday's law).
+
+    Args:
+        current_ka: Cell current, kA.
+        emf_v: Back EMF of the cell voltage, V.
+        voltage_slope_v_per_ka: Ohmic slope of the cell voltage, V/kA.
+        faradaic_efficiency: Fraction of the charge that makes aluminum.
+        reaction_heat_kwh_per_kg: Heat absorbed per kg of aluminum, kWh/kg.
+
+    Returns:
+        The heat loss, W.
+    """
+    current = current_ka * pyunits.kA
+    voltage = (emf_v + voltage_slope_v_per_ka * current_ka) * pyunits.V
+    aluminum = (
+        faradaic_efficiency
+        * current
+        * MOLAR_MASS_ALUMINUM
+        / (ELECTRONS_PER_ALUMINUM * FARADAY)
+    )
+    reaction = reaction_heat_kwh_per_kg * pyunits.kWh / pyunits.kg * aluminum
+    input_w = pyunits.convert(voltage * current, pyunits.W)
+    reaction_w = pyunits.convert(reaction, pyunits.W)
+    return float(pyo.value(input_w - reaction_w))
+
+
+class SteadyStateResistances(NamedTuple):
+    """Thermal resistances that make a given operating point a steady state, K/W."""
+
+    bath_gas: float
+    bath_ledge: float
+    metal_lining: float
+    lining_ambient: float
+    ledge_intercept: float
+
+
+def steady_state_resistances(
+    *,
+    heat_loss_w: float,
+    bath_temperature: float,
+    gas_temperature: float,
+    ambient_temperature: float,
+    lining_temperature: float,
+    liquidus_temperature: float,
+    ledge_thickness: float,
+    ledge_slope: float,
+) -> SteadyStateResistances:
+    """Resistances for which the heat that the bath loses balances ``heat_loss_w``.
+
+    The loss, the electrical input minus the reaction heat of one cell, leaves in
+    the shares of :data:`HEAT_LOSS_SPLIT`. Each resistance is the temperature drop
+    along its path over its share of the loss. The ledge-to-ambient resistance
+    ``R(L) = ledge_slope * L + ledge_intercept`` is split so that the ledge at
+    ``ledge_thickness`` carries the side share at its liquidus temperature.
+
+    Args:
+        heat_loss_w: Heat lost by one cell at the operating point, W.
+        bath_temperature: Bath temperature at the operating point, K.
+        gas_temperature: Gas temperature above the bath, K.
+        ambient_temperature: Ambient temperature, K.
+        lining_temperature: Lining temperature at the operating point, K.
+        liquidus_temperature: Liquidus temperature at the operating point, K.
+        ledge_thickness: Ledge thickness at the operating point, m.
+        ledge_slope: Slope of the ledge-to-ambient resistance in the thickness,
+            K/(W m).
+
+    Returns:
+        The five resistances.
+    """
+    top = HEAT_LOSS_SPLIT["top"] * heat_loss_w
+    side = HEAT_LOSS_SPLIT["side"] * heat_loss_w
+    bottom = HEAT_LOSS_SPLIT["bottom"] * heat_loss_w
+    return SteadyStateResistances(
+        bath_gas=(bath_temperature - gas_temperature) / top,
+        bath_ledge=(bath_temperature - liquidus_temperature) / side,
+        metal_lining=(bath_temperature - lining_temperature) / bottom,
+        lining_ambient=(lining_temperature - ambient_temperature) / bottom,
+        ledge_intercept=(liquidus_temperature - ambient_temperature) / side
+        - ledge_slope * ledge_thickness,
+    )
+
 
 # Reference cell: the potline of the paper's case study (Table II), also the
 # default of every option below. The thermal resistances are not copied from the
 # paper; they are the ones that make the reference cell's initial state a steady
-# state (see ``correlations.steady_state_resistances``).
+# state (see ``steady_state_resistances``).
 _RATED_CURRENT_KA = 500.0
 _CELL_EMF_V = 2.16
 _CELL_VOLTAGE_SLOPE_V_PER_KA = 3.58e-3
@@ -72,8 +230,8 @@ _LEDGE_THICKNESS_M = 0.09
 _LEDGE_AREA_M2 = 2 * (20.0 + 4.0) * (0.20 + 0.22)
 _LEDGE_SLOPE_K_PER_W_M = 1 / (1.5 * _LEDGE_AREA_M2)
 
-_REFERENCE_RESISTANCES = corr.steady_state_resistances(
-    heat_loss_w=corr.cell_heat_loss(
+_REFERENCE_RESISTANCES = steady_state_resistances(
+    heat_loss_w=cell_heat_loss(
         current_ka=_RATED_CURRENT_KA,
         emf_v=_CELL_EMF_V,
         voltage_slope_v_per_ka=_CELL_VOLTAGE_SLOPE_V_PER_KA,
@@ -84,7 +242,7 @@ _REFERENCE_RESISTANCES = corr.steady_state_resistances(
     gas_temperature=_GAS_TEMPERATURE_C + K,
     ambient_temperature=_AMBIENT_TEMPERATURE_C + K,
     lining_temperature=_LINING_TEMPERATURE_C + K,
-    liquidus_temperature=corr.reference_liquidus_temperature(),
+    liquidus_temperature=reference_liquidus_temperature(),
     ledge_thickness=_LEDGE_THICKNESS_M,
     ledge_slope=_LEDGE_SLOPE_K_PER_W_M,
 )
@@ -1033,9 +1191,9 @@ class AluminumSmelterData(OpsBlockData):
         if cfg.fidelity is SmelterFidelity.ETP:
             self.register_relation(self.power_electrical_relation, power)
 
-        faraday = corr.FARADAY
-        electrons = corr.ELECTRONS_PER_ALUMINUM
-        aluminum_molar_mass = corr.MOLAR_MASS_ALUMINUM
+        faraday = FARADAY
+        electrons = ELECTRONS_PER_ALUMINUM
+        aluminum_molar_mass = MOLAR_MASS_ALUMINUM
 
         # As in Electrolyzer, the charge through the cells is an Expression, and
         # each product's rate follows from it by Faraday's law. The current of this
@@ -1091,7 +1249,7 @@ class AluminumSmelterData(OpsBlockData):
         )
         def alumina_feed_balance(b, t):
             return b.alumina_feed[t] == b.production_aluminum[t] * (
-                pyo.value(corr.MOLAR_MASS_ALUMINA / (2 * corr.MOLAR_MASS_ALUMINUM))
+                pyo.value(MOLAR_MASS_ALUMINA / (2 * MOLAR_MASS_ALUMINUM))
             )
 
         # Products are registered as outputs, as Electrolyzer does for its gas

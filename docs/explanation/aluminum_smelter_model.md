@@ -234,7 +234,7 @@ that file. A value with no source is a modeling choice of this unit.
 | back EMF {math}`E` | 2.16 V | Table II; line 153 |
 | ohmic slope {math}`r` | 3.58e-3 V/kA | Table II; line 154 |
 | Faradaic efficiency {math}`\eta` (option `faradaic_efficiency`) | 0.93 | Table II; line 203 |
-| Faraday constant, electrons per Al, molar masses | 96 485 C/mol, 3, 26.98 and 101.96 g/mol | lines 149 to 152 |
+| Faraday constant, electrons per Al, molar masses | 96 485.33 C/mol, 3, 26.98 and 101.96 g/mol | CODATA (the reference code uses 96 485); lines 150 to 152 |
 | bath mass | 9 324 kg | Table II; density and volume at lines 108 to 109, 117 |
 | bath specific heat | 1 200 J/(kg K) | line 110 |
 | pad heat capacity | 4.4528e7 J/K | line 119 (Table II rounds it to 4.45e7) |
@@ -255,7 +255,7 @@ the paper's own parameters are (`Setup_base.m` lines 235 to 258). At the rated
 current the cell loses the electrical input minus the reaction heat, 945 kW, and
 it loses it in the shares above. Each resistance is the temperature drop along its
 path over its share of the loss
-(`flexops.unit_models.metals.correlations.steady_state_resistances`). The side
+(`flexops.unit_models.metals.aluminum_smelter.steady_state_resistances`). The side
 path uses the liquidus temperature of the reference bath (3.0 wt.% Al₂O₃, 11.0
 AlF₃, 6.0 CaF₂, 1.5 LiF, 1.0 MgF₂; lines 163 to 167), 953.67 °C, from the
 correlation at `Setup_base.m` lines 223 to 227. That correlation has no LiF term:
@@ -557,7 +557,7 @@ the initial state of 966 °C. The model values are from the solved unit (HiGHS).
 | Quantity | Hand calculation | Model value |
 |---|---|---|
 | power | {math}`2.16 \cdot 475 + 2 \cdot 3.58\!\times\!10^{-3} \cdot 500 \cdot 475 - 3.58\!\times\!10^{-3} \cdot 500^2` | `power_electrical` = **1831.5 kW** (exact {math}`(E + rI)I`: 1833.7 kW) |
-| electron flow | {math}`475 \times 10^3 / 96485` | `electron_flow` = 4.9230 mol/s |
+| electron flow | {math}`475 \times 10^3 / 96485.33` | `electron_flow` = 4.9230 mol/s |
 | aluminum | {math}`0.93 \cdot 4.9230 / 3 \cdot 0.02698 \cdot 3600` | `production_aluminum` = **148.23 kg/h** |
 | process heat | {math}`6.6 \text{ kWh/kg} \times 148.23 \text{ kg/h}` | 978.3 kW |
 | heat capacity | {math}`9324 \cdot 1200 + 4.4528 \times 10^7` | 55.717 MJ/K, {math}`\Delta t / C` = 0.06461 K/kW |
