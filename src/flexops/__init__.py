@@ -10,11 +10,24 @@ from flexops.core.fixing import FixReport, FixViolation
 from flexops.core.network_block import NetworkBlock
 from flexops.core.plant_block import PlantBlock
 from flexops.core.registration import BoundaryKind, RelaxDirection
+from flexops.core.resources import (
+    Resource,
+    add_task_ports,
+    connect_utilities,
+    direct_arcs,
+    group_tasks,
+    resource_graph,
+    task_problems,
+    validate_rtn,
+    verify_resources,
+)
 from flexops.core.stages import apply_spec
+from flexops.core.task_block import Task
 from flexops.core.time_block import TimeBlock
 from flexops.costing import FlexCosting
 from flexops.properties.simple_aqueous import SimpleAqueousFlow
 from flexops.properties.simple_gas import SimpleGasFlow
+from flexops.properties.simple_resource import SimpleResource
 from flexops.unit_models import (
     AluminumSmelter,
     BatteryModel,
@@ -27,6 +40,7 @@ from flexops.unit_models import (
     Electrolyzer,
     Exchanger,
     Feed,
+    GasConnection,
     GenericRenewables,
     GridConnection,
     Mixer,
@@ -72,11 +86,22 @@ __all__ = [
     "FixViolation",
     "FlexCosting",
     "GenericRenewables",
+    "GasConnection",
     "GridConnection",
     "Mixer",
     "MixerTemperatureRule",
     "NetworkBlock",
     "PlantBlock",
+    "Resource",
+    "add_task_ports",
+    "Task",
+    "resource_graph",
+    "task_problems",
+    "validate_rtn",
+    "verify_resources",
+    "connect_utilities",
+    "direct_arcs",
+    "group_tasks",
     "PowerKind",
     "Product",
     "ProductPhase",
@@ -90,6 +115,7 @@ __all__ = [
     "SimpleAqueousFlow",
     "SimpleGasFlow",
     "SmelterFidelity",
+    "SimpleResource",
     "Splitter",
     "Tank",
     "TimeBlock",

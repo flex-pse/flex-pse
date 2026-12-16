@@ -23,6 +23,7 @@ schedule flexible industrial energy operations.
    explanation/reformulation
    explanation/config_schema
    explanation/energy_nomenclature
+   explanation/resources
    explanation/reported_cost
    explanation/demand_response
    explanation/pass_through_and_bypass

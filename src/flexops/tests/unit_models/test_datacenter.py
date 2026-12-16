@@ -13,6 +13,7 @@ from flexcore.solvers import ProblemClass, classify, get_solver
 from flexops.costing import currency_units
 from flexops.logic import relax
 from flexops.testing import UnitModelTestHarness, dummy_time_block
+from flexops.tests.fixtures.utility_units import add_grid
 from flexops.unit_models import Server
 
 
@@ -266,6 +267,7 @@ def test_server_relax_gives_lp_whose_objective_bounds_the_milp():
             )
         )
         m.must_run = pyo.Constraint(expr=sum(m.plant.server.status.values()) >= 1.5)
+        add_grid(m.plant)
         m.costing.cost_process()
         m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
         return m
@@ -301,6 +303,7 @@ def test_server_live_source_drives_power():
         m.plant.server = Server(
             **server_options(utilization=utilization, costing_package=m.costing)
         )
+        add_grid(m.plant)
         m.costing.cost_process()
         m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
         return m

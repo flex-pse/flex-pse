@@ -31,6 +31,7 @@ from flexops.costing.demand_response import (
     resolve_dr_program,
 )
 from flexops.properties.simple_aqueous import SimpleAqueousFlow
+from flexops.tests.fixtures.utility_units import add_grid
 from flexops.unit_models import Pump, Tank
 
 # The event runs 16:00-19:00 on the one-day horizon 2025-07-08.
@@ -446,11 +447,11 @@ def _pump_tank(
         initial_volume=200 * pyunits.m**3,
     )
     m.arc = Arc(source=m.pump.outlet, destination=m.tank.inlet)
-    pyo.TransformationFactory("network.expand_arcs").apply_to(m)
     for t in m.time_block.time_index:
         m.tank.outlet_state.flow_vol_phase[t, "Liq"].fix(100.0)
         m.pump.inlet_state.flow_vol_phase[t, "Liq"].setlb(0.0)
         m.pump.inlet_state.flow_vol_phase[t, "Liq"].setub(300.0)
+    add_grid(m)
     m.costing.cost_process()
     m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
     m.terminal = pyo.Constraint(expr=m.tank.volume[24 * days - 1] >= 200.0)

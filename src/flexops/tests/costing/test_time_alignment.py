@@ -28,6 +28,7 @@ from flexops.core.time_block import TimeBlock
 from flexops.costing import FlexCosting, evaluate_cost, load_tariff, price_series
 from flexops.costing import opex as opex_mod
 from flexops.properties.simple_aqueous import SimpleAqueousFlow
+from flexops.tests.fixtures.utility_units import add_grid
 from flexops.unit_models import Pump, Tank
 
 _PEAK = 0.18
@@ -115,6 +116,7 @@ def test_flexcosting_hands_eeco_the_time_blocks_own_stamps(minutes, monkeypatch)
         energy_intensity=0.5 * pyunits.kWh / pyunits.m**3,
         costing_package=m.costing,
     )
+    add_grid(m)
     m.costing.cost_process()
 
     assert calls, "FlexCosting never asked EECO for its charge arrays"
@@ -220,7 +222,7 @@ def _fixed_pumping_model(step: int) -> pyo.ConcreteModel:
         initial_volume=200 * pyunits.m**3,
     )
     m.arc = Arc(source=m.pump.outlet, destination=m.tank.inlet)
-    pyo.TransformationFactory("network.expand_arcs").apply_to(m)
+    add_grid(m)  # also expands the arcs
     for t in m.time_block.time_index:
         m.pump.inlet_state.flow_vol_phase[t, "Liq"].fix(100.0 if t == step else 0.0)
         m.tank.outlet_state.flow_vol_phase[t, "Liq"].fix(0.0)

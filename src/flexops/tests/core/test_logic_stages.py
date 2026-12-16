@@ -4,7 +4,6 @@ import copy
 
 import pyomo.environ as pyo
 import pytest
-from pyomo.network import Arc
 
 from flexcore.config.spec import SCHEMA_VERSION
 from flexcore.exceptions import FlexConfigError
@@ -12,6 +11,7 @@ from flexops import apply_spec, build_model
 from flexops.core.compare import model_differences
 from flexops.core.ops_block import OpsBlockData
 from flexops.core.stages import LOGIC_ORDER
+from flexops.tests.fixtures.utility_units import grid_elements
 from flexops.unit_models.general.battery import BatteryModelData
 from flexops.unit_models.general.tank import TankData
 
@@ -87,7 +87,9 @@ def spec(*elements, statuses=("p.a", "p.b"), base=BASE) -> dict:
     return {
         "schema_version": SCHEMA_VERSION,
         "name": "m",
-        "elements": copy.deepcopy([*base, *map(status, statuses), *elements]),
+        "elements": copy.deepcopy(
+            [*base, *grid_elements("p"), *map(status, statuses), *elements]
+        ),
     }
 
 
@@ -231,7 +233,7 @@ def test_build_expands_arcs_by_default():
 
     model = build_model(spec(statuses=(), base=connected))
 
-    (arc,) = model.component_data_objects(Arc, active=None, descend_into=True)
+    arc = model.find_component("p.a_outlet_to_b_inlet")
     assert not arc.active
     assert arc.expanded_block is not None
 

@@ -8,6 +8,7 @@ from flexcore import nomenclature as nm
 from flexcore.exceptions import FlexConfigError
 from flexops.surrogates import MultilinearSurrogate
 from flexops.testing import UnitModelTestHarness, dummy_time_block
+from flexops.tests.fixtures.utility_units import add_grid
 from flexops.unit_models import GenericRenewables
 from flexops.unit_models.powergeneration.generic_renewables import RenewableTechnology
 
@@ -292,7 +293,7 @@ def test_generic_renewables_registers_power_curtailed_as_an_io_output():
 def _solar_behind_export_limit(curtailable: bool):
     """Build a plant whose solar exceeds a 3 kW export cap, with no load."""
     from flexops import PlantBlock
-    from flexops.unit_models.general.grid_connection import GridConnection
+    from flexops.tests.fixtures.utility_units import add_grid
 
     m = dummy_time_block(3)
     m.plant = PlantBlock(time_block=m.time_block)
@@ -301,8 +302,7 @@ def _solar_behind_export_limit(curtailable: bool):
         capacity_factor=[0.2, 0.5, 0.8],
         curtailable=curtailable,
     )
-    m.plant.grid = GridConnection(max_export=3 * pyunits.kW)
-    m.plant._build_aggregates()
+    add_grid(m.plant, max_export=3 * pyunits.kW)
     m.obj = pyo.Objective(
         expr=sum(m.plant.solar.power_curtailed[t] for t in m.time_block.time_index)
     )
@@ -538,6 +538,7 @@ def test_generic_renewables_exports_net_against_plant_load():
         capacity=10 * pyunits.kW, capacity_factor=[0.2, 0.5, 0.8]
     )
     m.plant.load = ConstantEnergyIntensityModel(property_package=m.properties)
+    add_grid(m.plant)
     m.plant._build_aggregates()
 
     for t in m.time_block.time_index:
