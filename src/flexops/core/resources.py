@@ -1,7 +1,9 @@
 """Resource blocks: the nodes of a resource-task network, reached by Arcs."""
 
 import enum
+import re
 import warnings
+import weakref
 from collections.abc import Iterator
 
 import pyomo.environ as pyo
@@ -14,7 +16,9 @@ from pyomo.util.check_units import check_units_equivalent
 from flexcore import nomenclature as nm
 from flexcore.exceptions import FlexConfigError, FlexResourceWarning
 from flexops.core.plant_block import PlantBlockData
+from flexops.core.task_block import TaskData, task_of
 from flexops.core.time_block import find_time_block
+from flexops.core.units import parse_units
 from flexops.logic._records import record
 
 
@@ -25,6 +29,20 @@ class ErrorType(enum.StrEnum):
     ERROR = "error"
 
 
+def _live_arcs(block) -> Iterator:
+    """Yield each Arc under ``block`` that conserves its flow.
+
+    Args:
+        block: Block to search.
+
+    Yields:
+        Arc data objects that are active or already expanded.
+    """
+    for arc in block.component_data_objects(Arc, active=None, descend_into=True):
+        if arc.active or arc.expanded_block is not None:
+            yield arc
+
+
 def utility_of_port(port) -> str | None:
     """Return the carrier a unit's port draws, or ``None`` for a material port.
 
@@ -33,8 +51,10 @@ def utility_of_port(port) -> str | None:
 
     Returns:
         The carrier name, if ``port`` is a unit's ``utility_<carrier>`` port
-        built by ``register_power`` or ``register_fuel_usage``; else ``None``.
+        built by ``register_power`` or ``register_fuel_usage``, or a task port
+        standing for one; else ``None``.
     """
+    port = unit_port(port)
     registry = getattr(port.parent_block(), "_io_registry", None)
     if registry is None:
         return None
@@ -190,6 +210,25 @@ def _check_node_port(node, port) -> None:
             )
 
 
+def unit_port(port):
+    """Return the unit port a task port stands for, or ``port`` itself."""
+    task = port.parent_block()
+    if isinstance(task, TaskData):
+        return task.port_units.get(port.local_name, port)
+    return port
+
+
+def _task_link(first, second) -> bool:
+    """Return whether two ports are a task port and the unit port it stands for."""
+    for task_port, unit_port in ((first, second), (second, first)):
+        task = task_port.parent_block()
+        if isinstance(task, TaskData) and (
+            task.port_units.get(task_port.local_name) is unit_port
+        ):
+            return True
+    return False
+
+
 def _check_utility_port(port) -> None:
     """Raise unless every arc on a unit's utility port comes from its utility.
 
@@ -207,6 +246,8 @@ def _check_utility_port(port) -> None:
     for arc in _live_port_arcs(port):
         far = arc.source if arc.destination is port else arc.destination
         node = far.parent_block()
+        if _task_link(port, far):
+            continue
         if not (isinstance(node, ResourceData) and far is node.component("connection")):
             raise FlexConfigError(
                 f"{arc.name!r} joins {port.name!r} to {far.name!r}. A utility port "
@@ -523,7 +564,10 @@ def _sides(node) -> tuple[bool, bool]:
     """
     if node.carrier is None:
         return bool(_live_port_arcs(node.inlet)), bool(_live_port_arcs(node.outlet))
-    units = [arc.destination.parent_block() for arc in _live_port_arcs(node.connection)]
+    units = [
+        unit_port(arc.destination).parent_block()
+        for arc in _live_port_arcs(node.connection)
+    ]
     # shortcut: a free power var that may go either way isn't detected
     return any(_can_supply(unit, node.carrier) for unit in units), len(units) > 1
 
@@ -789,3 +833,232 @@ def connect_utilities(plant) -> list:
         plant.add_component(arc_name, arc)
         added.append(arc)
     return added
+
+
+def _inside_one_task(first, second) -> bool:
+    """Return whether two blocks both sit in the same :class:`Task`."""
+    task = task_of(first)
+    return isinstance(task, TaskData) and task is task_of(second)
+
+
+def _units_of(block) -> list:
+    """Return the units a lone unit or a ``Task`` stands for."""
+    return list(block.units) if isinstance(block, TaskData) else [block]
+
+
+def task_problems(block) -> list[str]:
+    """Return why a unit or a ``Task`` isn't a task of a pure resource-task network.
+
+    A unit is a task by itself when every arc on its ports reaches a resource, so a
+    lone unit needs no ``Task`` around it. A ``Task`` is only for grouping several
+    units: arcs between its own units are internal, and every other arc has to
+    reach a resource. A ``Feed`` or ``Product`` is a task like any other, and the
+    resource it connects to names what it supplies or takes, so it must not set
+    ``resource_name`` as well.
+
+    Args:
+        block: A unit or a ``Task``.
+
+    Returns:
+        One message per problem, empty when ``block`` is a task.
+    """
+    problems = []
+    for unit in _units_of(block):
+        resource_name = getattr(getattr(unit, "config", None), "resource_name", None)
+        if resource_name is not None and unit._io_registry.boundary:
+            problems.append(
+                f"{unit.name!r} sets resource_name={resource_name!r}. In a "
+                "resource-task network the Resource it connects to names what it "
+                "supplies or takes, so leave resource_name unset."
+            )
+        for port in unit.component_data_objects(Port, descend_into=False):
+            for arc in _live_port_arcs(port):
+                far = arc.source if arc.destination is port else arc.destination
+                owner = far.parent_block()
+                if isinstance(owner, ResourceData) or _inside_one_task(unit, owner):
+                    continue
+                problems.append(
+                    f"{unit.name!r} connects {port.local_name!r} to {owner.name!r} "
+                    f"directly through {arc.name!r}. Connect it through a Resource, "
+                    "or group both units in one Task."
+                )
+    return problems
+
+
+def validate_rtn(model) -> None:
+    """Check a model is a pure resource-task network and record that on it.
+
+    It checks the model as it is when called, and sets ``model.rtn_validated`` to the
+    outcome. Call it again after changing the model.
+
+    Args:
+        model: The whole model.
+
+    Raises:
+        FlexConfigError: If a unit or ``Task`` isn't a task (see
+            :func:`task_problems`), or an Arc joins two resources. The message
+            lists them all.
+    """
+    model.rtn_validated = False
+    problems = []
+    for arc in _live_arcs(model):
+        if all(isinstance(port.parent_block(), ResourceData) for port in arc.ports):
+            problems.append(
+                f"{arc.name!r} joins two resources directly; represent the bypass as "
+                "a task."
+            )
+    tasks = dict.fromkeys(
+        task_of(block)
+        for block in model.component_data_objects(pyo.Block, descend_into=True)
+        if hasattr(block, "_io_registry") and not isinstance(block, ResourceData)
+    )
+    for task in tasks:
+        problems.extend(
+            problem for problem in task_problems(task) if problem not in problems
+        )
+    if problems:
+        raise FlexConfigError(
+            "Not a pure resource-task network:\n- " + "\n- ".join(problems),
+            field="rtn",
+        )
+    model.rtn_validated = True
+
+
+def _drop_arc(arc) -> None:
+    """Delete an unexpanded arc (or one member of an indexed arc) and its port links.
+
+    Pyomo unregisters an arc from its ports only when the arc is reassigned, not
+    when it is deleted, so this does what ``Arc.set_value`` does first.
+    """
+    ref = weakref.ref(arc)
+    for port in arc.ports:
+        port._arcs.remove(ref)
+    if arc.directed:
+        arc.source._dests.remove(ref)
+        arc.destination._sources.remove(ref)
+    component = arc.parent_component()
+    if component.is_indexed():
+        del component[arc.index()]
+    else:
+        component.parent_block().del_component(component)
+
+
+def _port_name(unit, port, task) -> str:
+    """Return a task port's name: the unit's path, then its port.
+
+    The path is relative to the task for a unit built on it, else to the plant.
+    """
+    root = task if unit.parent_block() is task else task.parent_block()
+    path = re.sub(r"\W+", "_", unit.getname(fully_qualified=True, relative_to=root))
+    return f"{path.strip('_')}_{port.local_name}"
+
+
+def add_task_ports(model, tasks=None) -> list:
+    """Give each ``Task`` a port for every port of its units that reaches a resource.
+
+    The port is named ``<unit>_<port>``, has its own state on the resource's
+    property package, and stands between the two: the resource connects to the task
+    port, and the task port to the unit's port. Each such resource arc is moved
+    onto the task port, so the task's resource boundary is explicit. The ports add
+    only linear equalities, so the solved model is the same. Run it after every arc
+    is added and before arcs are expanded; a spec task with ``ports`` does it on
+    build.
+
+    Args:
+        model: The whole model.
+        tasks: The tasks to give ports; ``None`` (the default) means every task.
+
+    Returns:
+        The task ports added.
+
+    Raises:
+        FlexConfigError: If an arc to move is already expanded.
+    """
+    added = []
+    if tasks is None:
+        tasks = [
+            block
+            for block in model.component_data_objects(pyo.Block, descend_into=True)
+            if isinstance(block, TaskData)
+        ]
+    for task in tasks:
+        plant = task.parent_block()
+        for unit in task.units:
+            for port in unit.component_data_objects(Port, descend_into=False):
+                moving = [
+                    arc
+                    for arc in _live_port_arcs(port)
+                    if any(
+                        isinstance(p.parent_block(), ResourceData) for p in arc.ports
+                    )
+                ]
+                if not moving:
+                    continue
+                for arc in moving:
+                    if arc.expanded_block is not None or not arc.active:
+                        raise FlexConfigError(
+                            f"{arc.name!r} is already expanded, so it can't be moved "
+                            "onto a task port. Add task ports before expanding arcs.",
+                            field="arc",
+                            value=arc.name,
+                        )
+                name = _port_name(unit, port, task)
+                into_unit = moving[0].destination is port
+                time_index = find_time_block(model).time_index
+                carrier = utility_of_port(port)
+                if carrier is not None:
+                    # a utility port carries one time-indexed flow, as the unit's does
+                    flow = pyo.Var(
+                        time_index,
+                        initialize=0.0,
+                        units=parse_units(nm.UTILITY_CARRIERS[carrier][1]),
+                    )
+                    task.add_component(f"{name}_flow", flow)
+                    task_port = Port(doc=f"Draw of {carrier!r} by {port.name!r}.")
+                    task.add_component(name, task_port)
+                    task_port.add(flow, nm.UTILITY_FLOW, rule=stream_flow_rule)
+                else:
+                    package = next(
+                        p.parent_block() for p in moving[0].ports if p is not port
+                    ).config.property_package
+                    state = package.build_state_block(time_index=time_index)
+                    task.add_component(f"{name}_state", state)
+                    conserve_flow(
+                        task.add_port(name=name, block=state),
+                        package.get_flow_basis_var_name(),
+                    )
+                    task_port = task.component(name)
+                task.port_units[name] = port
+                for arc in moving:
+                    node = next(p.parent_block() for p in arc.ports if p is not port)
+                    _drop_arc(arc)
+                    supply = node.component("connection")
+                    ends = (
+                        {
+                            "source": node.outlet if supply is None else supply,
+                            "destination": task_port,
+                        }
+                        if into_unit
+                        else {"source": task_port, "destination": node.inlet}
+                    )
+                    plant.add_component(
+                        _free_name(
+                            plant, f"{task.local_name}_{name}_to_{node.local_name}"
+                        ),
+                        Arc(**ends),
+                    )
+                link = (
+                    {"source": task_port, "destination": port}
+                    if into_unit
+                    else {"source": port, "destination": task_port}
+                )
+                task.add_component(f"{name}_link", Arc(**link))
+                added.append(task_port)
+    return added
+
+
+def _free_name(block, name: str) -> str:
+    """Return ``name``, with ``_`` added until ``block`` has no component by it."""
+    while block.component(name) is not None:
+        name = f"{name}_"
+    return name

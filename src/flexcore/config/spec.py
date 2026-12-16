@@ -52,6 +52,7 @@ KINDS: dict[str, tuple[str, bool]] = {
     "network": ("topology", False),
     "plant": ("topology", False),
     "set": ("topology", False),
+    "task": ("topology", False),
     "unit": ("topology", False),
     "degradation": ("degradation", False),
     "surrogate": ("surrogates", True),
@@ -228,6 +229,30 @@ class PlantElement(_StrictModel):
 
     kind: Literal["plant"]
     name: str = Field(description="Dotted path of the plant on the model.")
+
+
+class TaskElement(_StrictModel):
+    """A task: units on one plant that act as one and may connect directly.
+
+    In a resource-task network a resource arc joins a task and a resource, and a
+    direct arc joins two units only inside one task. A unit in no task is a task by
+    itself, so a spec needs no task element; it groups units without renaming them.
+    """
+
+    kind: Literal["task"]
+    name: str = Field(description="Dotted path of the task, directly on a plant.")
+    units: list[str] = Field(
+        default_factory=list,
+        description="Unit element names (or members, like 'p.pump[0]') in the "
+        "task, all on the task's plant and each in at most one task. Units named "
+        "'<task>.<unit>' join the task without being listed.",
+    )
+    ports: bool = Field(
+        default=False,
+        description="Give this task a port for each of its units' resource ports, "
+        "which the resource connects to instead of the unit. The ports add only "
+        "linear equalities, so the solved model is the same.",
+    )
 
 
 class SetElement(_StrictModel):
@@ -727,6 +752,7 @@ Element = Annotated[
     | CostingElement
     | NetworkElement
     | PlantElement
+    | TaskElement
     | SetElement
     | UnitElement
     | SurrogateElement
@@ -754,6 +780,7 @@ NAMED_KINDS = (
     "costing",
     "network",
     "plant",
+    "task",
     "set",
     "unit",
     "resource",
@@ -764,8 +791,9 @@ NAMED_KINDS = (
 PARENT_KINDS: dict[str, tuple[str, ...]] = {
     "network": (),
     "plant": ("network",),
+    "task": ("plant",),
     "set": ("plant", "network"),
-    "unit": ("plant", "network"),
+    "unit": ("plant", "network", "task"),
     "resource": ("plant", "network"),
 }
 """Kinds of element each kind may sit under; the model root is always allowed."""
@@ -882,6 +910,12 @@ class FlowsheetSpec(_StrictModel):
         default=1e-9,
         ge=0,
         description="Default absolute tolerance for the fix bounds check.",
+    )
+    rtn: bool = Field(
+        default=False,
+        description="Validate the flowsheet as a pure resource-task network: every "
+        "arc joins a resource to a task, or two units in one task. Needs at least "
+        "one task element.",
     )
 
     _base_dir: Path | None = PrivateAttr(default=None)
@@ -1139,6 +1173,46 @@ class FlowsheetSpec(_StrictModel):
                 if key in seen:
                     raise ValueError(f"{el.kind} on {member!r} is set twice; keep one.")
                 seen.add(key)
+        return self
+
+    @model_validator(mode="after")
+    def _rtn_has_tasks(self) -> "FlowsheetSpec":
+        """Require a task element when the spec is a resource-task network."""
+        if self.rtn and not self.of_kind("task"):
+            raise ValueError(
+                "rtn is true but the spec has no task element; add at least one task "
+                "(a unit in no task is a task by itself), or set rtn to false."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _tasks_name_units(self) -> "FlowsheetSpec":
+        """Require every task's units to be units, each in at most one task."""
+        owner = {}
+        names = {el.name for el in self.of_kind("task")}
+        for el in self.of_kind("unit"):
+            if parent_name(el.name) in names:
+                for member in self._members(el.name):
+                    owner[member] = parent_name(el.name)
+        for el in self.of_kind("task"):
+            nested = any(parent_name(u.name) == el.name for u in self.of_kind("unit"))
+            if not el.units and not nested:
+                raise ValueError(
+                    f"task {el.name!r} needs at least one unit, listed or built "
+                    f"on it as '{el.name}.<unit>'."
+                )
+            for ref in el.units:
+                try:
+                    members = self._members(ref)
+                except ValueError as exc:
+                    raise ValueError(f"task {el.name!r}: {exc}") from None
+                for member in members:
+                    if member in owner:
+                        raise ValueError(
+                            f"{member!r} is in the tasks {owner[member]!r} and "
+                            f"{el.name!r}; a unit is in at most one task."
+                        )
+                    owner[member] = el.name
         return self
 
     @model_validator(mode="after")

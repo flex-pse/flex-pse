@@ -16,7 +16,9 @@ from flexops.core.units import parse_quantity, parse_units
 __all__ = ["build_model", "parse_quantity", "parse_units"]
 
 
-def build_model(config, *, expand_arcs: bool = True) -> pyo.ConcreteModel:
+def build_model(
+    config, *, expand_arcs: bool = True, rtn: bool | None = None
+) -> pyo.ConcreteModel:
     """Build the whole Pyomo model described by a flat spec.
 
     Args:
@@ -26,6 +28,10 @@ def build_model(config, *, expand_arcs: bool = True) -> pyo.ConcreteModel:
         expand_arcs: Whether to apply ``network.expand_arcs`` after the
             topology is built, so logic and extensions can use the expanded
             equalities.
+        rtn: Whether to validate the network as a pure resource-task network
+            (:func:`~flexops.core.resources.validate_rtn`); it adds no task ports,
+            which a task element's ``ports`` does. ``None`` (the default) takes
+            the spec's ``rtn``.
 
     Returns:
         The constructed ``ConcreteModel``, carrying ``time_block``, the named
@@ -38,7 +44,11 @@ def build_model(config, *, expand_arcs: bool = True) -> pyo.ConcreteModel:
     """
     spec = load_spec(config)
     model = pyo.ConcreteModel(name=spec.name)
-    ctx = BuildContext(base_dir=spec._base_dir, expand_arcs=expand_arcs)
+    ctx = BuildContext(
+        base_dir=spec._base_dir,
+        expand_arcs=expand_arcs,
+        rtn=spec.rtn if rtn is None else rtn,
+    )
     for stage in STAGES:
         stage(model, spec, ctx)
     model._flex_spec = spec  # the spec this model was built from
