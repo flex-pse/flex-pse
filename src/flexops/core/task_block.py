@@ -5,6 +5,7 @@ from pyomo.common.config import ConfigValue
 from pyomo.environ import Block
 
 from flexcore.exceptions import FlexConfigError
+from flexops.core.connect import FlexPortsMixin
 from flexops.core.plant_block import PlantBlockData
 
 
@@ -16,7 +17,7 @@ def _plant_of(block):
 
 
 @declare_process_block_class("Task")
-class TaskData(UnitModelBlockData):
+class TaskData(FlexPortsMixin, UnitModelBlockData):
     """A group of units that act as one task in a resource-task network.
 
     A task gets its units listed (``units=``), which stay where they are so their
