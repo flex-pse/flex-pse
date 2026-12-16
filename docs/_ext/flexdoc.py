@@ -32,8 +32,6 @@ from docutils import nodes
 from docutils.parsers.rst import Directive
 from docutils.statemachine import StringList
 from pyomo.environ import units as pyunits
-from sphinx.ext.napoleon.docstring import GoogleDocstring
-from sphinx.util.docstrings import prepare_docstring
 
 from flexcore.config.schema import UnitCommitmentConfig
 from flexops.properties.simple_aqueous import SimpleAqueousFlow
@@ -434,6 +432,10 @@ def _lead_with_own_docstring(app, what, name, obj, options, lines) -> None:
     data_cls = getattr(obj, "_ComponentDataClass", None) if what == "class" else None
     if data_cls is None or not data_cls.__doc__:
         return
+    # Imported here: the table functions above are tested without Sphinx installed.
+    from sphinx.ext.napoleon.docstring import GoogleDocstring
+    from sphinx.util.docstrings import prepare_docstring
+
     # Runs after napoleon (priority 600), so convert the Data docstring here.
     own = GoogleDocstring(
         prepare_docstring(data_cls.__doc__), app.config, app, what, name, obj, options
