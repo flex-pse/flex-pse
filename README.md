@@ -50,7 +50,7 @@ m.waterfacility.plant = fo.ConstantEnergyIntensityModel(
 m.waterfacility.tank_to_plant = Arc(
     source=m.waterfacility.tank.outlet, destination=m.waterfacility.plant.inlet
 )
-m.electricity_utility = fo.SimpleUtility(resource="electricity")
+m.electricity_utility = fo.SimpleResource(resource="electricity", units="kW")
 m.waterfacility.electricity = fo.Resource(property_package=m.electricity_utility)
 m.waterfacility.grid = fo.GridConnection()
 fo.connect_utilities(m.waterfacility)
