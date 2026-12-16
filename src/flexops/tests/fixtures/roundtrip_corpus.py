@@ -5,7 +5,6 @@ from pathlib import Path
 
 import pyomo.environ as pyo
 from pyomo.environ import units as pyunits
-from pyomo.network import Arc
 
 import flexops as fo
 from flexcore.config.schema import DegradationSpec, UnitCommitmentConfig
@@ -44,9 +43,7 @@ def api_freeze_like() -> pyo.ConcreteModel:
         energy_intensity=0.5 * pyunits.kWh / pyunits.m**3,
         costing_package=m.costing,
     )
-    m.waterfacility.tank_to_plant = Arc(
-        source=m.waterfacility.tank.outlet, destination=m.waterfacility.plant.inlet
-    )
+    m.waterfacility.tank.outlet.connect_to(m.waterfacility.plant.inlet)
     m.waterfacility.battery = fo.BatteryModel(
         energy_capacity=1 * pyunits.kWh, costing_package=m.costing
     )
@@ -278,67 +275,54 @@ def desalination() -> pyo.ConcreteModel:
     )
     plant.seawater = fo.Feed(property_package=m.properties, resource_name="seawater")
 
-    plant.seawater_to_intake = Arc(
-        source=plant.seawater.outlet_a,
-        destination=plant.intake_pump.inlet,
-        doc="Raw seawater to the intake pump.",
+    plant.seawater.outlet_a.connect_to(
+        plant.intake_pump.inlet, doc="Raw seawater to the intake pump."
     )
-    plant.intake_to_header = Arc(
-        source=plant.intake_pump.outlet, destination=plant.feed_header.inlet
-    )
+    plant.intake_pump.outlet.connect_to(plant.feed_header.inlet)
 
-    @plant.Arc(plant.trains, doc="Feed header to each train's pretreatment.")
-    def header_to_pretreatment(b, i):
-        return (
+    fo.connect(
+        index=plant.trains,
+        rule=lambda i: (
             plant.feed_header.find_component(f"outlet_t{i}"),
             plant.pretreatment[i].inlet,
-        )
-
-    @plant.Arc(plant.trains)
-    def pretreatment_to_split(b, i):
-        return (plant.pretreatment[i].outlet, plant.train_split[i].inlet)
-
-    @plant.Arc(plant.trains)
-    def split_to_ro(b, i):
-        return (plant.train_split[i].outlet_ro, plant.ro[i].inlet)
-
-    @plant.Arc(plant.trains)
-    def ro_to_permeate_split(b, i):
-        return (plant.ro[i].outlet_a, plant.permeate_split[i].inlet)
-
-    @plant.Arc(plant.trains)
-    def permeate_split_to_header(b, i):
-        return (
+        ),
+        name="header_to_pretreatment",
+        doc="Feed header to each train's pretreatment.",
+    )
+    fo.connect(
+        plant.pretreatment[:].outlet,
+        plant.train_split[:].inlet,
+        name="pretreatment_to_split",
+    )
+    fo.connect(plant.train_split[:].outlet_ro, plant.ro[:].inlet, name="split_to_ro")
+    fo.connect(
+        plant.ro[:].outlet_a, plant.permeate_split[:].inlet, name="ro_to_permeate_split"
+    )
+    fo.connect(
+        index=plant.trains,
+        rule=lambda i: (
             plant.permeate_split[i].outlet_header,
             plant.permeate_header.find_component(f"inlet_t{i}"),
-        )
-
-    plant.header_to_post = Arc(
-        source=plant.permeate_header.outlet, destination=plant.post_treatment.inlet
-    )
-    plant.post_to_product = Arc(
-        source=plant.post_treatment.outlet, destination=plant.product_pump.inlet
-    )
-    plant.product_to_delivery = Arc(
-        source=plant.product_pump.outlet, destination=plant.potable.inlet_a
+        ),
+        name="permeate_split_to_header",
     )
 
-    @plant.Arc(plant.trains)
-    def brine_to_outfall(b, i):
-        return (plant.ro[i].outlet_b, plant.outfall.find_component(f"inlet_brine_{i}"))
+    plant.permeate_header.outlet.connect_to(plant.post_treatment.inlet)
+    plant.post_treatment.outlet.connect_to(plant.product_pump.inlet)
+    plant.product_pump.outlet.connect_to(plant.potable.inlet_a)
 
-    @plant.Arc(plant.trains)
-    def bypass_to_outfall(b, i):
-        return (
-            plant.train_split[i].outlet_bypass,
-            plant.outfall.find_component(f"inlet_bypass_{i}"),
-        )
-
-    @plant.Arc(plant.trains)
-    def offspec_to_outfall(b, i):
-        return (
-            plant.permeate_split[i].outlet_offspec,
-            plant.outfall.find_component(f"inlet_offspec_{i}"),
+    for kind, unit, outlet in (
+        ("brine", plant.ro, "outlet_b"),
+        ("bypass", plant.train_split, "outlet_bypass"),
+        ("offspec", plant.permeate_split, "outlet_offspec"),
+    ):
+        fo.connect(
+            index=plant.trains,
+            rule=lambda i, u=unit, o=outlet, k=kind: (
+                u[i].component(o),
+                plant.outfall.find_component(f"inlet_{k}_{i}"),
+            ),
+            name=f"{kind}_to_outfall",
         )
 
     pyo.TransformationFactory("network.expand_arcs").apply_to(m)
@@ -391,7 +375,7 @@ def extension_constraint_objective() -> pyo.ConcreteModel:
     m.site = fo.PlantBlock(time_block=m.time_block)
     m.site.tank = fo.Tank(property_package=m.properties)
     m.site.pump = fo.Pump(property_package=m.properties, costing_package=m.costing)
-    m.site.tank_to_pump = Arc(source=m.site.tank.outlet, destination=m.site.pump.inlet)
+    m.site.tank.outlet.connect_to(m.site.pump.inlet, name="tank_to_pump")
     add_grid(m.site, expand=False)
     m.costing.cost_process()
     terminal_level(m, tank="site.tank", fraction=0.5)
@@ -427,22 +411,12 @@ def indexed_trains() -> pyo.ConcreteModel:
     )
     p.out = fo.Product(p.trains, property_package=m.properties, inlet_names=("a",))
     p.mix = fo.Mixer(property_package=m.properties, inlet_names=("t0", "t1", "t2"))
-    p.train_to_split = Arc(
-        p.trains,
-        rule=lambda b, i: {
-            "source": b.train[i].outlet,
-            "destination": b.split[i].inlet,
-        },
-    )
-    p.split_to_out = Arc(
-        p.trains, rule=lambda b, i: (b.split[i].outlet_a, b.out[i].inlet_a)
-    )
-    p.split_to_mix = Arc(
-        p.trains,
-        rule=lambda b, i: {
-            "source": b.split[i].outlet_b,
-            "destination": b.mix.find_component(f"inlet_t{i}"),
-        },
+    fo.connect(p.train[:].outlet, p.split[:].inlet, name="train_to_split")
+    fo.connect(p.split[:].outlet_a, p.out[:].inlet_a, name="split_to_out")
+    fo.connect(
+        index=p.trains,
+        rule=lambda i: (p.split[i].outlet_b, p.mix.find_component(f"inlet_t{i}")),
+        name="split_to_mix",
     )
     add_grid(m.p, expand=False)
     m.costing.cost_process()
@@ -569,22 +543,14 @@ def resource_balances() -> pyo.ConcreteModel:
     m.site.supply = fo.Product(property_package=m.properties)
     m.site.raw = Resource(property_package=m.properties)
     m.site.treated_node = Resource(property_package=m.properties)
-    m.site.a1 = Arc(source=m.site.well.outlet_a, destination=m.site.raw.inlet)
-    m.site.a2 = Arc(source=m.site.raw.outlet, destination=m.site.pump.inlet)
-    m.site.a3 = Arc(source=m.site.pump.outlet, destination=m.site.treated_node.inlet)
-    m.site.a4 = Arc(
-        source=m.site.treated_node.outlet, destination=m.site.supply.inlet_a
-    )
+    m.site.well.outlet_a.connect_to(m.site.raw.inlet, name="a1")
+    m.site.raw.outlet.connect_to(m.site.pump.inlet, name="a2")
+    m.site.pump.outlet.connect_to(m.site.treated_node.inlet, name="a3")
+    m.site.treated_node.outlet.connect_to(m.site.supply.inlet_a, name="a4")
     m.site.electricity = Resource(property_package=utility_package(m, "electricity"))
     m.site.grid = fo.GridConnection(max_import=500 * pyunits.kW)
-    m.site.a6 = Arc(
-        source=m.site.electricity.connection,
-        destination=m.site.pump.utility_electricity,
-    )
-    m.site.a7 = Arc(
-        source=m.site.electricity.connection,
-        destination=m.site.grid.utility_electricity,
-    )
+    m.site.electricity.connection.connect_to(m.site.pump.utility_electricity)
+    m.site.electricity.connection.connect_to(m.site.grid.utility_electricity)
     return m
 
 
@@ -607,14 +573,8 @@ def resource_on_an_indexed_unit() -> pyo.ConcreteModel:
         energy_intensity=0.5 * pyunits.kWh / pyunits.m**3,
     )
     m.site.raw = Resource(property_package=m.properties)
-    m.site.a1 = Arc(source=m.site.well.outlet_a, destination=m.site.raw.inlet)
-    m.site.a2 = Arc(
-        m.site.pump.index_set(),
-        rule=lambda b, i: {
-            "source": b.raw.outlet,
-            "destination": b.pump[i].inlet,
-        },
-    )
+    m.site.well.outlet_a.connect_to(m.site.raw.inlet, name="a1")
+    fo.connect(m.site.raw, m.site.pump[:].inlet, name="a2")
     add_grid(m.site, expand=False)
     return m
 
@@ -640,12 +600,8 @@ def resource_utility() -> pyo.ConcreteModel:
     )
     m.site.gas = Resource(property_package=utility_package(m, "natural_gas"))
     m.site.gas_main = fo.GasConnection(fuel="natural_gas")
-    m.site.a2 = Arc(
-        source=m.site.gas.connection, destination=m.site.boiler.utility_natural_gas
-    )
-    m.site.a3 = Arc(
-        source=m.site.gas.connection, destination=m.site.gas_main.utility_natural_gas
-    )
+    m.site.gas.connection.connect_to(m.site.boiler.utility_natural_gas, name="a2")
+    m.site.gas.connection.connect_to(m.site.gas_main.utility_natural_gas, name="a3")
     add_grid(m.site, expand=False)
     return m
 
@@ -673,10 +629,10 @@ def resource_boundaries() -> pyo.ConcreteModel:
     m.site.sink = fo.Product(property_package=m.properties)
     m.site.raw = Resource(property_package=m.properties)
     m.site.treated = Resource(property_package=m.properties)
-    m.site.a1 = Arc(source=m.site.well.outlet_a, destination=m.site.raw.inlet)
-    m.site.a2 = Arc(source=m.site.raw.outlet, destination=m.site.pump.inlet)
-    m.site.a3 = Arc(source=m.site.pump.outlet, destination=m.site.treated.inlet)
-    m.site.a4 = Arc(source=m.site.treated.outlet, destination=m.site.sink.inlet_a)
+    m.site.well.outlet_a.connect_to(m.site.raw.inlet, name="a1")
+    m.site.raw.outlet.connect_to(m.site.pump.inlet, name="a2")
+    m.site.pump.outlet.connect_to(m.site.treated.inlet, name="a3")
+    m.site.treated.outlet.connect_to(m.site.sink.inlet_a, name="a4")
     m.site.battery = fo.BatteryModel(
         energy_capacity=10 * pyunits.kWh,
         unit_commitment=UnitCommitmentConfig(status=False),
@@ -686,13 +642,7 @@ def resource_boundaries() -> pyo.ConcreteModel:
     )
     m.site.electricity = Resource(property_package=utility_package(m, "electricity"))
     for name in ("pump", "battery", "solar"):
-        m.site.add_component(
-            f"{name}_power",
-            Arc(
-                source=m.site.electricity.connection,
-                destination=m.site.component(name).utility_electricity,
-            ),
-        )
+        m.site.component(name).utility_electricity.connect_to(m.site.electricity)
     return m
 
 
@@ -827,13 +777,9 @@ def network_two_plants() -> pyo.ConcreteModel:
         costing_package=m.costing,
     )
     m.net.b.tank = fo.Tank(property_package=m.properties)
-    m.net.a.tank_to_pump = Arc(
-        source=m.net.a.tank.outlet, destination=m.net.a.pump.inlet
-    )
-    m.net.a_to_b = Arc(
-        source=m.net.a.pump.outlet,
-        destination=m.net.b.tank.inlet,
-        doc="Transfer main from plant a to plant b.",
+    m.net.a.tank.outlet.connect_to(m.net.a.pump.inlet, name="tank_to_pump")
+    m.net.a.pump.outlet.connect_to(
+        m.net.b.tank.inlet, doc="Transfer main from plant a to plant b."
     )
     add_grid(m.net.a, expand=False)
     add_grid(m.net.b, expand=False)
@@ -916,8 +862,8 @@ def pump_scheduling() -> pyo.ConcreteModel:
         efficiency=0.7,
         costing_package=m.costing,
     )
-    m.feed_to_tank = Arc(source=m.feed_pump.outlet, destination=m.tank.inlet)
-    m.tank_to_product = Arc(source=m.tank.outlet, destination=m.product_pump.inlet)
+    m.feed_pump.outlet.connect_to(m.tank.inlet, name="feed_to_tank")
+    m.tank.outlet.connect_to(m.product_pump.inlet, name="tank_to_product")
     pyo.TransformationFactory("network.expand_arcs").apply_to(m)
 
     for t in m.time_block.time_index:
@@ -1123,8 +1069,8 @@ def units_on_model() -> pyo.ConcreteModel:
         efficiency=0.75,
         costing_package=m.costing,
     )
-    m.feed_to_tank = Arc(source=m.feed_pump.outlet, destination=m.tank.inlet)
-    m.tank_to_product = Arc(source=m.tank.outlet, destination=m.product_pump.inlet)
+    m.feed_pump.outlet.connect_to(m.tank.inlet, name="feed_to_tank")
+    m.tank.outlet.connect_to(m.product_pump.inlet, name="tank_to_product")
     m.battery = fo.BatteryModel(
         energy_capacity=40.0 * pyunits.kWh,
         power_charge_max=10.0 * pyunits.kW,
@@ -1158,11 +1104,11 @@ def task_group() -> pyo.ConcreteModel:
     m.site.supply = fo.Product(property_package=m.properties)
     m.site.raw = Resource(property_package=m.properties)
     m.site.treated = Resource(property_package=m.properties)
-    m.site.a1 = Arc(source=m.site.well.outlet_a, destination=m.site.raw.inlet)
-    m.site.a2 = Arc(source=m.site.raw.outlet, destination=m.site.pump.inlet)
-    m.site.a3 = Arc(source=m.site.pump.outlet, destination=m.site.tank.inlet)
-    m.site.a4 = Arc(source=m.site.tank.outlet, destination=m.site.treated.inlet)
-    m.site.a5 = Arc(source=m.site.treated.outlet, destination=m.site.supply.inlet_a)
+    m.site.well.outlet_a.connect_to(m.site.raw.inlet, name="a1")
+    m.site.raw.outlet.connect_to(m.site.pump.inlet, name="a2")
+    m.site.pump.outlet.connect_to(m.site.tank.inlet, name="a3")
+    m.site.tank.outlet.connect_to(m.site.treated.inlet, name="a4")
+    m.site.treated.outlet.connect_to(m.site.supply.inlet_a)
     m.site.train = fo.Task(units=[m.site.pump, m.site.tank])
     add_grid(m.site, expand=False)
     return m

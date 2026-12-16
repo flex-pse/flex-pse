@@ -1,12 +1,13 @@
 """The ordered build stages build_model runs, and apply_spec."""
 
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import pyomo.environ as pyo
 from pydantic import TypeAdapter
-from pyomo.network import Arc, Port
+from pyomo.network import Port
 
 from flexcore import nomenclature as nm
 from flexcore.config.io import resolve_source_path, resolve_sources
@@ -26,9 +27,14 @@ from flexcore.config.spec import (
     find_unit,
     parent_name,
 )
-from flexcore.exceptions import FlexConfigError
+from flexcore.exceptions import FlexConfigError, FlexConnectionWarning
 from flexops import logic
-from flexops.core.connect import claim_arc_name, derive_arc_name
+from flexops.core.connect import (
+    _connect,
+    claim_arc_name,
+    derive_arc_name,
+    reversed_ends,
+)
 from flexops.core.extensions import resolve_extension
 from flexops.core.fixing import FixReport, apply_state
 from flexops.core.network_block import NetworkBlock
@@ -797,25 +803,25 @@ def _build_node_connection(
 
     def ends(member):
         port = _port(model, ctx, unit_name, f"{member.name}.{conn.port}")
-        coeffs = member._io_registry.port_coeffs
-        if conn.port not in coeffs:
+        if conn.port not in member._io_registry.port_coeffs:
             raise FlexConfigError(
                 f"{unit_name!r} has no flow direction registered for port "
                 f"{conn.port!r}, so it cannot connect to {conn.to!r}.",
                 field="port",
                 value=conn.port,
             )
-        if coeffs[conn.port] < 0:
-            utility = node.component("connection")
-            source = node.outlet if utility is None else utility
-            return {"source": source, "destination": port}
-        return {"source": port, "destination": node.inlet}
+        return port, node
 
     if unit.is_indexed():
-        arc = Arc(unit.index_set(), rule=lambda _, i: ends(unit[i]), doc=conn.doc)
+        _connect(
+            None,
+            None,
+            index=unit.index_set(),
+            rule=lambda i: ends(unit[i]),
+            **_spec_arc(conn, block, name),
+        )
     else:
-        arc = Arc(**ends(unit), doc=conn.doc)
-    block.add_component(name, arc)
+        _connect(*ends(unit), **_spec_arc(conn, block, name))
 
 
 def _build_connection(
@@ -844,30 +850,62 @@ def _build_connection(
     source_template = f"{unit_name}.{conn.port}"
     if source_unit.is_indexed():
         source_template = f"{unit_name}[{{i}}].{conn.port}"
-    endpoints = {
-        member: (
+
+    def ends(member):
+        return (
             _port(model, ctx, unit_name, source_template.replace("{i}", str(member))),
             _port(model, ctx, destination_unit, conn.to.replace("{i}", str(member))),
         )
-        for member in ([None] if index_set is None else list(index_set))
-    }
+
+    first = None if index_set is None else next(iter(index_set), None)
+    if conn.directed and (index_set is None or first is not None):
+        _warn_if_backwards(unit_name, conn, *ends(first))
     if index_set is None:
-        source, destination = endpoints[None]
-        if conn.directed:
-            arc = Arc(source=source, destination=destination, doc=conn.doc)
-        else:
-            arc = Arc(ports=(source, destination), doc=conn.doc)
+        _connect(*ends(None), **_spec_arc(conn, block, name))
     else:
-        arc = Arc(
-            index_set,
-            rule=lambda b, i: (
-                {"source": endpoints[i][0], "destination": endpoints[i][1]}
-                if conn.directed
-                else endpoints[i]
-            ),
-            doc=conn.doc,
+        _connect(
+            None,
+            None,
+            index=index_set,
+            rule=ends,
+            **_spec_arc(conn, block, name),
         )
-    block.add_component(name, arc)
+
+
+def _warn_if_backwards(unit_name: str, conn: Connection, source, destination):
+    """Warn, in a spec's terms, if a directed connection runs backwards.
+
+    Args:
+        unit_name: Element name of the connection's unit.
+        conn: The connection.
+        source: The arc's source port (the first member's, for an indexed arc).
+        destination: The arc's destination port.
+    """
+    problems = reversed_ends(source, destination)
+    if problems:
+        warnings.warn(
+            f"Spec connection on {unit_name!r}, port {conn.port!r} to {conn.to!r}, "
+            f"runs backwards: {' and '.join(problems)}. Swap 'port' and 'to', or "
+            'set "directed": false if it has no direction.',
+            FlexConnectionWarning,
+            stacklevel=2,
+        )
+
+
+def _spec_arc(conn: Connection, block, name: str) -> dict:
+    """Return the :func:`~flexops.core.connect.connect` options a spec arc shares.
+
+    The block and name are the ones :func:`_arc_place` chose and claimed, and
+    the template is the spec's own, so it isn't re-derived.
+    """
+    return {
+        "name": name,
+        "block": block,
+        "directed": conn.directed,
+        "arc_kwargs": {"doc": conn.doc},
+        "check_template": False,
+        "warn": False,
+    }
 
 
 def _apply_surrogate(model, element: SurrogateElement, ctx: BuildContext) -> None:

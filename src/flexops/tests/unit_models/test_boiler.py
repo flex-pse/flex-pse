@@ -3,7 +3,7 @@
 import pyomo.environ as pyo
 import pytest
 from pyomo.environ import units as pyunits
-from pyomo.network import Arc, Port
+from pyomo.network import Port
 from pyomo.opt import assert_optimal_termination
 
 from flexcore import nomenclature as nm
@@ -535,7 +535,7 @@ def test_hrsg_fed_by_a_combustor_arc_solves():
         unit_commitment=_NO_UC,
         min_heat_output=0 * pyunits.kW,
     )
-    m.flue = Arc(source=m.chp.outlet, destination=m.unit.inlet_hot_gas)
+    m.chp.outlet.connect_to(m.unit.inlet_hot_gas, name="flue")
     pyo.TransformationFactory("network.expand_arcs").apply_to(m)
     m.unit.initial_heat_output.set_value(0.0)
     for t in m.time_block.time_index:

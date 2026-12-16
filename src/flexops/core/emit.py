@@ -46,6 +46,7 @@ from flexcore.exceptions import FlexConfigError, FlexEmitWarning
 from flexops import unit_models
 from flexops.core.build import build_model
 from flexops.core.compare import model_differences
+from flexops.core.connect import index_template
 from flexops.core.fixing import element_points, time_of, variable_points
 from flexops.core.network_block import NetworkBlock
 from flexops.core.ops_block import OpsBlockData
@@ -676,9 +677,45 @@ def _structure(block, packages, costings, elements, sets, units) -> None:
             units[name] = members
 
 
-def _template(rest: str, member) -> str:
-    """Return a path tail with every occurrence of ``member`` made ``{i}``."""
-    return rest if member is None else rest.replace(str(member), "{i}")
+def _connection_template(arc, found: dict, unit_elements: dict):
+    """Return the ``(unit, port, to)`` of the connection an arc becomes.
+
+    Args:
+        arc: The arc.
+        found: Each member's ``((unit, port path), (end, port path))``; the end's
+            port path is ``None`` for a resource.
+        unit_elements: Unit elements by name.
+
+    Raises:
+        FlexConfigError: If no ``{i}`` template (:func:`index_template`) gives
+            every member's ports, or an arc from an indexed unit isn't indexed
+            over its members.
+    """
+    ends = {(source[0], destination[0]) for source, destination in found.values()}
+    port = index_template({m: source[1] for m, (source, _) in found.items()})
+    rests = {m: destination[1] for m, (_, destination) in found.items()}
+    to_node = all(rest is None for rest in rests.values())
+    end_rest = None if to_node else index_template(rests)
+    if len(ends) > 1 or port is None or (end_rest is None and not to_node):
+        raise FlexConfigError(
+            f"Arc {arc.name}'s members don't fit one '{{i}}' template "
+            f"({sorted(ends)}); rename the ports so the index appears only where "
+            "it varies.",
+            field=arc.name,
+        )
+    ((unit, end),) = ends
+    if unit_elements[unit].index is not None:
+        if None in found or not port.startswith("[{i}]."):
+            raise FlexConfigError(
+                f"Arc {arc.name} leaves the indexed unit {unit}; an arc from an "
+                "indexed unit must be indexed over the same members to be written "
+                "to a spec.",
+                field=arc.name,
+            )
+        port = port.removeprefix("[{i}].")
+    if to_node:
+        return unit, port, end
+    return unit, port, end + ("" if end_rest.startswith("[") else ".") + end_rest
 
 
 def _rtn(model, elements) -> bool:
@@ -702,7 +739,7 @@ def _connections(model, unit_elements: dict, units: dict, sets: dict) -> None:
             ``{i}`` template reproduces every member of an indexed arc.
     """
     for arc in model.component_objects(Arc, active=None, descend_into=True):
-        found = set()
+        found = {}
         for member, data in arc.items() if arc.is_indexed() else [(None, arc)]:
             label = data.getname(fully_qualified=True)
             src, dst = (data.source, data.destination) if data.directed else data.ports
@@ -723,41 +760,19 @@ def _connections(model, unit_elements: dict, units: dict, sets: dict) -> None:
                     "ports of units to be written to a spec.",
                     field=label,
                 )
-            unit, rest = source
-            port = _template(rest, member)
-            if unit_elements[unit].index is not None:
-                if member is None or not port.startswith("[{i}]."):
-                    raise FlexConfigError(
-                        f"Arc {label} leaves {src_path}; an arc from an indexed "
-                        "unit must be indexed over the same members to be written "
-                        "to a spec.",
-                        field=label,
-                    )
-                port = port.removeprefix("[{i}].")
             if node is not None:
-                to = node.getname(fully_qualified=True)
-            else:
-                end, end_rest = destination
-                to = end + ("" if end_rest.startswith("[") else ".")
-                to += _template(end_rest, member)
-            found.add((unit, port, to))
-            if len(found) > 1:
-                raise FlexConfigError(
-                    f"Arc {label} doesn't match the '{{i}}' template of the arc's "
-                    f"other members ({sorted(found)}); rename the ports so the index "
-                    "appears only where it varies.",
-                    field=label,
-                )
+                destination = (node.getname(fully_qualified=True), None)
+            found[member] = (source, destination)
         if not found:
             continue
-        ((unit, port, to),) = found
+        unit, port, to = _connection_template(arc, found, unit_elements)
         index = None
         if arc.is_indexed():
             source_index = units[unit][0].parent_component()
             if not source_index.is_indexed() or (
                 source_index.index_set() is not arc.index_set()
             ):
-                if node is not None:
+                if all(end[1] is None for _, end in found.values()):
                     raise FlexConfigError(
                         f"Arc {arc.name} is indexed over its own set, but an arc to a "
                         "resource can only be indexed over its unit, to be written "

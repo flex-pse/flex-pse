@@ -104,6 +104,29 @@ works on ports from outside flex-pse. Both return the arc.
   `FlexConnectionWarning` that says which end is wrong. Turn it into an error with
   `warnings.simplefilter("error", FlexConnectionWarning)`.
 
+- **Indexed units get one indexed arc.** Give an end as a slice and `fo.connect`
+  joins member to member with one indexed `Arc`, the way a config's `{i}` connection
+  does:
+
+  ```python
+  fo.connect(plant.train[:].outlet, plant.split[:].inlet)
+  fo.connect(plant.raw, plant.pump[:].inlet)  # a resource works too
+  ```
+
+  When the ports differ by member in another way, pass `index=` and a `rule` that
+  returns each member's two ends:
+
+  ```python
+  fo.connect(
+      index=plant.trains,
+      rule=lambda i: (plant.tank[i].outlet, plant.mix.component(f"inlet_t{i}")),
+  )
+  ```
+
+  With slices, `index=[1, 2]` connects only those members. Every member has to fit
+  one `{i}` template so the model can be written back to a config; `connect` raises
+  a `FlexConfigError` if they don't.
+
 `connect_to` doesn't expand the arc, and neither does anything else in flex-pse.
 
 ## Bracketing the plant with Feed and Product

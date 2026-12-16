@@ -4,6 +4,7 @@ import copy
 import json
 import random
 import shutil
+import warnings
 from pathlib import Path
 
 import pyomo.environ as pyo
@@ -18,7 +19,7 @@ from flexcore.config.spec import (
     DispatchElement,
     SurrogateElement,
 )
-from flexcore.exceptions import FlexConfigError
+from flexcore.exceptions import FlexConfigError, FlexConnectionWarning
 from flexcore.solvers import get_solver
 from flexops import apply_spec, build_model, emit_model
 from flexops.core.compare import assert_models_equivalent
@@ -373,7 +374,9 @@ def test_connection_name_collision_asks_for_a_name():
     )
     spec["elements"].append(unit("p.tank_outlet_to_pump_inlet"))
 
-    with pytest.raises(FlexConfigError, match="name"):
+    # the second connection runs backwards, which warns; the collision is the point
+    with warnings.catch_warnings(), pytest.raises(FlexConfigError, match="name"):
+        warnings.simplefilter("ignore", FlexConnectionWarning)
         build_model(spec)
 
 

@@ -11,7 +11,6 @@ import numpy as np
 import pyomo.environ as pyo
 import pytest
 from pyomo.environ import units as pyunits
-from pyomo.network import Arc
 from pyomo.opt import SolverResults, TerminationCondition, assert_optimal_termination
 
 from flexcore.exceptions import FlexSolverError
@@ -70,7 +69,7 @@ def _build_headline(tariff=None) -> pyo.ConcreteModel:
         max_volume=1000 * pyunits.m**3,
         initial_volume=200 * pyunits.m**3,
     )
-    m.arc = Arc(source=m.pump.outlet, destination=m.tank.inlet)
+    m.pump.outlet.connect_to(m.tank.inlet)
     add_grid(m)  # also expands the arcs
 
     for t in m.time_block.time_index:

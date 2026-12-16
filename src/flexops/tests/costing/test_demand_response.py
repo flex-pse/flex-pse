@@ -9,7 +9,6 @@ import pyomo.environ as pyo
 import pytest
 from eeco import demandresponse as eeco_dr
 from pyomo.environ import units as pyunits
-from pyomo.network import Arc
 from pyomo.opt import assert_optimal_termination
 from pyomo.util.calc_var_value import calculate_variable_from_constraint
 
@@ -446,7 +445,7 @@ def _pump_tank(
         max_volume=1000 * pyunits.m**3,
         initial_volume=200 * pyunits.m**3,
     )
-    m.arc = Arc(source=m.pump.outlet, destination=m.tank.inlet)
+    m.pump.outlet.connect_to(m.tank.inlet)
     for t in m.time_block.time_index:
         m.tank.outlet_state.flow_vol_phase[t, "Liq"].fix(100.0)
         m.pump.inlet_state.flow_vol_phase[t, "Liq"].setlb(0.0)

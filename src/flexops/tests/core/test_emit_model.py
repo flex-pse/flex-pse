@@ -138,7 +138,7 @@ def test_connection_carries_port_destination_name_and_doc():
     m.p.pump = fo.ConstantEnergyIntensityModel(
         property_package=m.properties, energy_intensity=INTENSITY
     )
-    m.p.feed = Arc(source=m.p.tank.outlet, destination=m.p.pump.inlet, doc="Feed line.")
+    m.p.tank.outlet.connect_to(m.p.pump.inlet, name="feed", doc="Feed line.")
 
     (connection,) = elements(emit_quietly(m), "unit")["p.tank"].connections
 
@@ -158,7 +158,7 @@ def test_undirected_arc_is_written_on_its_first_port():
     m.p.pump = fo.ConstantEnergyIntensityModel(
         property_package=m.properties, energy_intensity=INTENSITY
     )
-    m.p.link = Arc(ports=(m.p.tank.outlet, m.p.pump.inlet))
+    m.p.tank.outlet.connect_to(m.p.pump.inlet, directed=False)
 
     (connection,) = elements(emit_quietly(m), "unit")["p.tank"].connections
 
@@ -183,9 +183,9 @@ def test_indexed_arc_becomes_a_templated_connection():
     m.p.trains = pyo.Set(initialize=[0, 1], ordered=True)
     m.p.tank = fo.Tank(m.p.trains, property_package=m.properties)
     m.p.mix = fo.Mixer(property_package=m.properties, inlet_names=("t0", "t1"))
-    m.p.to_mix = Arc(
-        m.p.trains,
-        rule=lambda b, i: (b.tank[i].outlet, b.mix.find_component(f"inlet_t{i}")),
+    fo.connect(
+        index=m.p.trains,
+        rule=lambda i: (m.p.tank[i].outlet, m.p.mix.find_component(f"inlet_t{i}")),
     )
 
     spec = emit_quietly(m)
@@ -202,12 +202,9 @@ def test_indexed_arc_from_a_scalar_unit_names_its_set():
     m.p.trains = pyo.Set(initialize=["a", "b"], ordered=True)
     m.p.split = fo.Splitter(property_package=m.properties, outlet_names=("a", "b"))
     m.p.tank = fo.Tank(m.p.trains, property_package=m.properties)
-    m.p.fan = Arc(
-        m.p.trains,
-        rule=lambda b, i: {
-            "source": b.split.find_component(f"outlet_{i}"),
-            "destination": b.tank[i].inlet,
-        },
+    fo.connect(
+        index=m.p.trains,
+        rule=lambda i: (m.p.split.find_component(f"outlet_{i}"), m.p.tank[i].inlet),
     )
 
     (connection,) = elements(emit_quietly(m), "unit")["p.split"].connections
@@ -220,7 +217,7 @@ def test_indexed_arc_from_a_scalar_unit_names_its_set():
 
 
 @pytest.mark.unit
-def test_ambiguous_arc_template_is_an_error():
+def test_an_index_that_also_appears_in_a_port_name_gets_the_template_that_fits():
     m = base_model()
     m.p.trains = pyo.Set(initialize=[0, 1], ordered=True)
     m.p.tank = fo.Tank(m.p.trains, property_package=m.properties)
@@ -230,7 +227,43 @@ def test_ambiguous_arc_template_is_an_error():
         rule=lambda b, i: (b.tank[i].outlet, b.mix.find_component(f"inlet_1{i}")),
     )
 
-    with pytest.raises(FlexConfigError, match=r"to_mix\[\d\]"):
+    # inlet_11 alone reads as inlet_{i}1, inlet_1{i} or inlet_{i}{i}; only
+    # inlet_1{i} also gives inlet_10
+    (connection,) = elements(emit_quietly(m), "unit")["p.tank"].connections
+
+    assert connection.to == "p.mix.inlet_1{i}"
+
+
+@pytest.mark.unit
+def test_string_members_inside_a_port_name_still_emit():
+    m = base_model()
+    m.p.pump = fo.Pump(
+        ["x", "y"], property_package=m.properties, energy_intensity=INTENSITY
+    )
+
+    # "y" is in utility_electricity; only the bracketed one is the index
+    spec = emit_quietly(m)
+    (connection,) = elements(spec, "unit")["p.pump"].connections
+    rebuilt = build_model(spec)
+
+    assert connection.port == "utility_electricity"
+    assert rebuilt.p.pump_utility_electricity_to_electricity["y"].destination is (
+        rebuilt.p.pump["y"].utility_electricity
+    )
+
+
+@pytest.mark.unit
+def test_members_with_no_shared_template_are_an_error():
+    m = base_model()
+    m.p.trains = pyo.Set(initialize=[0, 1], ordered=True)
+    m.p.tank = fo.Tank(m.p.trains, property_package=m.properties)
+    m.p.mix = fo.Mixer(property_package=m.properties, inlet_names=("a", "b"))
+    m.p.to_mix = Arc(
+        m.p.trains,
+        rule=lambda b, i: (b.tank[i].outlet, b.mix.component("inlet_" + "ab"[i])),
+    )
+
+    with pytest.raises(FlexConfigError, match=r"p\.to_mix.*template"):
         emit_model(m, check=False)
 
 
@@ -511,7 +544,7 @@ def test_emit_deterministic(tmp_path):
         energy_intensity=INTENSITY,
         costing_package=m.costing,
     )
-    m.p.feed = Arc(source=m.p.tank.outlet, destination=m.p.pump.inlet)
+    m.p.tank.outlet.connect_to(m.p.pump.inlet, name="feed")
 
     dump_spec(emit_quietly(m), tmp_path / "a.json")
     dump_spec(emit_quietly(m), tmp_path / "b.json")

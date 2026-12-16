@@ -103,7 +103,7 @@ Or units can be **built on** the task. A nested unit's name is
 p.pretreat = fo.Task()
 p.pretreat.floc = fo.Pump(property_package=m.water, energy_intensity=0.5 * kWh / m**3)
 p.pretreat.filter = fo.Pump(property_package=m.water, energy_intensity=0.2 * kWh / m**3)
-p.pretreat.link = Arc(source=p.pretreat.floc.outlet, destination=p.pretreat.filter.inlet)
+p.pretreat.floc.outlet.connect_to(p.pretreat.filter.inlet)
 ```
 
 A `Task` is built directly on a `PlantBlock`, and every unit in it must be on that
