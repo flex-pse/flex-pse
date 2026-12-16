@@ -12,12 +12,12 @@ from flexcore import nomenclature as nm
 from flexcore.config.schema import SurrogateType
 from flexcore.exceptions import FlexConfigError
 from flexcore.logger import get_logger
+from flexops.core.constants import FARADAY
 from flexops.core.ops_block import OpsBlockData
 from flexops.core.registration import RelaxDirection
 from flexops.surrogates import surrogate_from_spec
 from flexops.unit_models.base._multiport import single_flow_phase
 
-FARADAY = 96485.33212 * pyunits.C / pyunits.mol
 WATER_MOLAR_MASS = 18.015 * pyunits.g / pyunits.mol
 
 _log = get_logger(__name__)

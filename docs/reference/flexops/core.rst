@@ -304,3 +304,12 @@ the units keep their names, and :func:`task_of` returns a unit's task. See
    :members: build
 
 .. autofunction:: task_of
+
+Constants
+---------
+
+.. automodule:: flexops.core.constants
+
+Physical constants shared by unit models: ``KELVIN_OFFSET`` (K, a plain float),
+``FARADAY`` (CODATA, C/mol), ``ELECTRONS_PER_ALUMINUM``, ``MOLAR_MASS_ALUMINUM`` and
+``MOLAR_MASS_ALUMINA`` (g/mol).

@@ -32,6 +32,7 @@ schedule flexible industrial energy operations.
    explanation/boiler
    explanation/electrolyzer_model
    explanation/datacenter_model
+   explanation/aluminum_smelter_model
 
 .. toctree::
    :maxdepth: 2
