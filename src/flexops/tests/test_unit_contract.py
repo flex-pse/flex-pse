@@ -92,6 +92,16 @@ def build_grid_connection():
     return m
 
 
+def build_gas_connection():
+    m = plant_model()
+    m.plant.unit = fo.GasConnection(
+        fuel="natural_gas",
+        max_import=[5 * pyunits.m**3 / pyunits.hr] * 3,
+        max_export=0 * pyunits.m**3 / pyunits.hr,
+    )
+    return m
+
+
 def build_digester():
     m = plant_model()
     m.biogas = fo.SimpleGasFlow()
@@ -131,6 +141,12 @@ def electrolyzer(unit_class, **options):
 
 
 CONTRACT_BUILDERS = {
+    "AluminumSmelter": no_ports(
+        fo.AluminumSmelter,
+        n_cells=5,
+        rated_current=450 * pyunits.kA,
+        max_bath_temperature=1240 * pyunits.K,
+    ),
     "CO2Electrolyzer": electrolyzer(fo.CO2Electrolyzer),
     "BatteryModel": build_battery,
     "Boiler": build_boiler,
@@ -141,6 +157,7 @@ CONTRACT_BUILDERS = {
     "Electrolyzer": electrolyzer(fo.Electrolyzer),
     "Exchanger": simple(fo.Exchanger),
     "Feed": simple(fo.Feed, outlet_names=("a",)),
+    "GasConnection": build_gas_connection,
     "GenericRenewables": build_generic_renewables,
     "GridConnection": build_grid_connection,
     "Mixer": simple(fo.Mixer, inlet_names=("a", "b")),
@@ -159,7 +176,10 @@ CONTRACT_BUILDERS = {
 
 @pytest.mark.unit
 def test_every_unit_class_has_a_contract_builder():
-    assert set(CONTRACT_BUILDERS) == set(unit_models.__all__)
+    # UtilityConnectionData is the abstract base of Grid- and GasConnection.
+    assert set(CONTRACT_BUILDERS) == set(unit_models.__all__) - {
+        "UtilityConnectionData"
+    }
 
 
 @pytest.mark.unit

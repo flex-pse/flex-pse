@@ -15,6 +15,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
+import pyomo.environ as pyo
+
 from flexcore.exceptions import FlexConfigError
 from flexcore.nomenclature import PowerKind
 
@@ -104,7 +106,6 @@ class CoefficientRegistry:
         """
         import math
 
-        import pyomo.environ as pyo
         from pyomo.core.base.var import VarData
 
         if name in self._vars:
@@ -325,22 +326,6 @@ class PowerRecord:
 
 
 @dataclass
-class FuelUsageRecord:
-    """A registered fuel-usage variable — a volumetric flow, not a power.
-
-    Attributes:
-        var: The live Pyomo ``Var`` (a volumetric rate, convertible to m³/hr).
-        name: The variable's local name on its unit block.
-        fuel_name: The fuel's name (e.g. ``"natural_gas"``), the key its flow
-            aggregates and bills under.
-    """
-
-    var: Any
-    name: str
-    fuel_name: str
-
-
-@dataclass
 class RelationRecord:
     """A non-conservation relationship a unit has declared swappable.
 
@@ -429,7 +414,6 @@ class IORegistry:
         io_variables: Registered process IO variables.
         parameters: Registered design/regression parameters.
         power: Registered power-draw variables (kW).
-        fuel: Registered fuel-usage variables (volumetric).
         intensity_basis: Per :class:`~flexcore.nomenclature.PowerKind`, the
             local name of the product flow the unit's constant-intensity
             relation meters against. FlexParameterize reads it to regress the
@@ -438,6 +422,12 @@ class IORegistry:
         relations: Registered swappable relationships (see
             :class:`RelationRecord`).
         boundary: Registered boundary flows (feeds and products).
+        port_coeffs: Each port's sign as a resource edge, ``-1`` for an inlet
+            and ``+1`` for an outlet. A utility port counts as an inlet: it
+            draws from a utility's outlet.
+        utility_draws: The variables each ``utility_<name>`` port sums, by
+            utility name. :meth:`~flexops.core.ops_block.OpsBlockData.register_power`
+            adds electrical draws and ``register_fuel_usage`` fuel draws.
         applied_surrogates: Per relation name, the surrogate applied without a
             swap (a ``constant_intensity`` that sets the unit's own intensity),
             so its spec can be read back; swapped surrogates live on their
@@ -447,10 +437,11 @@ class IORegistry:
     io_variables: list[IOVariableRecord] = field(default_factory=list)
     parameters: list[ParameterRecord] = field(default_factory=list)
     power: list[PowerRecord] = field(default_factory=list)
-    fuel: list[FuelUsageRecord] = field(default_factory=list)
     intensity_basis: dict[PowerKind, str] = field(default_factory=dict)
     relations: list[RelationRecord] = field(default_factory=list)
     boundary: list[BoundaryRecord] = field(default_factory=list)
+    port_coeffs: dict[str, float] = field(default_factory=dict)
+    utility_draws: dict[str, list] = field(default_factory=dict)
     applied_surrogates: dict[str, Any] = field(default_factory=dict)
 
     def is_empty(self) -> bool:
@@ -459,7 +450,7 @@ class IORegistry:
             self.io_variables
             or self.parameters
             or self.power
-            or self.fuel
+            or self.utility_draws
             or self.relations
             or self.boundary
         )
