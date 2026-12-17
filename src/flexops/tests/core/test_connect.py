@@ -376,6 +376,7 @@ def test_connecting_the_same_ports_twice_asks_for_a_name():
         (lambda p: (p.pump.outlet, p.tank), "is neither|joins two ports"),
         (lambda p: (p.pump.outlet, p.pump.outlet), "both ends"),
         (lambda p: (p.raw, p.raw.inlet), "both resources"),
+        (lambda p: (p.pump.utility_electricity, p.tank.inlet), "different members"),
     ],
 )
 def test_connect_refuses_ends_it_cant_join(ends, match):
