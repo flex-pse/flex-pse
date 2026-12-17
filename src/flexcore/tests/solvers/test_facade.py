@@ -16,6 +16,7 @@ from flexcore.exceptions import FlexSolverError
 from flexcore.logger import DedupHandler
 from flexcore.solvers import (
     Direct,
+    ExactThenRelaxAndFix,
     ProblemClass,
     RelaxAndFix,
     SolverFacade,
@@ -105,6 +106,8 @@ def test_minlp_routes_to_scip_when_available(monkeypatch):
     chosen = get_solver(problem_class=ProblemClass.MINLP)
     assert chosen.name == "scip"
     assert chosen.problem_class is ProblemClass.MINLP
+    assert chosen.strategy == ExactThenRelaxAndFix()
+    assert get_solver(problem_class=ProblemClass.MILP).strategy == Direct()
 
 
 @pytest.mark.unit
@@ -257,4 +260,47 @@ def test_rounds_use_a_solver_for_the_relaxation(monkeypatch):
     minlp = get_solver(problem_class=ProblemClass.MINLP, strategy=rounds)
     assert (minlp.name, minlp.strategy) == ("ipopt", rounds)
     assert get_solver(problem_class=ProblemClass.MILP, strategy=rounds).name == "highs"
-    assert get_solver(problem_class=ProblemClass.MINLP).strategy == Direct()
+    assert (
+        get_solver(problem_class=ProblemClass.MINLP).strategy == ExactThenRelaxAndFix()
+    )
+
+
+@pytest.mark.component  # unit tier blocks SolverFacade.solve; no real solver runs
+def test_a_step_time_limit_caps_the_solve_limit(monkeypatch):
+    """A strategy's per-step limit is used when it is shorter than what's left."""
+    from types import SimpleNamespace
+
+    seen = []
+
+    def options(name, settings, mip_gap, remaining, native):
+        seen.append(remaining)
+        return {}
+
+    fake = SimpleNamespace(
+        solve=lambda *args, **kwargs: SimpleNamespace(
+            solver=SimpleNamespace(
+                termination_condition=pyo.TerminationCondition.optimal
+            ),
+            solution=[],
+        )
+    )
+    monkeypatch.setattr(facade, "solver_options", options)
+    monkeypatch.setattr(facade, "_pyomo_solver", lambda name, warm=False: fake)
+    monkeypatch.setattr(
+        facade, "available_solvers", lambda: {"scip": {ProblemClass.MINLP}}
+    )
+
+    class TwoSteps:
+        def solve(self, model, problem_class, run_step, warmstart):
+            run_step(problem_class, "capped", False, time_limit=5.0)
+            return run_step(problem_class, "rest", False)
+
+    m = pyo.ConcreteModel()
+    m.x = pyo.Var()
+    m.o = pyo.Objective(expr=m.x)
+    solver = SolverFacade(
+        name="scip", problem_class=ProblemClass.MINLP, strategy=TwoSteps()
+    )
+    solver.solve(m, time_limit=100.0)
+    assert seen[0] == 5.0
+    assert 99.0 < seen[1] <= 100.0

@@ -2,9 +2,11 @@
 
 ``get_solver`` picks the best available solver for a problem class and errors
 loudly when none qualifies. MINLP routes to SCIP (the default open-source MINLP
-solver) when installed. With no MINLP-capable solver but an NLP solver, it warns
-and solves by ``RelaxAndFix(rounds=True)``, which returns an integer-feasible
-schedule or a failure, never a relaxed one; with neither it is an error.
+solver) when installed, and by default solves by ``ExactThenRelaxAndFix``: SCIP
+for up to five minutes, then relax-and-fix if SCIP has no proof by then. With no
+MINLP-capable solver but an NLP solver, it warns and solves by
+``RelaxAndFix(rounds=True)``, which returns an integer-feasible schedule or a
+failure, never a relaxed one; with neither it is an error.
 
 IPOPT is bound to idaes's HSL-built binary (``idaes.bin_directory/ipopt``, whose
 linear solver is set to ``ma57``) when idaes is importable, rather than the
@@ -36,6 +38,7 @@ from flexcore.solvers.registry import (
 from flexcore.solvers.strategies import (
     RELAXED_CLASS,
     Direct,
+    ExactThenRelaxAndFix,
     RelaxAndFix,
     SolveReport,
     SolveStrategy,
@@ -162,7 +165,11 @@ class SolverFacade:
         deadline = None if time_limit is None else time.perf_counter() + time_limit
 
         def run_step(
-            problem_class: ProblemClass, label: str, step_warmstart: bool
+            problem_class: ProblemClass,
+            label: str,
+            step_warmstart: bool,
+            *,
+            time_limit: float | None = None,
         ) -> tuple[Any, StepResult]:
             name = self.name
             if problem_class not in available_solvers().get(name, set()):
@@ -183,6 +190,11 @@ class SolverFacade:
             remaining = (
                 None if deadline is None else max(deadline - time.perf_counter(), 0.0)
             )
+            if time_limit is not None:
+                # a strategy can cap one step within the solve's own limit
+                remaining = (
+                    time_limit if remaining is None else min(remaining, time_limit)
+                )
             native = solver_options(
                 name, self.settings, mip_gap, remaining, step_options
             )
@@ -294,9 +306,14 @@ def get_solver(
     falls through to the priority list. SCIP is tried before HiGHS, so MILP
     routes to SCIP when installed (benchmark-preferred); pure LP still routes to
     HiGHS since SCIP is not LP-capable. In particular MINLP routes to SCIP (the
-    default open-source MINLP solver) when it is installed. Without one, a MINLP
-    whose strategy is unset or a :class:`RelaxAndFix` is solved by
-    ``RelaxAndFix(rounds=True)`` on an NLP solver, with a warning.
+    default open-source MINLP solver) when it is installed, and a MINLP with no
+    strategy then solves by :class:`ExactThenRelaxAndFix`: SCIP first, for at
+    most five minutes, then the relax-and-fix heuristic if SCIP hasn't proven an
+    optimum or infeasibility by then. The facade's ``last_report`` says whether a
+    heuristic produced the result (``heuristic``) and what that means
+    (``message``). Without a MINLP solver, a MINLP whose strategy is unset or a
+    :class:`RelaxAndFix` is solved by ``RelaxAndFix(rounds=True)`` on an NLP
+    solver, with a warning.
 
     Args:
         model: A Pyomo model to classify; mutually exclusive with
@@ -306,8 +323,9 @@ def get_solver(
         prefer: A solver name to try first.
         settings: The tuning settings applied to every solver call.
         strategy: How to solve, e.g. :class:`RelaxAndFix`; defaults to
-            :class:`Direct`, which with no MINLP solver must be passed explicitly
-            to make a MINLP raise rather than fall back.
+            :class:`ExactThenRelaxAndFix` for a MINLP and :class:`Direct`
+            otherwise. Pass :class:`Direct` to solve a MINLP once with no
+            fallback, or to make it raise when no MINLP solver is installed.
 
     Returns:
         A :class:`SolverFacade` bound to the chosen solver.
@@ -349,7 +367,11 @@ def get_solver(
 def _runnable_strategy(
     strategy: SolveStrategy | None, problem_class: ProblemClass
 ) -> SolveStrategy:
-    """Return ``strategy``, or relax and fix in rounds for a MINLP no solver takes.
+    """Return the strategy to solve with, filling in the default for a MINLP.
+
+    A MINLP with no strategy solves by :class:`ExactThenRelaxAndFix` when a MINLP
+    solver is installed, and by relax and fix in rounds when only an NLP solver
+    is.
 
     Args:
         strategy: The caller's strategy, or None for the default.
@@ -370,4 +392,6 @@ def _runnable_strategy(
                 "optimal."
             )
             return dataclasses.replace(strategy or RelaxAndFix(), rounds=True)
+        if strategy is None and ProblemClass.MINLP in capable:
+            return ExactThenRelaxAndFix()
     return Direct() if strategy is None else strategy

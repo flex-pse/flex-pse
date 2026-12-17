@@ -8,7 +8,10 @@ import pytest
 from flexcore.exceptions import FlexSolverError
 from flexcore.logger import DedupHandler
 from flexcore.solvers import (
+    HEURISTIC_INFEASIBLE,
+    HEURISTIC_SOLVED,
     Direct,
+    ExactThenRelaxAndFix,
     ProblemClass,
     RelaxAndFix,
     SolveReport,
@@ -400,3 +403,221 @@ def test_rounds_leave_user_fixed_binaries_alone():
     RelaxAndFix(rounds=True).solve(m, ProblemClass.MILP, runner, warmstart=False)
     assert m.b[0].fixed and m.b[0].value == 1
     assert not any(m.b[i].fixed for i in (1, 2, 3))
+
+
+# --- Heuristic labels on RelaxAndFix ------------------------------------------
+
+
+@pytest.mark.unit
+def test_relax_and_fix_labels_its_result_a_heuristic(strategies_log):
+    m = _model()
+    runner = _ScriptedRunner(
+        m, [(TC.optimal, _RELAXED, 10.0), (TC.optimal, _INTEGRAL, 11.0)]
+    )
+
+    _, report = RelaxAndFix().solve(m, ProblemClass.MILP, runner, False)
+
+    assert report.heuristic is True
+    assert report.message.startswith(HEURISTIC_SOLVED)
+    assert "within 9.09% of the relaxation's bound" in report.message
+    assert any(HEURISTIC_SOLVED in r.getMessage() for r in strategies_log.records)
+
+
+@pytest.mark.unit
+def test_an_infeasible_lp_relaxation_is_a_proof_not_a_heuristic_verdict():
+    m = _model()
+    runner = _ScriptedRunner(m, [(TC.infeasible, None, None)])
+
+    _, report = RelaxAndFix().solve(m, ProblemClass.MILP, runner, False)
+
+    assert report.heuristic is False
+    assert "The model is infeasible" in report.message
+
+
+@pytest.mark.unit
+def test_rounds_that_find_nothing_say_the_model_may_be_feasible():
+    m = _model()
+    script = [(TC.optimal, {0: 0.5, 1: 0.5, 2: 0.5, 3: 0.5}, 1.0)]
+    runner = _ScriptedRunner(m, script + [(TC.infeasible, None, None)])
+
+    _, report = RelaxAndFix(rounds=True).solve(m, ProblemClass.MINLP, runner, False)
+
+    assert report.heuristic is True
+    assert report.message == HEURISTIC_INFEASIBLE
+
+
+@pytest.mark.unit
+def test_rounds_label_a_solution_a_heuristic():
+    m = _model()
+    runner = _ScriptedRunner(m, [(TC.optimal, _INTEGRAL, 10.0), (TC.optimal, {}, 11.0)])
+
+    _, report = RelaxAndFix(rounds=True).solve(m, ProblemClass.MINLP, runner, False)
+
+    assert report.heuristic is True
+    assert report.message == HEURISTIC_SOLVED  # no bound from a local NLP solver
+
+
+# --- ExactThenRelaxAndFix: SCIP first, the heuristic past its time limit -----
+
+
+class _LimitedRunner(_ScriptedRunner):
+    """A scripted runner that also records each step's time limit."""
+
+    def __call__(self, problem_class, label, warmstart, *, time_limit=None):
+        results, step = super().__call__(problem_class, label, warmstart)
+        self.calls[-1]["time_limit"] = time_limit
+        return results, step
+
+
+_STRATEGY = ExactThenRelaxAndFix(exact_time_limit=60.0)
+
+
+@pytest.mark.unit
+def test_cascade_stops_when_scip_proves_an_optimum():
+    m = _model()
+    runner = _LimitedRunner(m, [(TC.optimal, _INTEGRAL, 5.0)])
+
+    results, report = _STRATEGY.solve(m, ProblemClass.MINLP, runner, False)
+
+    assert results == "results-1"
+    assert [c["label"] for c in runner.calls] == ["exact"]
+    assert runner.calls[0]["problem_class"] is ProblemClass.MINLP
+    assert runner.calls[0]["time_limit"] == 60.0
+    assert all(c["domains"][0] is pyo.Binary for c in runner.calls)
+    assert report.heuristic is False
+    assert "optimality" in report.message
+
+
+@pytest.mark.unit
+def test_cascade_trusts_scips_proof_of_infeasibility():
+    m = _model()
+    runner = _LimitedRunner(m, [(TC.infeasible, None, None)])
+
+    _, report = _STRATEGY.solve(m, ProblemClass.MINLP, runner, False)
+
+    assert len(runner.calls) == 1
+    assert report.heuristic is False
+    assert "proved the model infeasible" in report.message
+
+
+@pytest.mark.unit
+def test_cascade_passes_a_timed_out_model_to_the_heuristic(strategies_log):
+    m = _model()
+    runner = _LimitedRunner(
+        m,
+        [
+            (TC.maxTimeLimit, None, None),
+            (TC.optimal, _RELAXED, 10.0),
+            (TC.optimal, _INTEGRAL, 11.0),
+        ],
+    )
+
+    results, report = _STRATEGY.solve(m, ProblemClass.MINLP, runner, False)
+
+    labels = [c["label"] for c in runner.calls]
+    assert labels[0] == "exact" and labels[1] == "relaxation"
+    assert runner.calls[1]["problem_class"] is ProblemClass.NLP
+    assert runner.calls[1]["time_limit"] is None  # the rest of the solve's limit
+    assert results == "results-3"
+    assert report.heuristic is True
+    assert "hit its time limit of 60 s" in report.message
+    assert HEURISTIC_SOLVED in report.message
+    assert report.objective == 11.0
+    assert any(HEURISTIC_SOLVED in r.getMessage() for r in strategies_log.records)
+
+
+@pytest.mark.unit
+def test_cascade_says_a_heuristic_infeasible_may_be_feasible():
+    m = _model()
+    infeasible = (TC.infeasible, None, None)
+    runner = _LimitedRunner(
+        m,
+        [(TC.maxTimeLimit, None, None), (TC.optimal, _RELAXED, 10.0)]
+        + [infeasible] * 4,
+    )
+
+    _, report = _STRATEGY.solve(m, ProblemClass.MINLP, runner, False)
+
+    assert report.heuristic is True
+    assert HEURISTIC_INFEASIBLE in report.message
+    assert all(not m.b[i].fixed for i in m.b)
+
+
+@pytest.mark.unit
+def test_cascade_keeps_scips_incumbent_when_it_beats_the_heuristic():
+    m = _model()
+    better = {0: 0, 1: 0, 2: 0, 3: 1}
+    runner = _LimitedRunner(
+        m,
+        [
+            (TC.maxTimeLimit, better, 8.0),  # an incumbent, unproven
+            (TC.optimal, _RELAXED, 7.0),
+            (TC.optimal, _INTEGRAL, 11.0),  # the heuristic does worse
+        ],
+    )
+
+    results, report = _STRATEGY.solve(m, ProblemClass.MINLP, runner, False)
+
+    assert results == "results-1"
+    assert {i: m.b[i].value for i in m.b} == better
+    assert report.objective == 8.0
+    assert report.heuristic is False
+    assert "not proven optimal" in report.message
+    assert "found a worse one" in report.message
+
+
+@pytest.mark.unit
+def test_cascade_keeps_scips_incumbent_when_the_heuristic_finds_none():
+    m = _model()
+    incumbent = {0: 1, 1: 0, 2: 0, 3: 0}
+    infeasible = (TC.infeasible, None, None)
+    runner = _LimitedRunner(
+        m,
+        [(TC.maxTimeLimit, incumbent, 9.0), (TC.optimal, _RELAXED, 7.0)]
+        + [infeasible] * 4,
+    )
+
+    _, report = _STRATEGY.solve(m, ProblemClass.MINLP, runner, False)
+
+    assert {i: m.b[i].value for i in m.b} == incumbent
+    assert report.objective == 9.0
+    assert "found none" in report.message
+
+
+@pytest.mark.unit
+def test_cascade_takes_the_heuristic_when_it_beats_scips_incumbent():
+    m = _model()
+    runner = _LimitedRunner(
+        m,
+        [
+            (TC.maxTimeLimit, {0: 1, 1: 1, 2: 1, 3: 1}, 20.0),
+            (TC.optimal, _RELAXED, 10.0),
+            (TC.optimal, _INTEGRAL, 11.0),
+        ],
+    )
+
+    results, report = _STRATEGY.solve(m, ProblemClass.MINLP, runner, False)
+
+    assert results == "results-3"
+    assert report.objective == 11.0
+    assert report.heuristic is True
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("problem_class", [ProblemClass.MILP, ProblemClass.NLP])
+def test_cascade_solves_other_classes_once(problem_class):
+    m = _model()
+    runner = _LimitedRunner(m, [(TC.optimal, _INTEGRAL, 5.0)])
+
+    _, report = _STRATEGY.solve(m, problem_class, runner, True)
+
+    assert [c["label"] for c in runner.calls] == ["direct"]
+    assert runner.calls[0]["warmstart"] is True
+    assert report.heuristic is False
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("kwargs", [{"exact_time_limit": 0}, {"fix_tol": 0.7}])
+def test_cascade_rejects_bad_settings(kwargs):
+    with pytest.raises(ValueError):
+        ExactThenRelaxAndFix(**kwargs)
