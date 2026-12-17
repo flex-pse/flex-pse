@@ -621,3 +621,26 @@ def test_cascade_solves_other_classes_once(problem_class):
 def test_cascade_rejects_bad_settings(kwargs):
     with pytest.raises(ValueError):
         ExactThenRelaxAndFix(**kwargs)
+
+
+@pytest.mark.unit
+def test_cascade_compares_incumbents_by_the_objective_sense():
+    """For a maximize objective the larger value wins, and an unproven stop is named."""
+    m = _model()
+    m.obj.sense = pyo.maximize
+    incumbent = {0: 1, 1: 1, 2: 1, 3: 1}
+    runner = _LimitedRunner(
+        m,
+        [
+            (TC.other, incumbent, 20.0),  # stopped without a proof
+            (TC.optimal, _RELAXED, 25.0),
+            (TC.optimal, _INTEGRAL, 11.0),  # worse when maximizing
+        ],
+    )
+
+    results, report = _STRATEGY.solve(m, ProblemClass.MINLP, runner, False)
+
+    assert results == "results-1"
+    assert {i: m.b[i].value for i in m.b} == incumbent
+    assert "stopped without a proof" in report.message
+    assert "found a worse one" in report.message
