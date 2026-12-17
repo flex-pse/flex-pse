@@ -55,8 +55,8 @@ def _plant(n: int = 2):
     p.treated = Resource(property_package=m.properties)
     p.well = Feed(property_package=m.properties)
     p.sink = Product(property_package=m.properties)
-    p.from_well = Arc(source=p.well.outlet_a, destination=p.raw.inlet)
-    p.to_sink = Arc(source=p.treated.outlet, destination=p.sink.inlet_a)
+    p.well.outlet_a.connect_to(p.raw.inlet)
+    p.treated.outlet.connect_to(p.sink.inlet_a)
     return m
 
 
@@ -64,11 +64,9 @@ def _two_unit_task(m, name):
     """Add two pumps in series between ``raw`` and ``treated``, grouped in a Task."""
     p = m.plant
     first, second = _pump(m, p, f"{name}_first"), _pump(m, p, f"{name}_second")
-    p.add_component(f"{name}_link", Arc(source=first.outlet, destination=second.inlet))
-    p.add_component(f"{name}_in", Arc(source=p.raw.outlet, destination=first.inlet))
-    p.add_component(
-        f"{name}_out", Arc(source=second.outlet, destination=p.treated.inlet)
-    )
+    first.outlet.connect_to(second.inlet, name=f"{name}_link")
+    first.inlet.connect_to(p.raw, name=f"{name}_in")
+    second.outlet.connect_to(p.treated, name=f"{name}_out")
     p.add_component(name, Task(units=[first, second]))
     return p.find_component(name)
 
@@ -77,8 +75,8 @@ def _one_unit_task(m, name):
     """Add one bare pump between ``raw`` and ``treated``, serving as a task."""
     p = m.plant
     pump = _pump(m, p, name)
-    p.add_component(f"{name}_in", Arc(source=p.raw.outlet, destination=pump.inlet))
-    p.add_component(f"{name}_out", Arc(source=pump.outlet, destination=p.treated.inlet))
+    pump.inlet.connect_to(p.raw, name=f"{name}_in")
+    pump.outlet.connect_to(p.treated, name=f"{name}_out")
     return pump
 
 
@@ -89,13 +87,9 @@ def _nested_task(m, name):
     task = p.find_component(name)
     for unit in ("first", "second"):
         _pump(m, task, unit)
-    task.link = Arc(source=task.first.outlet, destination=task.second.inlet)
-    p.add_component(
-        f"{name}_in", Arc(source=p.raw.outlet, destination=task.first.inlet)
-    )
-    p.add_component(
-        f"{name}_out", Arc(source=task.second.outlet, destination=p.treated.inlet)
-    )
+    task.first.outlet.connect_to(task.second.inlet, name="link")
+    task.first.inlet.connect_to(p.raw, name=f"{name}_in")
+    task.second.outlet.connect_to(p.treated, name=f"{name}_out")
     return task
 
 
@@ -434,8 +428,8 @@ def test_a_task_on_other_resources_presents_different_connections():
     m.plant.other = Resource(property_package=m.properties)
     single = _one_unit_task(m, "single")
     moved = _pump(m, m.plant, "moved")
-    m.plant.moved_in = Arc(source=m.plant.other.outlet, destination=moved.inlet)
-    m.plant.moved_out = Arc(source=moved.outlet, destination=m.plant.treated.inlet)
+    m.plant.other.outlet.connect_to(moved.inlet)
+    moved.outlet.connect_to(m.plant.treated.inlet)
 
     graph = resource_graph(m.plant)
 
@@ -461,9 +455,9 @@ def test_a_mixed_flowsheet_builds_without_being_validated():
     m = _plant()
     _one_unit_task(m, "single")  # gives raw and treated both sides
     first, second = _pump(m, m.plant, "first"), _pump(m, m.plant, "second")
-    m.plant.link = Arc(source=first.outlet, destination=second.inlet)
-    m.plant.into_first = Arc(source=m.plant.raw.outlet, destination=first.inlet)
-    m.plant.out_second = Arc(source=second.outlet, destination=m.plant.treated.inlet)
+    first.outlet.connect_to(second.inlet, name="link")
+    m.plant.raw.outlet.connect_to(first.inlet, name="into_first")
+    second.outlet.connect_to(m.plant.treated.inlet, name="out_second")
     pyo.TransformationFactory("network.expand_arcs").apply_to(m)
 
     assert getattr(m, "rtn_validated", False) is False
@@ -485,7 +479,7 @@ def test_an_arc_between_resources_fails_and_names_a_task_as_the_fix():
 def test_an_arc_between_ungrouped_units_fails():
     m = _plant()
     first, second = _pump(m, m.plant, "first"), _pump(m, m.plant, "second")
-    m.plant.link = Arc(source=first.outlet, destination=second.inlet)
+    first.outlet.connect_to(second.inlet, name="link")
 
     with pytest.raises(FlexConfigError, match=r"plant\.link.*group"):
         validate_rtn(m)
@@ -495,7 +489,7 @@ def test_an_arc_between_ungrouped_units_fails():
 def test_an_arc_between_tasks_fails():
     m = _plant()
     a, b = _two_unit_task(m, "a"), _two_unit_task(m, "b")
-    m.plant.a_to_b = Arc(source=a.units[1].outlet, destination=b.units[0].inlet)
+    a.units[1].outlet.connect_to(b.units[0].inlet, name="a_to_b")
 
     with pytest.raises(FlexConfigError, match=r"directly through 'plant\.a_to_b'"):
         validate_rtn(m)
@@ -506,7 +500,7 @@ def test_an_arc_from_a_task_to_a_bare_unit_fails():
     m = _plant()
     task = _two_unit_task(m, "task")
     bare = _pump(m, m.plant, "bare")
-    m.plant.out = Arc(source=task.units[1].outlet, destination=bare.inlet)
+    task.units[1].outlet.connect_to(bare.inlet, name="out")
 
     with pytest.raises(FlexConfigError, match=r"plant\.out"):
         validate_rtn(m)
@@ -531,9 +525,9 @@ def test_validation_still_sees_arcs_after_expansion():
     m = _plant()
     _one_unit_task(m, "single")  # gives raw and treated both sides
     first, second = _pump(m, m.plant, "first"), _pump(m, m.plant, "second")
-    m.plant.link = Arc(source=first.outlet, destination=second.inlet)
-    m.plant.into_first = Arc(source=m.plant.raw.outlet, destination=first.inlet)
-    m.plant.out_second = Arc(source=second.outlet, destination=m.plant.treated.inlet)
+    first.outlet.connect_to(second.inlet, name="link")
+    m.plant.raw.outlet.connect_to(first.inlet, name="into_first")
+    second.outlet.connect_to(m.plant.treated.inlet, name="out_second")
     pyo.TransformationFactory("network.expand_arcs").apply_to(m)
 
     with pytest.raises(FlexConfigError, match=r"plant\.link"):
@@ -561,9 +555,7 @@ def test_a_feed_that_names_its_resource_is_flagged():
     m = _plant()
     _one_unit_task(m, "single")
     m.plant.spare = Feed(property_package=m.properties, resource_name="water")
-    m.plant.from_spare = Arc(
-        source=m.plant.spare.outlet_a, destination=m.plant.raw.inlet
-    )
+    m.plant.spare.outlet_a.connect_to(m.plant.raw.inlet)
 
     with pytest.raises(FlexConfigError, match=r"plant\.spare.*resource_name"):
         validate_rtn(m)
@@ -574,7 +566,7 @@ def test_a_feed_straight_into_a_unit_is_not_a_task_of_the_network():
     m = _plant()
     pump = _pump(m, m.plant, "pump")
     m.plant.spare = Feed(property_package=m.properties)
-    m.plant.direct = Arc(source=m.plant.spare.outlet_a, destination=pump.inlet)
+    m.plant.spare.outlet_a.connect_to(pump.inlet, name="direct")
 
     with pytest.raises(FlexConfigError, match=r"plant\.direct"):
         validate_rtn(m)
@@ -587,7 +579,7 @@ def test_validation_checks_the_model_as_it_is_when_called():
     _one_unit_task(m, "single")
     validate_rtn(m)
     first, second = _pump(m, m.plant, "first"), _pump(m, m.plant, "second")
-    m.plant.link = Arc(source=first.outlet, destination=second.inlet)
+    first.outlet.connect_to(second.inlet, name="link")
 
     with pytest.raises(FlexConfigError, match=r"plant\.link"):
         validate_rtn(m)

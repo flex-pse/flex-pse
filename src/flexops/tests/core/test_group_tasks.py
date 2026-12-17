@@ -40,9 +40,9 @@ def _chain():
     pump = _pump(m, p, "pump")
     p.tank = Tank(property_package=m.properties)
     p.sink = Product(property_package=m.properties)
-    p.a1 = Arc(source=p.feed.outlet_a, destination=pump.inlet)
-    p.a2 = Arc(source=pump.outlet, destination=p.tank.inlet)
-    p.a3 = Arc(source=p.tank.outlet, destination=p.sink.inlet_a)
+    p.feed.outlet_a.connect_to(pump.inlet, name="a1")
+    pump.outlet.connect_to(p.tank.inlet, name="a2")
+    p.tank.outlet.connect_to(p.sink.inlet_a, name="a3")
     return m
 
 
@@ -52,8 +52,8 @@ def _pure_rtn():
     p.node = Resource(property_package=m.properties)
     p.feed = Feed(property_package=m.properties)
     p.sink = Product(property_package=m.properties)
-    p.a1 = Arc(source=p.feed.outlet_a, destination=p.node.inlet)
-    p.a2 = Arc(source=p.node.outlet, destination=p.sink.inlet_a)
+    p.feed.outlet_a.connect_to(p.node.inlet, name="a1")
+    p.node.outlet.connect_to(p.sink.inlet_a, name="a2")
     return m
 
 
@@ -88,8 +88,8 @@ def test_direct_arcs_gives_two_groups_for_two_separate_pairs():
     m = dummy_time_block(2)
     p = m.plant = PlantBlock(time_block=m.time_block)
     a, b, c, d = (_pump(m, p, name) for name in "abcd")
-    p.ab = Arc(source=a.outlet, destination=b.inlet)
-    p.cd = Arc(source=c.outlet, destination=d.inlet)
+    a.outlet.connect_to(b.inlet, name="ab")
+    c.outlet.connect_to(d.inlet, name="cd")
 
     assert _names(direct_arcs(m)) == [["plant.ab"], ["plant.cd"]]
 
@@ -108,7 +108,7 @@ def test_direct_arcs_joins_a_fan_in_into_one_group():
     m = _chain()
     p = m.plant
     p.feed2 = Feed(property_package=m.properties)
-    p.fan = Arc(source=p.feed2.outlet_a, destination=p.pump.inlet)
+    p.feed2.outlet_a.connect_to(p.pump.inlet, name="fan")
 
     groups = _names(direct_arcs(m))
 
@@ -169,7 +169,7 @@ def _two_plants():
     m.net.a = PlantBlock(time_block=m.time_block)
     m.net.b = PlantBlock(time_block=m.time_block)
     first, second = _pump(m, m.net.a, "pump"), _pump(m, m.net.b, "pump")
-    m.net.link = Arc(source=first.outlet, destination=second.inlet)
+    first.outlet.connect_to(second.inlet, name="link")
     return m
 
 
@@ -192,9 +192,9 @@ def test_group_tasks_refuses_a_group_joining_two_existing_tasks_first():
     c, d = _pump(m, p, "c"), _pump(m, p, "d")
     p.t1 = Task(units=[a, b])
     p.t2 = Task(units=[c, d])
-    p.cross = Arc(source=b.outlet, destination=c.inlet)
+    b.outlet.connect_to(c.inlet)
     e, f = _pump(m, p, "e"), _pump(m, p, "f")
-    p.fresh = Arc(source=e.outlet, destination=f.inlet)
+    e.outlet.connect_to(f.inlet)
 
     with pytest.raises(FlexConfigError, match="different tasks"):
         group_tasks(m)
@@ -210,7 +210,7 @@ def test_group_tasks_adds_an_underscore_on_a_name_clash():
     m = dummy_time_block(2)
     p = m.plant = PlantBlock(time_block=m.time_block)
     a, b = _pump(m, p, "a"), _pump(m, p, "b")
-    p.link = Arc(source=a.outlet, destination=b.inlet)
+    a.outlet.connect_to(b.inlet, name="link")
     p.a_b = Tank(property_package=m.properties)
 
     (task,) = group_tasks(m)
@@ -231,9 +231,9 @@ def _tank_pump_model():
     )
     p.pump = _pump(m, p, "pump")
     p.sink = Product(property_package=m.properties)
-    p.in_tank = Arc(source=p.well.outlet_a, destination=p.tank.inlet)
-    p.t_to_p = Arc(source=p.tank.outlet, destination=p.pump.inlet)
-    p.out = Arc(source=p.pump.outlet, destination=p.sink.inlet_a)
+    p.well.outlet_a.connect_to(p.tank.inlet)
+    p.tank.outlet.connect_to(p.pump.inlet)
+    p.pump.outlet.connect_to(p.sink.inlet_a)
     return m
 
 
@@ -303,7 +303,7 @@ def test_a_task_from_an_indexed_member_has_a_plain_name():
     p = m.plant = PlantBlock(time_block=m.time_block)
     p.pumps = Pump([1, 2], property_package=m.properties, energy_intensity=INTENSITY)
     p.tank = Tank(property_package=m.properties)
-    p.link = Arc(source=p.pumps[1].outlet, destination=p.tank.inlet)
+    p.pumps[1].outlet.connect_to(p.tank.inlet, name="link")
 
     (task,) = group_tasks(m)
 
@@ -325,7 +325,7 @@ def test_connect_utilities_leaves_members_wired_by_hand_alone():
     p = m.plant = PlantBlock(time_block=m.time_block)
     p.pumps = Pump([1, 2], property_package=m.properties, energy_intensity=INTENSITY)
     p.east = Resource(property_package=utility_package(m, "electricity"))
-    p.hand = Arc(source=p.east.connection, destination=p.pumps[1].utility_electricity)
+    p.east.connection.connect_to(p.pumps[1].utility_electricity)
 
     connect_utilities(p)
 
@@ -354,7 +354,7 @@ def test_group_tasks_validates_after_grouping_and_keeps_the_task():
     p = m.plant = PlantBlock(time_block=m.time_block)
     p.feed = Feed(property_package=m.properties, resource_name="water")
     pump = _pump(m, p, "pump")
-    p.link = Arc(source=p.feed.outlet_a, destination=pump.inlet)
+    p.feed.outlet_a.connect_to(pump.inlet, name="link")
 
     with pytest.raises(FlexConfigError, match="resource_name") as excinfo:
         group_tasks(m)

@@ -11,7 +11,6 @@ from pathlib import Path
 import pyomo.environ as pyo
 import pytest
 from pyomo.environ import units as pyunits
-from pyomo.network import Arc
 from pyomo.opt import assert_optimal_termination
 
 from flexcore.config.io import dump_spec, load_spec
@@ -67,7 +66,7 @@ def _hand_built() -> pyo.ConcreteModel:
     m.demo.battery = BatteryModel(
         energy_capacity=10.0 * pyunits.kWh, costing_package=m.costing
     )
-    m.demo.arc_0 = Arc(source=m.demo.tank.outlet, destination=m.demo.surrogate.inlet)
+    m.demo.tank.outlet.connect_to(m.demo.surrogate.inlet)
     add_grid(m.demo)
     m.costing.cost_process()
     m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)

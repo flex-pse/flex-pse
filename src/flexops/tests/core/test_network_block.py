@@ -7,7 +7,6 @@ import pytest
 from idaes.core import declare_process_block_class
 from pyomo.common.config import ConfigValue
 from pyomo.environ import units as pyunits
-from pyomo.network import Arc
 from pyomo.repn import generate_standard_repn
 from pyomo.util.calc_var_value import calculate_variable_from_constraint
 
@@ -62,10 +61,7 @@ def _network(n: int = 3, gas: bool = False):
             plant.gen = DummyFuelUnit(fuel_name="natural_gas")
         add_grid(plant, fuels=("natural_gas",) if gas else (), expand=False)
     # An inter-plant connection between the two plants' unit ports.
-    m.network.plant_a_to_b = Arc(
-        source=m.network.plant_a.surrogate.outlet,
-        destination=m.network.plant_b.surrogate.inlet,
-    )
+    m.network.plant_a.surrogate.outlet.connect_to(m.network.plant_b.surrogate.inlet)
     m.network._build_aggregates()
     for name, kw in _POWER_KW.items():
         plant = m.network.find_component(name)

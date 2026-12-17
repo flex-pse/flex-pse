@@ -8,7 +8,6 @@ in for one here.
 import pyomo.environ as pyo
 import pytest
 from pyomo.environ import units as pyunits
-from pyomo.network import Arc
 
 from flexcore.exceptions import FlexConfigError
 from flexops.logic import add_startup_shutdown, add_status, register_parallel_group
@@ -37,9 +36,7 @@ def _plant_pump_and_ro_trains(n: int = 4):
         m.plant.add_component(f"ro{i}", ReverseOsmosis(property_package=m.properties))
     for i in range(3):
         ro = m.plant.component(f"ro{i}")
-        m.plant.add_component(
-            f"pump_to_ro{i}", Arc(source=m.plant.pump.outlet, destination=ro.inlet)
-        )
+        m.plant.pump.outlet.connect_to(ro.inlet)
     pyo.TransformationFactory("network.expand_arcs").apply_to(m)
     return m
 
