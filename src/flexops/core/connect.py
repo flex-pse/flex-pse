@@ -314,10 +314,7 @@ def _node_ends(source, destination, nodes, resource_class):
         (destination, source) if nodes[0] is not None else (source, destination)
     )
     coeff = _port_coeff(unit_port)
-    # a utility resource has one port, its connection, in place of an outlet
-    outlet = node.component("connection")
-    if outlet is None:
-        outlet = node.component("outlet")
+    outlet = resource_supply(node)
     inlet = node.component("inlet")
     if isinstance(given, resource_class):
         if coeff is None:
@@ -347,15 +344,53 @@ def _node_ends(source, destination, nodes, resource_class):
             FlexConnectionWarning,
             stacklevel=4,
         )
+    return (*resource_ends(unit_port, node, draws=draws), unit_port, node)
+
+
+def resource_supply(node):
+    """Return the port a resource supplies from.
+
+    A utility resource has one port, its ``connection``, in place of an outlet.
+
+    Args:
+        node: The resource.
+
+    Returns:
+        The resource's ``connection`` if it has one, else its ``outlet``.
+    """
+    port = node.component("connection")
+    return node.component("outlet") if port is None else port
+
+
+def resource_ends(unit_port, node, *, draws: bool):
+    """Return the source and destination of an arc between a port and a resource.
+
+    The one rule for which way such an arc runs: a port that draws connects from
+    the resource's supply (:func:`resource_supply`), and any other port to its
+    ``inlet``. :func:`connect`, the spec build, :func:`connect_utilities` and
+    :func:`add_task_ports` all use it.
+
+    Args:
+        unit_port: The unit's or task's port.
+        node: The resource.
+        draws: Whether the port takes from the resource.
+
+    Returns:
+        The arc's source and destination ports.
+
+    Raises:
+        FlexConfigError: If the port feeds a utility resource, which has no inlet.
+    """
     if draws:
-        return outlet, unit_port, unit_port, node
+        return resource_supply(node), unit_port
+    inlet = node.component("inlet")
     if inlet is None:
         raise FlexConfigError(
             f"{node.name!r} is a utility resource: units draw it through its "
             f"connection, so {unit_port.name!r} can't feed it.",
             field="destination",
         )
-    return unit_port, inlet, unit_port, node
+    return unit_port, inlet
 
 
 def _warn_if_reversed(source, destination) -> None:

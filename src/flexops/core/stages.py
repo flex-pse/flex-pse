@@ -28,7 +28,7 @@ from flexcore.config.spec import (
 )
 from flexcore.exceptions import FlexConfigError
 from flexops import logic
-from flexops.core.connect import claim_arc_name, derive_arc_name
+from flexops.core.connect import claim_arc_name, derive_arc_name, resource_ends
 from flexops.core.extensions import resolve_extension
 from flexops.core.fixing import FixReport, apply_state
 from flexops.core.network_block import NetworkBlock
@@ -805,11 +805,8 @@ def _build_node_connection(
                 field="port",
                 value=conn.port,
             )
-        if coeffs[conn.port] < 0:
-            utility = node.component("connection")
-            source = node.outlet if utility is None else utility
-            return {"source": source, "destination": port}
-        return {"source": port, "destination": node.inlet}
+        source, destination = resource_ends(port, node, draws=coeffs[conn.port] < 0)
+        return {"source": source, "destination": destination}
 
     if unit.is_indexed():
         arc = Arc(unit.index_set(), rule=lambda _, i: ends(unit[i]), doc=conn.doc)
