@@ -11,7 +11,6 @@ import warnings
 import pyomo.environ as pyo
 import pytest
 from pyomo.environ import units as pyunits
-from pyomo.network import Arc
 
 from flexcore import nomenclature as nm
 from flexcore.exceptions import FlexConfigError
@@ -250,8 +249,8 @@ def test_biogas_made_on_site_is_a_stream_and_is_never_billed():
     p.electricity = Resource(property_package=utility_package(m, "electricity"))
     p.grid = GridConnection()  # the model prices electricity, so it needs a meter
     connect_utilities(p)
-    p.supply = Arc(source=p.digester.outlet_a, destination=p.biogas.inlet)
-    p.burn = Arc(source=p.biogas.outlet, destination=p.boiler.inlet_a)
+    p.digester.outlet_a.connect_to(p.biogas.inlet)
+    p.biogas.outlet.connect_to(p.boiler.inlet_a)
     for t in m.time_block.time_index:
         p.digester.withdrawal[t].fix(10.0)
 
@@ -309,9 +308,7 @@ def test_a_sub_block_that_draws_nothing_needs_no_connection():
     m.plant.storage = pyo.Block()
     m.plant.storage.first = Tank(property_package=m.properties)
     m.plant.storage.second = Tank(property_package=m.properties)
-    m.plant.storage.link = Arc(
-        source=m.plant.storage.first.outlet, destination=m.plant.storage.second.inlet
-    )
+    m.plant.storage.first.outlet.connect_to(m.plant.storage.second.inlet)
 
     verify_resources(m)
 
@@ -438,8 +435,7 @@ def test_two_buses_each_balance_on_their_own_meter_and_the_bill_is_the_sum():
         meter = GridConnection()
         p.add_component(f"grid_{bus}", meter)
         for unit in (load, meter):
-            arc = Arc(source=node.connection, destination=unit.utility_electricity)
-            p.add_component(f"{unit.local_name}_on_{bus}", arc)
+            unit.utility_electricity.connect_to(node)
 
     _finish(m)
 

@@ -138,7 +138,7 @@ def test_connection_carries_port_destination_name_and_doc():
     m.p.pump = fo.ConstantEnergyIntensityModel(
         property_package=m.properties, energy_intensity=INTENSITY
     )
-    m.p.feed = Arc(source=m.p.tank.outlet, destination=m.p.pump.inlet, doc="Feed line.")
+    m.p.tank.outlet.connect_to(m.p.pump.inlet, name="feed", doc="Feed line.")
 
     (connection,) = elements(emit_quietly(m), "unit")["p.tank"].connections
 
@@ -158,7 +158,7 @@ def test_undirected_arc_is_written_on_its_first_port():
     m.p.pump = fo.ConstantEnergyIntensityModel(
         property_package=m.properties, energy_intensity=INTENSITY
     )
-    m.p.link = Arc(ports=(m.p.tank.outlet, m.p.pump.inlet))
+    m.p.tank.outlet.connect_to(m.p.pump.inlet, directed=False)
 
     (connection,) = elements(emit_quietly(m), "unit")["p.tank"].connections
 
@@ -511,7 +511,7 @@ def test_emit_deterministic(tmp_path):
         energy_intensity=INTENSITY,
         costing_package=m.costing,
     )
-    m.p.feed = Arc(source=m.p.tank.outlet, destination=m.p.pump.inlet)
+    m.p.tank.outlet.connect_to(m.p.pump.inlet, name="feed")
 
     dump_spec(emit_quietly(m), tmp_path / "a.json")
     dump_spec(emit_quietly(m), tmp_path / "b.json")

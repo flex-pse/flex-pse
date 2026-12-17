@@ -491,7 +491,6 @@ def test_feed_is_in_the_unit_model_registry():
 @pytest.mark.needs_highs
 def test_feed_pump_product_plant_aggregates_both_boundaries():
     """A plant bracketed by a Feed and a Product totals both boundary streams."""
-    from pyomo.network import Arc
 
     from flexcore.exceptions import FlexSolverError
     from flexcore.solvers import get_solver
@@ -508,12 +507,8 @@ def test_feed_pump_product_plant_aggregates_both_boundaries():
     m.plant.potable = Product(
         property_package=m.properties, resource_name="potable_water"
     )
-    m.plant.feed_to_pump = Arc(
-        source=m.plant.raw_water.outlet_a, destination=m.plant.pump.inlet
-    )
-    m.plant.pump_to_product = Arc(
-        source=m.plant.pump.outlet, destination=m.plant.potable.inlet_a
-    )
+    m.plant.raw_water.outlet_a.connect_to(m.plant.pump.inlet)
+    m.plant.pump.outlet.connect_to(m.plant.potable.inlet_a)
     m.plant._build_aggregates()
     pyo.TransformationFactory("network.expand_arcs").apply_to(m)
 
