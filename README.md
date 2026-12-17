@@ -31,7 +31,6 @@ Build a tank feeding a treatment process, cost it against a tariff, and solve:
 ```python
 import pyomo.environ as pyo
 from pyomo.environ import units as pyunits
-from pyomo.network import Arc
 import flexops as fo
 
 m = pyo.ConcreteModel()
@@ -47,10 +46,8 @@ m.waterfacility.plant = fo.ConstantEnergyIntensityModel(
     energy_intensity=0.5 * pyunits.kWh / pyunits.m**3,
     costing_package=m.costing,
 )
-m.waterfacility.tank_to_plant = Arc(
-    source=m.waterfacility.tank.outlet, destination=m.waterfacility.plant.inlet
-)
-m.electricity_utility = fo.SimpleUtility(resource="electricity")
+m.waterfacility.tank.outlet.connect_to(m.waterfacility.plant.inlet)
+m.electricity_utility = fo.SimpleResource(resource="electricity", units="kW")
 m.waterfacility.electricity = fo.Resource(property_package=m.electricity_utility)
 m.waterfacility.grid = fo.GridConnection()
 fo.connect_utilities(m.waterfacility)
