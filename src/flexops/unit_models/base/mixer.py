@@ -84,7 +84,9 @@ _log = get_logger(__name__)
 class MixerTemperatureRule(enum.StrEnum):
     """How a :class:`Mixer` sets its outlet temperature."""
 
+    #: Every inlet's temperature equals the reference inlet's (isothermal, linear).
     EQUAL = "equal"
+    #: The outlet temperature is the inlet temperatures blended by volume.
     FLOW_WEIGHTED = "flow_weighted"
 
 
