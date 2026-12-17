@@ -23,7 +23,7 @@ from flexops import (
     emit_model,
     validate_rtn,
 )
-from flexops.core.connect import as_flex_port
+from flexops.core.connect import as_flex_port, resource_ends, resource_supply
 from flexops.core.resources import utility_of_port
 from flexops.properties.simple_resource import SimpleResource
 from flexops.testing import dummy_time_block
@@ -295,6 +295,45 @@ def test_a_utility_port_connects_to_its_resource_like_connect_utilities():
     assert arc.source is p.electricity.connection
     # connect_utilities leaves the hand-wired port alone and wires the rest
     assert [a.local_name for a in added] == ["grid_utility_electricity_to_electricity"]
+
+
+@pytest.mark.unit
+def test_resource_ends_is_the_one_rule_for_a_resource_arcs_direction():
+    m = _plain_plant()
+    p = m.p
+    p.raw = Resource(property_package=m.properties)
+    m.electricity_utility = SimpleResource(resource="electricity", units="kW")
+    p.electricity = Resource(property_package=m.electricity_utility)
+
+    assert resource_ends(p.pump.inlet, p.raw, draws=True) == (
+        p.raw.outlet,
+        p.pump.inlet,
+    )
+    assert resource_ends(p.pump.outlet, p.raw, draws=False) == (
+        p.pump.outlet,
+        p.raw.inlet,
+    )
+    # a utility resource supplies from its one port, its connection
+    assert resource_supply(p.electricity) is p.electricity.connection
+    assert resource_ends(p.pump.utility_electricity, p.electricity, draws=True) == (
+        p.electricity.connection,
+        p.pump.utility_electricity,
+    )
+    with pytest.raises(FlexConfigError, match="can't feed it"):
+        resource_ends(p.pump.outlet, p.electricity, draws=False)
+
+
+@pytest.mark.unit
+def test_a_spec_feeding_a_utility_resource_names_the_problem():
+    """The spec build shares resource_ends, so this is no longer an AttributeError."""
+    elements = [
+        {"kind": "plant", "name": "p"},
+        *grid_elements("p"),
+        pump("p.pump", connections=[{"port": "outlet", "to": "p.electricity"}]),
+    ]
+
+    with pytest.raises(FlexConfigError, match="utility resource.*can't feed it"):
+        build_model(spec_dict(*elements))
 
 
 # --- the RTN works on arcs built with connect_to --------------------------------

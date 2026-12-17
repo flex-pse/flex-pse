@@ -264,7 +264,6 @@ def test_splitter_is_in_the_unit_model_registry():
 def test_splitter_routing_is_chosen_by_the_objective():
     """Minimizing power sends the whole feed down the cheaper of two branches."""
     from pyomo.environ import units as pyunits
-    from pyomo.network import Arc
 
     from flexcore.exceptions import FlexSolverError
     from flexcore.solvers import get_solver
@@ -284,12 +283,8 @@ def test_splitter_routing_is_chosen_by_the_objective():
         property_package=m.properties,
         energy_intensity=0.9 * pyunits.kWh / pyunits.m**3,
     )
-    m.plant.arc_cheap = Arc(
-        source=m.plant.splitter.outlet_cheap, destination=m.plant.pump_cheap.inlet
-    )
-    m.plant.arc_dear = Arc(
-        source=m.plant.splitter.outlet_dear, destination=m.plant.pump_dear.inlet
-    )
+    m.plant.splitter.outlet_cheap.connect_to(m.plant.pump_cheap.inlet)
+    m.plant.splitter.outlet_dear.connect_to(m.plant.pump_dear.inlet)
     m.plant._build_aggregates()
     pyo.TransformationFactory("network.expand_arcs").apply_to(m)
 

@@ -52,11 +52,11 @@ def _plant(*, task=True, ports=False, costing=False):
         **({"costing_package": m.costing} if costing else {}),
     )
     p.tank = Tank(property_package=m.properties)
-    p.a0 = Arc(source=p.well.outlet_a, destination=p.raw.inlet)
-    p.a1 = Arc(source=p.raw.outlet, destination=p.pump.inlet)
-    p.a2 = Arc(source=p.pump.outlet, destination=p.tank.inlet)  # inside the task
-    p.a3 = Arc(source=p.tank.outlet, destination=p.clean.inlet)
-    p.a4 = Arc(source=p.clean.outlet, destination=p.sink.inlet_a)
+    p.well.outlet_a.connect_to(p.raw.inlet)
+    p.raw.outlet.connect_to(p.pump.inlet, name="a1")
+    p.pump.outlet.connect_to(p.tank.inlet, name="a2")  # inside the task
+    p.tank.outlet.connect_to(p.clean.inlet, name="a3")
+    p.clean.outlet.connect_to(p.sink.inlet_a)
     if task:
         p.treatment = Task(units=[p.pump, p.tank])
     add_grid(p, expand=False)
@@ -172,9 +172,9 @@ def test_fan_out_of_one_resource_to_two_tasks_gets_a_port_per_task():
     p.well = Feed(property_package=m.properties)
     p.x = Pump(property_package=m.properties, energy_intensity=INTENSITY)
     p.y = Pump(property_package=m.properties, energy_intensity=INTENSITY)
-    p.feed_in = Arc(source=p.well.outlet_a, destination=p.raw.inlet)
-    p.to_x = Arc(source=p.raw.outlet, destination=p.x.inlet)
-    p.to_y = Arc(source=p.raw.outlet, destination=p.y.inlet)
+    p.well.outlet_a.connect_to(p.raw.inlet, name="feed_in")
+    p.raw.outlet.connect_to(p.x.inlet)
+    p.raw.outlet.connect_to(p.y.inlet)
     p.tx, p.ty = Task(units=[p.x]), Task(units=[p.y])
 
     added = add_task_ports(m)
@@ -246,9 +246,9 @@ def test_a_unit_in_a_sub_block_or_an_indexed_member_gets_a_word_char_port_name()
     p.sub = pyo.Block()
     p.sub.pump = Pump(property_package=m.properties, energy_intensity=INTENSITY)
     p.pumps = Pump([1], property_package=m.properties, energy_intensity=INTENSITY)
-    p.feed_in = Arc(source=p.well.outlet_a, destination=p.raw.inlet)
-    p.to_sub = Arc(source=p.raw.outlet, destination=p.sub.pump.inlet)
-    p.to_idx = Arc(source=p.raw.outlet, destination=p.pumps[1].inlet)
+    p.well.outlet_a.connect_to(p.raw.inlet, name="feed_in")
+    p.raw.outlet.connect_to(p.sub.pump.inlet)
+    p.raw.outlet.connect_to(p.pumps[1].inlet)
     p.ts, p.ti = Task(units=[p.sub.pump]), Task(units=[p.pumps[1]])
 
     add_task_ports(m)

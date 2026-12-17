@@ -17,7 +17,12 @@ from pyomo.util.check_units import check_units_equivalent
 
 from flexcore import nomenclature as nm
 from flexcore.exceptions import FlexConfigError, FlexResourceWarning
-from flexops.core.connect import FlexPort, FlexPortsMixin
+from flexops.core.connect import (
+    FlexPort,
+    FlexPortsMixin,
+    derive_arc_name,
+    resource_ends,
+)
 from flexops.core.plant_block import PlantBlockData
 from flexops.core.task_block import Task, TaskData, task_of
 from flexops.core.task_block import _plant_of as _task_plant
@@ -896,7 +901,7 @@ def connect_utilities(plant) -> list:
         node = nodes[name][0]
         port_name = port.local_name
         path = component.getname(fully_qualified=True, relative_to=plant)
-        arc_name = f"{path}_{port_name}_to_{node.local_name}".replace(".", "_")
+        arc_name = derive_arc_name(path, port_name, node.local_name, "")
         if component.is_indexed():
             # members wired by hand keep their own arc; connect only the rest
             open_members = [
@@ -911,13 +916,17 @@ def connect_utilities(plant) -> list:
             )
             arc = Arc(
                 indices,
-                rule=lambda _, i, c=component, p=port_name, n=node: {
-                    "source": n.connection,
-                    "destination": c[i].component(p),
-                },
+                rule=lambda _, i, c=component, p=port_name, n=node: dict(
+                    zip(
+                        ("source", "destination"),
+                        resource_ends(c[i].component(p), n, draws=True),
+                        strict=True,
+                    )
+                ),
             )
         else:
-            arc = Arc(source=node.connection, destination=port)
+            source, destination = resource_ends(port, node, draws=True)
+            arc = Arc(source=source, destination=destination)
         plant.add_component(arc_name, arc)
         added.append(arc)
     return added
@@ -1262,20 +1271,15 @@ def add_task_ports(model, tasks=None) -> list:
                 for arc in moving:
                     node = next(p.parent_block() for p in arc.ports if p is not port)
                     _drop_arc(arc)
-                    supply = node.component("connection")
-                    ends = (
-                        {
-                            "source": node.outlet if supply is None else supply,
-                            "destination": task_port,
-                        }
-                        if into_unit
-                        else {"source": task_port, "destination": node.inlet}
+                    source, destination = resource_ends(
+                        task_port, node, draws=into_unit
                     )
                     plant.add_component(
                         _free_name(
-                            plant, f"{task.local_name}_{name}_to_{node.local_name}"
+                            plant,
+                            derive_arc_name(task.local_name, name, node.local_name, ""),
                         ),
-                        Arc(**ends),
+                        Arc(source=source, destination=destination),
                     )
                 link = (
                     {"source": task_port, "destination": port}
