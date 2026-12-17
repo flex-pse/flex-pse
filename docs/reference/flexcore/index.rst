@@ -58,9 +58,13 @@ Solve strategies
 ~~~~~~~~~~~~~~~~
 
 A facade's strategy decides how one ``solve`` call becomes solver calls. The
-default, :class:`Direct`, solves once. :class:`RelaxAndFix` is a MIP heuristic,
-opt-in except for a MINLP when no MINLP solver is installed (see :doc:`../../explanation/solve_strategies`). Every ``solve``
-leaves a :class:`SolveReport` on ``SolverFacade.last_report``.
+default, :class:`Direct`, solves once. A MINLP instead defaults to
+:class:`ExactThenRelaxAndFix` (SCIP first, then the heuristic) when a MINLP
+solver is installed, and to :class:`RelaxAndFix` in rounds when only an NLP
+solver is. :class:`RelaxAndFix` is otherwise an opt-in MIP heuristic (see
+:doc:`../../explanation/solve_strategies`). Every ``solve`` leaves a
+:class:`SolveReport` on ``SolverFacade.last_report``; its ``heuristic`` and
+``message`` say whether a heuristic produced the answer.
 
 .. code-block:: python
 
@@ -79,6 +83,13 @@ leaves a :class:`SolveReport` on ``SolverFacade.last_report``.
 
 .. autoclass:: RelaxAndFix
    :members:
+
+.. autoclass:: ExactThenRelaxAndFix
+   :members:
+
+.. autodata:: HEURISTIC_SOLVED
+
+.. autodata:: HEURISTIC_INFEASIBLE
 
 .. autoclass:: SolveStrategy
    :members:

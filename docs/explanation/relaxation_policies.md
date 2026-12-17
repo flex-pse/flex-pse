@@ -21,7 +21,11 @@ It isn't proven optimal, and the steps are on `solver.last_report`. Pass
 `strategy=Direct()` to get a `FlexSolverError` instead. With no NLP solver
 either, `get_solver` raises.
 
-When a MINLP capable solver *is* available, it gets used directly.
+When a MINLP capable solver *is* available, it gets the model first, for up to
+five minutes by default. If it hasn't proven an optimum or infeasibility by then,
+the model goes to `RelaxAndFix`, and `solver.last_report.message` says the answer
+came from a heuristic (see [Solve strategies](solve_strategies.md)). Pass
+`strategy=Direct()` to let the solver run alone.
 
 For any other class, relaxing integrality is something you ask for, never a
 default. The `RelaxAndFix` strategy (`get_solver(..., strategy=RelaxAndFix())`) solves the

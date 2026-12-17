@@ -18,7 +18,37 @@ results = solver.solve(m, mip_gap=0.002, time_limit=1800)
 print(solver.last_report.gap)
 ```
 
-The default strategy, `Direct`, solves the model once, exactly as built.
+If you pass no strategy, `get_solver` picks one from the problem class. An LP,
+MILP or NLP gets `Direct`, which solves the model once, exactly as built. A
+MINLP gets `ExactThenRelaxAndFix` when a MINLP solver such as SCIP is installed
+(described below), and relax and fix in rounds when only an NLP solver is (see
+[Fixing in rounds](#fixing-in-rounds)). Pass `strategy=Direct()` to solve a
+MINLP once with no fallback.
+
+## Exact first, then the heuristic (the MINLP default)
+
+`ExactThenRelaxAndFix(exact_time_limit=300.0, fix_tol=0.1)` hands the MINLP to
+SCIP as built, with a time limit of `exact_time_limit` seconds (`None` for no
+limit beyond the solve's own `time_limit`).
+
+- **SCIP proves an optimum.** It stops there. `last_report.heuristic` is `False`
+  and `last_report.message` says the model was solved to optimality.
+- **SCIP proves the model infeasible.** It stops there too, and the message says
+  so. That is a proof, so the heuristic is not tried.
+- **SCIP hits the time limit, or stops without a proof.** The model goes to
+  `RelaxAndFix`. If SCIP had found an incumbent, the better of the incumbent and
+  the heuristic's answer is kept, and the message says it isn't proven optimal.
+
+When the answer comes from the heuristic, `last_report.heuristic` is `True`, a
+warning is logged, and `last_report.message` starts with `HEURISTIC_SOLVED`:
+the result is feasible but may not be optimal, plus the gap to the relaxation's
+bound when one is known. When the heuristic finds nothing, the message is
+`HEURISTIC_INFEASIBLE`: the heuristic says the model is infeasible, but it may
+be feasible. Fixing binaries can cut off every feasible point, so this is not a
+proof. Try tighter variable bounds, fewer or better-scaled binaries, a
+reformulated nonlinear term, or a longer `exact_time_limit`.
+
+`RelaxAndFix` used on its own, in rounds or not, sets the same two fields.
 
 ## Relax and fix
 
@@ -62,6 +92,9 @@ It can fail where a schedule exists: if a single binary can't be fixed, the
 failing step's results are returned and the model keeps its starting values.
 Models with integer variables that aren't binary are refused. The relaxation
 only counts as a bound when it is an LP.
+An infeasible LP relaxation proves the model infeasible, so that outcome is
+reported as a proof and not a heuristic's verdict. An NLP relaxation solved by a
+local solver proves nothing either way.
 
 `get_solver` uses this on its own for a MINLP when no MINLP solver is installed,
 with a warning (see [Relaxation policies](relaxation_policies.md)).
