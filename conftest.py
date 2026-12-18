@@ -8,9 +8,9 @@ pytest_plugins = ["pytester"]
 
 TIER_MARKERS = {"unit", "component", "integration"}
 
-OPTIONAL_PACKAGES = {"torch", "cyipopt"}
+OPTIONAL_PACKAGES = {"onnx2torch", "cyipopt"}
 """``needs_<name>`` markers resolved by import rather than through the solver
-registry, so ``needs_torch``/``needs_cyipopt`` skip on a bare install."""
+registry, so ``needs_onnx2torch``/``needs_cyipopt`` skip on a bare install."""
 
 
 def _solver_availability():

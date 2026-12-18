@@ -1,7 +1,9 @@
 """Wrap an arbitrary external differentiable model as a unit's relation."""
 
 import enum
-import importlib
+import os
+import sys
+import warnings
 from abc import ABC, abstractmethod
 from typing import ClassVar
 
@@ -35,7 +37,7 @@ class ExternalModelDataKey(enum.StrEnum):
 class ExternalFramework(enum.StrEnum):
     """Which tool a driver evaluates an external model through."""
 
-    PYTORCH = "pytorch"
+    ONNX = "onnx"
 
 
 class ExternalModelDriver(ABC):
@@ -47,14 +49,14 @@ class ExternalModelDriver(ABC):
 
     framework: ClassVar[ExternalFramework]
 
-    def __init__(self, model, n_inputs: int) -> None:
-        """Store the model and its input dimension.
+    def __init__(self, model_path: str, n_inputs: int) -> None:
+        """Store the model's path and its input dimension.
 
         Args:
-            model: The fitted, callable external model.
+            model_path: Path to the fitted external model's file.
             n_inputs: Number of scalar inputs the model takes.
         """
-        self._model = model
+        self._model_path = model_path
         self._n_inputs = n_inputs
 
     @abstractmethod
@@ -86,6 +88,10 @@ def get_driver(framework: ExternalFramework | str) -> type[ExternalModelDriver]:
     Raises:
         FlexConfigError: If ``framework`` is not a known ``ExternalFramework``
             value.
+
+    Warns:
+        RuntimeWarning: On macOS, unless ``KMP_DUPLICATE_LIB_OK=TRUE`` and
+            ``OMP_NUM_THREADS=1`` are set.
     """
     try:
         ExternalFramework(framework)
@@ -96,10 +102,23 @@ def get_driver(framework: ExternalFramework | str) -> type[ExternalModelDriver]:
             field="framework",
             value=framework,
         ) from exc
-    # Local import: torch is optional and must not load with this module.
-    from flexops.surrogates.drivers.torch_driver import TorchDriver
+    # Warn before the import below: that is where the OpenMP clash aborts torch.
+    if sys.platform == "darwin" and not (
+        os.environ.get("KMP_DUPLICATE_LIB_OK") == "TRUE"
+        and os.environ.get("OMP_NUM_THREADS") == "1"
+    ):
+        warnings.warn(
+            "On macOS, torch and conda can load two OpenMP runtimes, which can "
+            "abort the torch import, crash with a segmentation fault, or hang a "
+            "derivative pass. Set KMP_DUPLICATE_LIB_OK=TRUE and OMP_NUM_THREADS=1 "
+            "before torch is imported.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+    # Local import: torch and onnx are optional and must not load with this module.
+    from flexops.surrogates.drivers.onnx_driver import OnnxDriver
 
-    return TorchDriver
+    return OnnxDriver
 
 
 class _ExternalModelGreyBox(ExternalGreyBoxModel):
@@ -203,9 +222,9 @@ class ExternalModelSurrogate(Surrogate):
             FlexConfigError: If a key is missing/unknown, a units string does
                 not parse, ``output_variables`` does not have exactly one
                 entry, ``probe_point`` or ``training_range`` is malformed,
-                ``framework`` is unknown, ``model_path`` does not resolve, the
-                resolved model fails ``check_differentiable``, or its output
-                at the start point is not finite.
+                ``framework`` is unknown, the driver can't load ``model_path``,
+                the model fails ``check_differentiable``, or its output at the
+                start point is not finite.
         """
         allowed = [str(key) for key in ExternalModelDataKey]
         required = sorted(
@@ -318,25 +337,7 @@ class ExternalModelSurrogate(Surrogate):
             self._training_range[name] = (lower, upper)
 
         driver_class = get_driver(self.data["framework"])
-
         model_path = self.data["model_path"]
-        module_name, _, attr_name = model_path.rpartition(".")
-        if not module_name:
-            raise FlexConfigError(
-                f"'model_path' {model_path!r} must be a dotted path "
-                "'module.attribute'.",
-                field="model_path",
-                value=model_path,
-            )
-        try:
-            module = importlib.import_module(module_name)
-            model = getattr(module, attr_name)
-        except (ImportError, AttributeError) as exc:
-            raise FlexConfigError(
-                f"Could not resolve 'model_path' {model_path!r}: {exc}.",
-                field="model_path",
-                value=model_path,
-            ) from exc
 
         # Start from the probe point, then the range's midpoint, then 1.0.
         midpoints = {name: sum(pair) / 2 for name, pair in self._training_range.items()}
@@ -347,7 +348,7 @@ class ExternalModelSurrogate(Surrogate):
         probe_vector = np.array(
             [self._probe_point[name] for name in inputs], dtype=float
         )
-        self._driver = driver_class(model, n_inputs=len(inputs))
+        self._driver = driver_class(model_path, n_inputs=len(inputs))
         self._driver.check_differentiable(probe_vector)
         if not np.isfinite(self._driver.evaluate(probe_vector)):
             raise FlexConfigError(

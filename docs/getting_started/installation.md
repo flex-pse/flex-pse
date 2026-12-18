@@ -33,9 +33,8 @@ needs `cyipopt` and a framework driver, both in the optional `[greybox]` extra:
 pip install "flex-pse[greybox]"
 ```
 
-`torch` (the only implemented driver today) is a large dependency; on a
-CPU-only machine, install its CPU wheel first to avoid pulling in CUDA
-libraries you don't need:
+`torch` is a large dependency; on a CPU-only machine, install its CPU wheel first
+to avoid pulling in CUDA libraries you don't need:
 
 ```bash
 pip install torch --index-url https://download.pytorch.org/whl/cpu

@@ -27,9 +27,9 @@ napoleon_google_docstring = True
 napoleon_numpy_docstring = False
 
 # The docs CI job installs [dev,docs] only, no [greybox] -- autosummary_generate
-# imports every documented module, so flexops.surrogates.drivers.torch_driver
-# would otherwise fail the build with a missing torch.
-autodoc_mock_imports = ["torch"]
+# imports every documented module, so flexops.surrogates.drivers.onnx_driver
+# would otherwise fail the build with missing torch/onnx.
+autodoc_mock_imports = ["torch", "onnx", "onnx2torch", "google.protobuf"]
 
 intersphinx_mapping = {
     "python": ("https://docs.python.org/3", None),

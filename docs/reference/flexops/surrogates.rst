@@ -92,6 +92,15 @@ Registers no coefficients, so
 
 .. autofunction:: get_driver
 
+.. currentmodule:: flexops.surrogates.drivers.onnx_driver
+
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   OnnxDriver
+   NonDifferentiableOp
+
 Not yet implemented
 --------------------
 

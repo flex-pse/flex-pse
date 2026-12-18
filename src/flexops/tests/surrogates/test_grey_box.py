@@ -6,6 +6,7 @@ torch and pin the sparse-matrix contract independently of any framework.
 
 import subprocess
 import sys
+import warnings
 
 import numpy as np
 import pyomo.environ as pyo
@@ -49,15 +50,10 @@ def _unit(has_pressure: bool = False):
     return m, m.unit
 
 
-def _dummy_model(x):
-    """A trivial, always-resolvable model for tests that stub out the driver."""
-    return float(np.sum(x))
-
-
 class _StubDriver(ExternalModelDriver):
     """Hand-written driver: fixed gradient/Hessian, no framework involved."""
 
-    framework = ExternalFramework.PYTORCH
+    framework = ExternalFramework.ONNX
 
     def evaluate(self, x):
         return float(np.sum(x))
@@ -77,47 +73,120 @@ def _adapter(n=3, probe=None):
     """Build an ``_ExternalModelGreyBox`` directly, over a stub driver."""
     input_names = [f"x{i}" for i in range(n)]
     probe = probe if probe is not None else {name: 1.0 for name in input_names}
-    driver = _StubDriver(model=_dummy_model, n_inputs=n)
+    driver = _StubDriver(model_path="stub.onnx", n_inputs=n)
     return _ExternalModelGreyBox(driver, input_names, "y", probe), driver
 
 
 _EXTERNAL_MODEL_DATA = {
-    "framework": "pytorch",
-    "model_path": f"{__name__}._dummy_model",
+    "framework": "onnx",
+    "model_path": "stub.onnx",
     "input_variables": {"flow_out": "m^3/hr"},
     "output_variables": {"power_electrical": "kW"},
 }
+
+
+def _onnx_data(path, **extra):
+    """Surrogate data for a one-input ONNX model saved at ``path``."""
+    return {
+        "framework": "onnx",
+        "model_path": path,
+        "input_variables": {"x": "dimensionless"},
+        "output_variables": {"y": "dimensionless"},
+        **extra,
+    }
+
+
+def _cube(onnx_file):
+    """An ONNX graph computing ``x ** 3``."""
+    from onnx import helper
+
+    return onnx_file(
+        [helper.make_node("Pow", ["x", "three"], ["y"])],
+        initializers={"three": np.array(3.0)},
+    )
+
+
+def _linear(onnx_file):
+    """An ONNX graph computing ``2 * x + 1``."""
+    from onnx import helper
+
+    return onnx_file(
+        [
+            helper.make_node("Mul", ["x", "two"], ["twice"]),
+            helper.make_node("Add", ["twice", "one"], ["y"]),
+        ],
+        initializers={"two": np.array(2.0), "one": np.array(1.0)},
+    )
 
 
 # -- framework/driver registry (no framework, no solver) ---------------------
 
 
 @pytest.mark.unit
-@pytest.mark.needs_torch
-def test_get_driver_resolves_pytorch():
+@pytest.mark.needs_onnx2torch
+def test_get_driver_resolves_onnx():
     """The implemented framework resolves to its driver class."""
-    from flexops.surrogates.drivers.torch_driver import TorchDriver
+    from flexops.surrogates.drivers.onnx_driver import OnnxDriver
 
-    assert get_driver(ExternalFramework.PYTORCH) is TorchDriver
-    assert get_driver("pytorch") is TorchDriver
+    assert get_driver(ExternalFramework.ONNX) is OnnxDriver
+    assert get_driver("onnx") is OnnxDriver
+
+
+def _set_platform(monkeypatch, platform, **env):
+    """Pretend to run on ``platform`` with only the given OpenMP variables set."""
+    # Import first: torch reads the OpenMP variables when it loads.
+    import flexops.surrogates.drivers.onnx_driver  # noqa: F401
+
+    monkeypatch.setattr(sys, "platform", platform)
+    for name in ("KMP_DUPLICATE_LIB_OK", "OMP_NUM_THREADS"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+
+@pytest.mark.unit
+@pytest.mark.needs_onnx2torch
+def test_get_driver_warns_on_macos_without_openmp_settings(monkeypatch):
+    _set_platform(monkeypatch, "darwin")
+
+    with pytest.warns(RuntimeWarning, match="OMP_NUM_THREADS=1"):
+        get_driver("onnx")
+
+
+@pytest.mark.unit
+@pytest.mark.needs_onnx2torch
+@pytest.mark.parametrize(
+    ("platform", "env"),
+    [
+        ("darwin", {"KMP_DUPLICATE_LIB_OK": "TRUE", "OMP_NUM_THREADS": "1"}),
+        ("linux", {}),
+    ],
+)
+def test_get_driver_is_silent_when_openmp_is_safe(monkeypatch, platform, env):
+    _set_platform(monkeypatch, platform, **env)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        get_driver("onnx")
 
 
 @pytest.mark.unit
 def test_get_driver_unknown_framework_raises_config_error():
     """An unknown framework name raises FlexConfigError listing known values."""
-    with pytest.raises(FlexConfigError, match="pytorch"):
+    with pytest.raises(FlexConfigError, match="onnx"):
         get_driver("not_a_real_framework")
 
 
 @pytest.mark.unit
-def test_importing_flexops_surrogates_does_not_import_torch():
-    """A bare install imports flexops.surrogates with no torch import."""
+def test_importing_flexops_surrogates_does_not_import_torch_or_onnx():
+    """A bare install imports flexops.surrogates with no torch or onnx import."""
     result = subprocess.run(
         [
             sys.executable,
             "-c",
             "import sys; import flexops.surrogates; "
-            "assert 'torch' not in sys.modules, sys.modules.keys()",
+            "loaded = {'torch', 'onnx', 'onnx2torch'} & set(sys.modules); "
+            "assert not loaded, loaded",
         ],
         capture_output=True,
         text=True,
@@ -150,12 +219,12 @@ def test_validate_rejects_probe_point_key_not_in_inputs():
 
 
 @pytest.mark.unit
-@pytest.mark.needs_torch
-def test_validate_resolves_model_path_eagerly():
-    """A bad dotted path raises FlexConfigError at construction."""
+@pytest.mark.needs_onnx2torch
+def test_validate_loads_model_path_eagerly(tmp_path):
+    """A missing model file raises FlexConfigError at construction."""
     with pytest.raises(FlexConfigError, match="model_path"):
         ExternalModelSurrogate(
-            {**_EXTERNAL_MODEL_DATA, "model_path": "not.a.real.path"}
+            {**_EXTERNAL_MODEL_DATA, "model_path": str(tmp_path / "none.onnx")}
         )
 
 
@@ -268,128 +337,67 @@ def test_input_link_constraints_are_units_consistent(monkeypatch):
     assert_units_consistent(block.input_links)
 
 
-# -- needs_torch (unit, no solver) ------------------------------------------
+# -- needs_onnx2torch (unit, no solver) ----------------------------------
 
 
 @pytest.mark.unit
-@pytest.mark.needs_torch
-def test_validate_raises_on_non_differentiable_model():
-    """A .detach() break in the forward pass raises at construction."""
-    pytest.importorskip("torch")
-    globals()["_broken_model"] = lambda x: (x[0] * 2).detach()
+@pytest.mark.needs_onnx2torch
+def test_validate_raises_on_non_differentiable_model(onnx_file):
+    """A piecewise-constant op (Round) raises at construction."""
+    from onnx import helper
+
+    path = onnx_file([helper.make_node("Round", ["x"], ["y"])])
 
     with pytest.raises(FlexConfigError, match="differentiable"):
-        ExternalModelSurrogate(
-            {
-                "framework": "pytorch",
-                "model_path": f"{__name__}._broken_model",
-                "input_variables": {"x": "dimensionless"},
-                "output_variables": {"y": "dimensionless"},
-            }
-        )
+        ExternalModelSurrogate(_onnx_data(path))
 
 
 @pytest.mark.unit
-@pytest.mark.needs_torch
-def test_validate_accepts_model_with_infinite_gradient_at_probe():
+@pytest.mark.needs_onnx2torch
+def test_validate_accepts_model_with_infinite_gradient_at_probe(onnx_file):
     """An infinite gradient (sqrt at 0) is not a false-positive rejection."""
-    torch = pytest.importorskip("torch")
-    globals()["_sqrt_model"] = lambda x: torch.sqrt(x[0])
+    from onnx import helper
 
-    surrogate = ExternalModelSurrogate(
-        {
-            "framework": "pytorch",
-            "model_path": f"{__name__}._sqrt_model",
-            "input_variables": {"x": "dimensionless"},
-            "output_variables": {"y": "dimensionless"},
-            "probe_point": {"x": 0.0},
-        }
-    )
+    path = onnx_file([helper.make_node("Sqrt", ["x"], ["y"])])
+
+    surrogate = ExternalModelSurrogate(_onnx_data(path, probe_point={"x": 0.0}))
     assert surrogate is not None
 
 
 @pytest.mark.unit
-@pytest.mark.needs_torch
-def test_float32_module_is_coerced_and_evaluates():
-    """A default-float32 nn.Module is coerced to float64 (pitfall 3)."""
-    torch = pytest.importorskip("torch")
-
-    class _LinearModule(torch.nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.linear = torch.nn.Linear(1, 1)
-
-        def forward(self, x):
-            return self.linear(x.reshape(1))
-
-    globals()["_float32_model"] = _LinearModule()
-
-    surrogate = ExternalModelSurrogate(
-        {
-            "framework": "pytorch",
-            "model_path": f"{__name__}._float32_model",
-            "input_variables": {"x": "dimensionless"},
-            "output_variables": {"y": "dimensionless"},
-            "probe_point": {"x": 1.0},
-        }
-    )
-    value = surrogate._driver.evaluate(np.array([2.0]))
-    assert isinstance(value, float)
-
-
-@pytest.mark.unit
-@pytest.mark.needs_torch
-def test_jacobian_matches_analytic_derivative():
+@pytest.mark.needs_onnx2torch
+def test_jacobian_matches_analytic_derivative(onnx_file):
     """f(x) = x**3 has a known closed-form derivative, evaluated away from 0."""
-    pytest.importorskip("torch")
-    globals()["_cube_model"] = lambda x: x[0] ** 3
-
     surrogate = ExternalModelSurrogate(
-        {
-            "framework": "pytorch",
-            "model_path": f"{__name__}._cube_model",
-            "input_variables": {"x": "dimensionless"},
-            "output_variables": {"y": "dimensionless"},
-            "probe_point": {"x": 2.0},
-        }
+        _onnx_data(_cube(onnx_file), probe_point={"x": 2.0})
     )
     jac = surrogate._driver.jacobian(np.array([2.0]))
     assert jac == pytest.approx([12.0])
 
 
 @pytest.mark.unit
-@pytest.mark.needs_torch
-def test_hessian_matches_analytic_second_derivative():
+@pytest.mark.needs_onnx2torch
+def test_hessian_matches_analytic_second_derivative(onnx_file):
     """f(x) = x**3 has second derivative 6x, evaluated away from 0."""
-    pytest.importorskip("torch")
-    globals()["_cube_model_2"] = lambda x: x[0] ** 3
-
     surrogate = ExternalModelSurrogate(
-        {
-            "framework": "pytorch",
-            "model_path": f"{__name__}._cube_model_2",
-            "input_variables": {"x": "dimensionless"},
-            "output_variables": {"y": "dimensionless"},
-            "probe_point": {"x": 2.0},
-        }
+        _onnx_data(_cube(onnx_file), probe_point={"x": 2.0})
     )
     hess = surrogate._driver.hessian(np.array([2.0]))
     assert hess[0, 0] == pytest.approx(12.0)
 
 
-# -- swap_relation + real solve (component, needs_cyipopt, needs_torch) -----
+# -- swap_relation + real solve (component, cyipopt + onnx2torch) ------------
 
 
-def _swapped_unit(model_name: str):
+def _swapped_unit(onnx_file):
     """A unit with power_electrical_relation swapped to a linear grey box."""
-    globals()[model_name] = lambda x: 2.0 * x[0] + 1.0
     m, unit = _unit()
     for t in unit.flow_out.index_set():
         unit.flow_out[t].fix(3.0)
     surrogate = ExternalModelSurrogate(
         {
-            "framework": "pytorch",
-            "model_path": f"{__name__}.{model_name}",
+            "framework": "onnx",
+            "model_path": _linear(onnx_file),
             "input_variables": {"flow_out": "m^3/hr"},
             "output_variables": {"power_electrical": "kW"},
             "probe_point": {"flow_out": 3.0},
@@ -402,12 +410,11 @@ def _swapped_unit(model_name: str):
 
 @pytest.mark.component
 @pytest.mark.needs_cyipopt
-@pytest.mark.needs_torch
-def test_swap_relation_attaches_grey_box_and_solves():
+@pytest.mark.needs_onnx2torch
+def test_swap_relation_attaches_grey_box_and_solves(onnx_file):
     """A swapped external_model relation solves via cyipopt to the model's
     own hand-computed value: power = 2 * flow_out + 1."""
-    pytest.importorskip("torch")
-    m, unit = _swapped_unit("_swap_solve_model")
+    m, unit = _swapped_unit(onnx_file)
 
     solver = pyo.SolverFactory("cyipopt")
     results = solver.solve(m, tee=False)
@@ -419,16 +426,15 @@ def test_swap_relation_attaches_grey_box_and_solves():
 
 @pytest.mark.component
 @pytest.mark.needs_cyipopt
-@pytest.mark.needs_torch
-def test_reswapping_a_grey_box_relation_solves_to_the_same_optimum():
+@pytest.mark.needs_onnx2torch
+def test_reswapping_a_grey_box_relation_solves_to_the_same_optimum(onnx_file):
     """Guards pitfall 2: re-swapping must deactivate the stale grey box
     itself, not just its parent surrogate block -- PyomoNLPWithGreyBoxBlocks
     checks the grey-box data object's own active flag, ignoring its parent's,
     so a flag assertion on the wrong object would pass while the bug is
     live. This checks the exact nested flag *and* that the model still
     solves to the same, correct optimum."""
-    pytest.importorskip("torch")
-    m, unit = _swapped_unit("_swap_resolve_model_1")
+    m, unit = _swapped_unit(onnx_file)
     record = next(
         r for r in unit._io_registry.relations if r.name == "power_electrical_relation"
     )
@@ -436,8 +442,8 @@ def test_reswapping_a_grey_box_relation_solves_to_the_same_optimum():
 
     second = ExternalModelSurrogate(
         {
-            "framework": "pytorch",
-            "model_path": f"{__name__}._swap_resolve_model_1",
+            "framework": "onnx",
+            "model_path": _linear(onnx_file),
             "input_variables": {"flow_out": "m^3/hr"},
             "output_variables": {"power_electrical": "kW"},
             "probe_point": {"flow_out": 3.0},
@@ -461,8 +467,8 @@ def test_reswapping_a_grey_box_relation_solves_to_the_same_optimum():
 class _CountingDriver(_StubDriver):
     """Stub driver counting how often each evaluation runs."""
 
-    def __init__(self, model, n_inputs):
-        super().__init__(model, n_inputs)
+    def __init__(self, model_path, n_inputs):
+        super().__init__(model_path, n_inputs)
         self.calls = {"value": 0, "jacobian": 0, "hessian": 0}
 
     def evaluate(self, x):
@@ -480,7 +486,7 @@ class _CountingDriver(_StubDriver):
 
 def _counting_adapter():
     """An adapter over a :class:`_CountingDriver`, with its call counts reset."""
-    driver = _CountingDriver(model=_dummy_model, n_inputs=2)
+    driver = _CountingDriver(model_path="stub.onnx", n_inputs=2)
     adapter = _ExternalModelGreyBox(driver, ["x0", "x1"], "y", {"x0": 1.0, "x1": 1.0})
     return adapter, driver
 
@@ -533,34 +539,28 @@ def test_multiplier_change_rescales_a_cached_hessian():
 # -- validation ----------------------------------------------------------------
 
 
-def _torch_data(model_name, **extra):
-    """Surrogate data for a model stored on this test module."""
-    return {
-        "framework": "pytorch",
-        "model_path": f"{__name__}.{model_name}",
-        "input_variables": {"x": "dimensionless"},
-        "output_variables": {"y": "dimensionless"},
-        **extra,
-    }
-
-
 @pytest.mark.unit
-@pytest.mark.needs_torch
+@pytest.mark.needs_onnx2torch
 @pytest.mark.parametrize("bad", [float("nan"), float("inf")])
-def test_non_finite_output_at_the_probe_raises_and_suggests_probe_point(bad):
-    torch = pytest.importorskip("torch")
-    globals()["_non_finite_model"] = lambda x: x[0] * torch.tensor(bad).double()
+def test_non_finite_output_at_the_probe_raises_and_suggests_probe_point(onnx_file, bad):
+    from onnx import helper
+
+    path = onnx_file(
+        [helper.make_node("Add", ["x", "bad"], ["y"])],
+        initializers={"bad": np.array(bad)},
+    )
     with pytest.raises(FlexConfigError, match="probe_point"):
-        ExternalModelSurrogate(_torch_data("_non_finite_model"))
+        ExternalModelSurrogate(_onnx_data(path))
 
 
 @pytest.mark.unit
-@pytest.mark.needs_torch
-def test_wrong_input_count_raises_config_error():
-    torch = pytest.importorskip("torch")
-    globals()["_three_input_model"] = torch.nn.Linear(3, 1)
+@pytest.mark.needs_onnx2torch
+def test_wrong_input_count_raises_config_error(onnx_file):
+    from onnx import helper
+
+    path = onnx_file([helper.make_node("ReduceSum", ["x"], ["y"])], input_shape=(3,))
     with pytest.raises(FlexConfigError, match="1 input"):
-        ExternalModelSurrogate(_torch_data("_three_input_model"))
+        ExternalModelSurrogate(_onnx_data(path))
 
 
 def _stub_surrogate(monkeypatch, **extra):
@@ -568,8 +568,8 @@ def _stub_surrogate(monkeypatch, **extra):
     monkeypatch.setattr(grey_box, "get_driver", lambda framework: _StubDriver)
     return ExternalModelSurrogate(
         {
-            "framework": "pytorch",
-            "model_path": f"{__name__}._dummy_model",
+            "framework": "onnx",
+            "model_path": "stub.onnx",
             "input_variables": {"a": "dimensionless", "b": "dimensionless"},
             "output_variables": {"y": "dimensionless"},
             **extra,
@@ -696,10 +696,9 @@ def test_switching_to_a_grey_box_block_sets_flags_and_drops_coefficients(monkeyp
 
 @pytest.mark.component
 @pytest.mark.needs_cyipopt
-@pytest.mark.needs_torch
-def test_switching_away_from_a_grey_box_and_back_solves():
-    pytest.importorskip("torch")
-    m, unit = _swapped_unit("_switch_back_model")
+@pytest.mark.needs_onnx2torch
+def test_switching_away_from_a_grey_box_and_back_solves(onnx_file):
+    m, unit = _swapped_unit(onnx_file)
     grey_name = unit.current_surrogate_block("power_electrical_relation")
     unit.swap_relation("power_electrical_relation", _power_multilinear())
     closed_name = unit.current_surrogate_block("power_electrical_relation")

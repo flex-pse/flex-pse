@@ -65,7 +65,7 @@ jobs:
       # The coverage run adds the [parameterize] extra (scikit-learn) because
       # the flexparameterize floor was calibrated with it -- without it,
       # LinearRegressor's real fit path never executes and flexparameterize
-      # coverage reads ~5pp low (82% -> 77%). It adds [greybox] (cyipopt, torch)
+      # coverage reads ~5pp low (82% -> 77%). It adds [greybox] (cyipopt, onnx, torch)
       # too, or the grey-box code reports 0% and drops the flexops floor.
       - name: Install
         shell: bash

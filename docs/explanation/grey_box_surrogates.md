@@ -19,8 +19,8 @@ cyipopt. You need the `[greybox]` extra, described in
 ```python
 surrogate = ExternalModelSurrogate(
     {
-        "framework": "pytorch",
-        "model_path": "myproject.models.fouling_model",
+        "framework": "onnx",
+        "model_path": "models/fouling_model.onnx",
         "input_variables": {"flow_in": "m^3/hr", "ambient_temperature": "degK"},
         "output_variables": {"fouling_rate": "1/hr"},
         "probe_point": {"flow_in": 40.0, "ambient_temperature": 298.15},
@@ -32,9 +32,9 @@ unit.swap_relation("fouling_relation", surrogate)
 
 | Key | Required | Meaning |
 |---|---|---|
-| `framework` | Yes | The tool that evaluates the model. Only `"pytorch"` exists today. |
-| `model_path` | Yes | Dotted import path to a fitted, callable model. |
-| `input_variables` | Yes | `{name: units}` for each input, in the order the model expects. |
+| `framework` | Yes | The tool that evaluates the model. Only `"onnx"` exists today. |
+| `model_path` | Yes | Path to the `.onnx` file, absolute or relative to the working directory. |
+| `input_variables` | Yes | `{name: units}` for each input, in the order of the model's input vector. |
 | `output_variables` | Yes | `{name: units}` with exactly one entry. |
 | `probe_point` | No | Where to start and test the model, in declared units. |
 | `training_range` | No | `{name: [lower, upper]}` the model was trained over. |
@@ -42,12 +42,18 @@ unit.swap_relation("fouling_relation", surrogate)
 A surrogate like this registers no coefficients, because FlexParameterize can't
 regress a wrapped model's internal weights.
 
-```{warning}
-**`model_path` runs code.** Building a model from a spec imports the module
-`model_path` names, which runs its top-level code, and then calls the resolved
-object. Only build specs you trust. Loading and validating a spec doesn't run
-anything; only building it does. Spec extensions follow the same rule.
-```
+## Exporting a model to ONNX
+
+The model must take one input tensor holding all the inputs (shape `[n]`, or
+`[1, n]` with a batch dimension) and return one value. Most frameworks can write
+that:
+
+- **PyTorch:** `torch.onnx.export(model, torch.zeros(1, n), "model.onnx")`.
+- **Keras/TensorFlow:** `tf2onnx.convert.from_keras(model, output_path="model.onnx")`.
+- **scikit-learn** (e.g. `MLPRegressor`): `skl2onnx.to_onnx(model, X[:1])`.
+
+An `.onnx` file holds the network's weights and operations, but no Python code,
+so building a spec that names one runs nothing from it.
 
 ## Solving
 
@@ -111,8 +117,7 @@ The solver starts each input at its `probe_point` value. Without one, it uses th
 midpoint of `training_range`, and without that, 1.0. The surrogate also evaluates
 the model at this point when it's constructed. A non-finite output, a wrong number
 of inputs or a non-scalar output raises
-{class}`~flexcore.exceptions.FlexConfigError`. A plain function that accepts any
-input length can't be caught this way.
+{class}`~flexcore.exceptions.FlexConfigError`.
 
 A value of 1.0 is often unphysical, such as 1 K, so set `probe_point` to a typical
 operating point.
@@ -146,24 +151,46 @@ variables.
 ## How the model is evaluated
 
 A **driver** evaluates one model and its first two derivatives at a point. The
-`framework` key selects it. PyTorch, through `torch.autograd`, is the only driver
-today, but the abstraction isn't limited to neural networks: a CFD model exposing
-its own adjoint computation would be a new driver, not a new kind of surrogate.
-A driver's framework is imported only when it's needed, so importing
-`flexops.surrogates` never imports `torch`.
+`framework` key selects it. ONNX is the only driver today, but the abstraction
+isn't limited to neural networks: a CFD model exposing its own adjoint computation
+would be a new driver, not a new kind of surrogate. A driver's framework is
+imported only when it's needed, so importing `flexops.surrogates` never imports
+`torch` or `onnx`.
 
-The PyTorch driver works on a float64, eval-mode copy of an `nn.Module`, so your
-module keeps its dtype, training mode and batch-norm statistics. A plain function
-is called as is, so any modules it captures are your responsibility to put in eval
-mode.
+The ONNX driver converts the graph to a PyTorch module with `onnx2torch`, casts it
+to float64 and puts it in eval mode, then takes derivatives with `torch.autograd`.
+Derivatives are exact, not finite differences, and are computed in float64 even
+when the file's weights are float32.
 
-The copy stays on the device your model is on. To run on GPU, call `model.to("cuda")`
-on the object `model_path` names. Results always return to CPU, so the optimization
-itself stays on CPU.
+Transformer-style models work: `onnx2torch` converts attention (as `MatMul` and
+`Softmax`), `LayerNormalization`, `Erf`-based GELU, and the shape operations
+exporters add around them. A PyTorch model you export doesn't need to avoid
+`torch.nn.MultiheadAttention`; its fused attention kernel has no second
+derivative in PyTorch itself, but the converted graph doesn't use that kernel.
+
+### Differentiability checks
+
+When the surrogate is constructed, the driver rejects a model the optimizer can't
+use, raising {class}`~flexcore.exceptions.FlexConfigError`:
+
+- **Piecewise-constant operations.** `Round`, `Floor`, `Ceil`, `Sign`, `ArgMax` and
+  `ArgMin` (listed in
+  {class}`~flexops.surrogates.drivers.onnx_driver.NonDifferentiableOp`) have a
+  gradient that is zero or undefined everywhere.
+- **Tree models.** Any node from the `ai.onnx.ml` domain, such as an XGBoost,
+  LightGBM or random-forest export, is a step function in its inputs.
+- **Operations that can't be converted.** `onnx2torch` covers dense,
+  convolutional and transformer networks, but not recurrent layers (`LSTM`,
+  `GRU`, `Loop`, `Scan`) or the fused `Attention` contrib op.
+- **Outputs that ignore the input.** An output that depends on the input only
+  through its shape, or through an integer cast, has no gradient.
+
+It then evaluates the gradient at the start point. A non-finite gradient, as with
+`sqrt` at 0, logs a warning. So does an all-zero gradient, which usually means a
+dead ReLU region where the optimizer can't tell which way to move.
 
 Each time step holds its own grey box, which remembers its evaluations at the
-current point and recomputes only when the point changes. The model still runs once
-per time step per iteration, so a GPU mainly pays off for a large model.
+current point and recomputes only when the point changes.
 
 ## Known limits
 
@@ -171,9 +198,11 @@ per time step per iteration, so a GPU mainly pays off for a large model.
   output and evaluated separately for each.
 - **One grey box per time step, with no batching.** Solve time grows with horizon
   length, and long horizons may be dominated by model evaluation.
+- **No recurrent networks.** See the differentiability checks above for what's
+  rejected.
 - **macOS with conda.** Two OpenMP runtimes can end up loaded, from conda and from
-  the `torch` wheel. Importing `torch` before `flexcore` or `flexops` can then crash
-  the solve with a segmentation fault, and a model using `BatchNorm` can hang during
-  its derivative pass. Import `flexops` first, and set `OMP_NUM_THREADS=1` if a hang
-  remains. If `torch` fails to start with `OMP: Error #15`, also set
-  `KMP_DUPLICATE_LIB_OK=TRUE`.
+  the `torch` wheel. `torch` can then abort at import with `OMP: Error #15`, crash
+  with a segmentation fault, or hang during a derivative pass. Set
+  `KMP_DUPLICATE_LIB_OK=TRUE` and `OMP_NUM_THREADS=1`, and import `flexops` before
+  `torch`. Building an external-model surrogate on macOS without both set raises a
+  `RuntimeWarning` before `torch` is imported.
