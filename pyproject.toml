@@ -52,7 +52,7 @@ solvers = ["highspy", "pyomo-pounce>=0.13"]
 # subclassing the harness in their own test suites need this extra.
 testing = ["pytest"]
 dev = ["pytest", "pytest-cov", "pytest-xdist", "import-linter", "ruff", "black", "pre-commit", "diff-cover", "marimo", "matplotlib", "jsonschema"]
-docs = ["sphinx", "myst-parser", "furo"]
+docs = ["sphinx", "myst-parser", "furo", "sphinx-design", "sphinx-copybutton"]
 
 [tool.coverage.run]
 branch = true
