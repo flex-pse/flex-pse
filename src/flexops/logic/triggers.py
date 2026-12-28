@@ -14,6 +14,12 @@ EDGES = ("start", "stop")
 
 SIGNS = {"less_than": -1, "greater_than": 1}
 
+TIME_SIGNALS = ("hour_of_day", "elapsed_hours")
+
+# Added to the clock, in hours, so a step that begins exactly on a level is past it.
+# Without it a solver could count such a step either way.
+_ON_THE_HOUR = 0.01
+
 # attribute a unit carries: (its value before step 0, the Var that scales it)
 _INITIAL = {
     "level": ("initial_volume", "capacity"),
@@ -55,8 +61,17 @@ def _sensor(model, path: str, initial: float | None):
 
     ``level(t)`` is what a sensor reads as step ``t`` begins, which is the value at
     the end of step ``t - 1``. Reading the end of step ``t`` itself would let a unit
-    react to a level it has not produced yet.
+    react to a level it has not produced yet. The clock is known, so a time signal is
+    read at step ``t``.
     """
+    if path in TIME_SIGNALS:
+        if initial is not None:
+            raise FlexConfigError(
+                f"{path!r} needs no starting value; drop initial=.",
+                field="initial",
+                value=initial,
+            )
+        return _clock(find_time_block(model), path)
     found = find_unit(model, path, "signal")
     kind = getattr(found, "ctype", None)
     if kind not in (pyo.Var, pyo.Expression) or not found.is_indexed():
@@ -103,13 +118,25 @@ def _sensor(model, path: str, initial: float | None):
     return (lambda t: found[t - 1] / unit if t > 0 else first), lower, upper
 
 
+def _clock(tb, signal: str):
+    """Return ``(hours(t), lower, upper)`` for a time signal."""
+    stamps = tb.datetime_index
+    if signal == "hour_of_day":
+        since, upper = stamps.normalize(), 24.0
+    else:
+        since = stamps[0]
+        upper = pyo.value(pyunits.convert(tb.horizon, pyunits.hr))
+    hours = (stamps - since).total_seconds() / 3600
+    return (lambda t: float(hours[t]) + _ON_THE_HOUR), 0.0, upper + _ON_THE_HOUR
+
+
 def add_trigger(
     model,
     *,
     name: str,
     signal: str,
     start: float,
-    stop: float,
+    stop: float | None = None,
     start_direction: str = "less_than",
     stop_direction: str = "greater_than",
     deadband: float = 0.05,
@@ -122,7 +149,17 @@ def add_trigger(
     ``stop_direction`` ``stop``, and otherwise holds its last state. When both hold
     at once, stop wins. The defaults fill a tank: on below ``start``, off above
     ``stop``. To allow a load once a battery is charged, use
-    ``start_direction="greater_than"`` and ``stop_direction="less_than"``.
+    ``start_direction="greater_than"`` and ``stop_direction="less_than"``. Without
+    ``stop`` there is no latch: it is on exactly while the start condition holds.
+
+    ``signal`` can also be the clock, in hours: ``"hour_of_day"`` (0 to 24) or
+    ``"elapsed_hours"`` since the horizon began. A step that begins exactly on a level
+    is past it, so this is on from 16:00 to 21:00::
+
+        add_trigger(m, name="peak", signal="hour_of_day", start=16, stop=21,
+                    start_direction="greater_than")
+
+    For a window over midnight, trigger on the day and use ``{"not": day}``.
 
     Built as ``model.trigger_logic.triggers.<name>``, with ``start`` and ``stop`` (fixed
     Vars), the Binaries ``past_start[t]`` and ``past_stop[t]``, and ``on[t]``:
@@ -139,14 +176,16 @@ def add_trigger(
         model: The model; it carries one ``TimeBlock``.
         name: The trigger's name, a valid attribute name.
         signal: The time-indexed Var or Expression to watch, such as
-            ``"plant.tank.level"`` or ``"plant.battery.soc"``. A Var needs both
-            bounds.
+            ``"plant.tank.level"`` or ``"plant.battery.soc"``, or the clock:
+            ``"hour_of_day"`` or ``"elapsed_hours"``. A Var needs both bounds.
         start: Level that turns it on, in the signal's own units.
-        stop: Level that turns it off.
+        stop: Level that turns it off. If omitted, it is off whenever the start
+            condition doesn't hold.
         start_direction: ``"less_than"`` or ``"greater_than"``.
-        stop_direction: ``"less_than"`` or ``"greater_than"``.
+        stop_direction: ``"less_than"`` or ``"greater_than"``; ignored without
+            ``stop``.
         deadband: Smallest allowed gap between the two levels, in the signal's units.
-            Used only when the two directions differ.
+            Used only when there is a ``stop`` and the two directions differ.
         initially_on: State before step 0.
         initial: The signal's value before step 0. A tank's ``level`` and ``volume``
             and a battery's ``soc`` and ``charge`` know their own.
@@ -197,6 +236,7 @@ def build_trigger(
             f"There is already a trigger named {name!r}.", field="name", value=name
         )
     level, lower, upper = _sensor(model, signal, initial)
+    single = stop is None
     directions = {"start": start_direction, "stop": stop_direction}
     for edge, direction in directions.items():
         if direction not in SIGNS:
@@ -206,8 +246,11 @@ def build_trigger(
                 field=f"{edge}_direction",
                 value=direction,
             )
+    if single:
+        stop = start
+        directions["stop"] = next(d for d in SIGNS if d != start_direction)
     # +1 or -1 when the levels bound a hysteresis band that must stay open, else 0
-    order = (SIGNS[stop_direction] - SIGNS[start_direction]) // 2
+    order = 0 if single else (SIGNS[stop_direction] - SIGNS[start_direction]) // 2
     if order and (deadband < 0 or order * (stop - start) < max(deadband, 1e-9)):
         raise FlexConfigError(
             f"Trigger {name!r} starts {start_direction} {start} and stops "
@@ -236,7 +279,10 @@ def build_trigger(
     )
     block.start.fix()
     block.stop.fix()
-    if order:  # only bites when the levels are free
+    # These only bite when the levels are free.
+    if single:
+        block.one_level = pyo.Constraint(expr=block.stop == block.start)
+    elif order:
         block.deadband = pyo.Constraint(
             expr=order * (block.stop - block.start) >= deadband
         )
@@ -357,15 +403,18 @@ def fix_triggers(model, levels: dict[str, dict[str, float]] | None = None) -> No
         new = {e: pyo.value(block.component(e)) for e in EDGES} | levels.get(name, {})
         options = records.get(name)
         if options is not None:
+            single = options["stop"] is None
+            if single:
+                new["stop"] = new["start"]
             order = SIGNS[options["stop_direction"]] - SIGNS[options["start_direction"]]
-            if order and order * (new["stop"] - new["start"]) <= 0:
+            if not single and order and order * (new["stop"] - new["start"]) <= 0:
                 raise FlexConfigError(
                     f"Trigger {name!r} can't take start={new['start']} and stop="
                     f"{new['stop']}: its directions need them the other way round.",
                     field="levels",
                     value=name,
                 )
-            options.update(new)
+            options.update({"start": new["start"]} if single else new)
         for edge in EDGES:
             block.component(edge).fix(new[edge])
     if triggers:

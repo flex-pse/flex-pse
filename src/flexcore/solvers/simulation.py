@@ -1,4 +1,7 @@
-"""Simulate: solve a plant forward in time when nothing is left to decide."""
+"""Solve a model forward in time when nothing is left to decide.
+
+The work behind :meth:`~flexcore.solvers.facade.SolverFacade.simulate`.
+"""
 
 from dataclasses import dataclass
 
@@ -7,8 +10,7 @@ import pyomo.environ as pyo
 from pyomo.core.expr.visitor import identify_variables
 
 from flexcore.logger import get_logger
-from flexcore.solvers import get_solver
-from flexops.core.time_block import find_time_block
+from flexcore.solvers.strategies import SolveReport
 
 _log = get_logger(__name__)
 
@@ -18,17 +20,15 @@ class SimulationResult:
     """How a simulation ended.
 
     Attributes:
-        failed_step: The first time step with no solution, or ``None``.
+        ok: Whether every step was solved, and then the totals over the horizon.
+        failed_step: The first time step with no solution. ``None`` if every step
+            solved, even if a total over the horizon, such as a cap on energy, didn't.
         failed_at: That step's timestamp, or ``None``.
     """
 
+    ok: bool = True
     failed_step: int | None = None
     failed_at: pd.Timestamp | None = None
-
-    @property
-    def ok(self) -> bool:
-        """Whether the whole horizon was simulated."""
-        return self.failed_step is None
 
 
 def _time_position(component, time) -> int | None:
@@ -45,28 +45,9 @@ def _time_position(component, time) -> int | None:
     return None
 
 
-def simulate(model, window: int = 16) -> SimulationResult:
-    """Solve the model a few steps at a time, each from the state the last one reached.
-
-    Use it when the triggers are fixed, so every status, flow and level follows from
-    the step before. The answer is then the same as solving the whole horizon at once,
-    and is found much faster. A decision that *is* free, such as a unit with no
-    control, is picked without looking ahead or at the objective.
-
-    The solution is left on the model, with every Var and Constraint fixed, free,
-    active or inactive as it was before.
-
-    Args:
-        model: A built model with its arcs expanded.
-        window: Steps solved together. It trades speed, not answers, when nothing is
-            free: one step at a time is several times slower on long horizons.
-
-    Returns:
-        The result; :attr:`SimulationResult.failed_at` says when the plant first left
-        its limits, such as a tank running dry.
-    """
-    tb = find_time_block(model)
-    time, last = tb.time_index, tb.n_points
+def run_simulation(facade, model, time_block, window: int) -> SimulationResult:
+    """Do what :meth:`~flexcore.solvers.facade.SolverFacade.simulate` describes."""
+    time, last = time_block.time_index, len(time_block.time_index)
     step_of, free, positions = {}, {t: [] for t in range(last)}, {}
     for var in model.component_data_objects(pyo.Var, descend_into=True):
         parent = var.parent_component()
@@ -96,9 +77,16 @@ def simulate(model, window: int = 16) -> SimulationResult:
         elif steps := [step_of[id(v)] for v in variables if id(v) in step_of]:
             equations[max(steps)].append(con)
 
-    solver = get_solver(model=model)
+    steps_run = []
+
+    def solves() -> bool:
+        solved = pyo.check_optimal_termination(facade.solve(model))
+        steps_run.extend(facade.last_report.steps)
+        return solved
+
     held = []
     failed = None
+    totals_ok = True
     try:
         for item in (*active, *objectives):
             item.deactivate()
@@ -109,7 +97,7 @@ def simulate(model, window: int = 16) -> SimulationResult:
             current = [con for t in steps for con in equations[t]]
             for con in current:
                 con.activate()
-            solved = pyo.check_optimal_termination(solver.solve(model))
+            solved = solves()
             for con in current:
                 con.deactivate()
             if solved:
@@ -125,7 +113,7 @@ def simulate(model, window: int = 16) -> SimulationResult:
         if failed is None and totals:
             for con in totals:
                 con.activate()
-            solver.solve(model)
+            totals_ok = solves()
     finally:
         if model.component("_simulate_no_objective") is not None:
             model.del_component("_simulate_no_objective")
@@ -133,10 +121,15 @@ def simulate(model, window: int = 16) -> SimulationResult:
             var.unfix()
         for item in (*active, *objectives):
             item.activate()
-    if failed is None:
-        return SimulationResult()
-    _log.warning("The simulation has no solution at %s.", tb.timestamp_of(failed))
-    return SimulationResult(failed, tb.timestamp_of(failed))
+    if steps_run:
+        facade.last_report = SolveReport(strategy="simulate", steps=steps_run)
+    if failed is not None:
+        at = time_block.timestamp_of(failed)
+        _log.warning("The simulation has no solution at %s.", at)
+        return SimulationResult(False, failed, at)
+    if not totals_ok:
+        _log.warning("Every step solved, but a total over the horizon did not.")
+    return SimulationResult(totals_ok)
 
 
 def _clean(var) -> float:

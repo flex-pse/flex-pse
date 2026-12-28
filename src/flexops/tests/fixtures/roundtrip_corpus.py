@@ -1037,16 +1037,21 @@ def surrogate_and_dispatch() -> pyo.ConcreteModel:
 
 
 def trigger_control() -> pyo.ConcreteModel:
-    """A pump that follows a trigger on its tank's level, with a minimum run."""
+    """A pump on its tank's level and the clock, with a minimum run and a set point."""
     m = pump_and_tank(6)
     tank = add_trigger(m, name="tank", signal="plant.tank.level", start=0.3, stop=0.8)
+    peak = add_trigger(m, name="peak", signal="hour_of_day", start=2)
     add_control(
         m,
-        unit="plant.pump",
-        when={"and": [{"or": [tank, tank.past_start]}, {"not": tank.past_stop}]},
+        target="plant.pump.status",
+        when={"and": [{"or": [tank, tank.past_start]}, {"not": peak}]},
         min_run="2 h",
         off_steps=[4],
-        output="flow_in",
+    )
+    add_control(
+        m,
+        target="plant.pump.flow_in",
+        when=m.plant.pump.status,
         set_point=40.0,
     )
     return m

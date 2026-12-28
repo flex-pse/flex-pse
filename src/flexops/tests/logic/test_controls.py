@@ -4,22 +4,25 @@ import pyomo.environ as pyo
 import pytest
 
 from flexcore.exceptions import FlexConfigError
-from flexops.logic import add_control, add_trigger, simulate
-from flexops.tests.fixtures.pump_and_tank import expand, pump_and_tank, replay, statuses
+from flexops.logic import add_control, add_trigger
+from flexops.tests.fixtures.pump_and_tank import (
+    expand,
+    pump_and_tank,
+    replay,
+    run_pump,
+    simulate,
+    statuses,
+)
 
-PUMP = {
-    "unit": "plant.pump",
-    "when": "tank",
-    "output": "flow_in",
-    "set_point": 40.0,
-}
+PUMP = {"target": "plant.pump.status", "when": "tank"}
+FLOW = {"target": "plant.pump.flow_in", "when": "tank", "set_point": 40.0}
 
 
 def controlled(n=24, step_min=60, start=0.3, stop=0.8, **options):
     """Return the pump and tank with a trigger on the level driving the pump."""
     m = pump_and_tank(n, step_min)
     add_trigger(m, name="tank", signal="plant.tank.level", start=start, stop=stop)
-    add_control(m, **{**PUMP, **options})
+    run_pump(m, **options)
     return expand(m)
 
 
@@ -88,37 +91,98 @@ def test_conditions_combine_as_nested_and_or_not(when, expected):
     m = pump_and_tank(1)  # at 0.5: past "yes"'s start, past "no"'s stop
     add_trigger(m, name="yes", signal="plant.tank.level", start=0.6, stop=0.9)
     add_trigger(m, name="no", signal="plant.tank.level", start=0.1, stop=0.4)
-    add_control(m, **{**PUMP, "when": when})
+    run_pump(m, when=when)
 
     simulate(expand(m))
 
     assert statuses(m) == [expected]
 
 
+@pytest.mark.component
+@pytest.mark.needs_highs
+def test_a_set_point_follows_triggers_without_a_status_control():
+    """The pump runs slower once the tank is up to 0.45, and never stops."""
+    m = pump_and_tank(6)
+    add_trigger(m, name="low", signal="plant.tank.level", start=0.45)
+    add_control(
+        m,
+        target="plant.pump.flow_in",
+        when="low",
+        set_point=20.0,
+        off_set_point=5.0,
+    )
+
+    assert simulate(expand(m)).ok
+
+    # from 0.5, less 0.05 an hour at 5 m3/h or plus 0.1 at 20; 0.45 ties either way
+    flows = [pyo.value(x) for x in m.plant.pump.flow_in.values()]
+    level = 0.5
+    for flow in flows:
+        if abs(level - 0.45) > 1e-6:
+            assert flow == pytest.approx(20.0 if level < 0.45 else 5.0)
+        level += (flow - 10.0) / 100
+    assert {round(f) for f in flows} == {5, 20}
+
+
+@pytest.mark.component
+@pytest.mark.needs_highs
+@pytest.mark.parametrize(
+    ("trigger", "when", "expected"),
+    [
+        ({"start": 16, "stop": 21}, "clock", {16, 17, 18, 19, 20}),
+        ({"start": 6, "stop": 22}, {"not": "clock"}, {22, 23, 0, 1, 2, 3, 4, 5}),
+        ({"start": 20}, "clock", {20, 21, 22, 23}),
+        (
+            {"start": 22, "stop": 3, "stop_direction": "less_than"},
+            {"or": ["clock.past_start", "clock.past_stop"]},
+            {22, 23, 0, 1, 2},
+        ),
+    ],
+    ids=["peak", "overnight", "after", "after_or_before"],
+)
+def test_a_status_follows_the_clock(trigger, when, expected):
+    m = pump_and_tank(24, demand=0.0)
+    trigger = {"start_direction": "greater_than", "stop_direction": "greater_than"} | (
+        trigger
+    )
+    add_trigger(m, name="clock", signal="hour_of_day", **trigger)
+    add_control(m, target="plant.pump.status", when=when)
+    add_control(m, target="plant.pump.flow_in", when="plant.pump.status", set_point=1.0)
+
+    assert simulate(expand(m)).ok
+
+    assert {t for t, on in enumerate(statuses(m)) if on} == expected
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    ("change", "field"),
+    ("options", "field"),
     [
-        ({"unit": "plant.nowhere"}, "unit"),
-        ({"unit": "plant.tank"}, "unit"),
-        ({"when": []}, "when"),
-        ({"when": "tnak"}, "when"),
-        ({"when": "tank.full"}, "when"),
-        ({"when": {"or": []}}, "when"),
-        ({"when": {"xor": ["tank"]}}, "when"),
-        ({"when": {"and": ["tank", {"not": "tnak"}]}}, "when"),
-        ({"min_run": "90 min"}, "min_run"),
-        ({"set_point": None}, "set_point"),
-        ({"output": "speed"}, "output"),
+        ({**PUMP, "target": "plant.nowhere"}, "target"),
+        ({**PUMP, "target": "plant.pump"}, "target"),
+        ({**PUMP, "target": "plant.tank.capacity"}, "target"),
+        ({**PUMP, "when": []}, "when"),
+        ({**PUMP, "when": "tnak"}, "when"),
+        ({**PUMP, "when": "tank.full"}, "when"),
+        ({**PUMP, "when": "plant.pump.flow_in"}, "when"),
+        ({**PUMP, "when": "plant.pump.status"}, "when"),
+        ({**PUMP, "when": {"or": []}}, "when"),
+        ({**PUMP, "when": {"xor": ["tank"]}}, "when"),
+        ({**PUMP, "when": {"and": ["tank", {"not": "tnak"}]}}, "when"),
+        ({**PUMP, "min_run": "90 min"}, "min_run"),
+        ({**PUMP, "set_point": 40.0}, "set_point"),
+        ({**FLOW, "set_point": None}, "set_point"),
+        ({**FLOW, "min_run": "2 h"}, "min_run"),
+        ({**FLOW, "off_steps": [1]}, "off_steps"),
     ],
 )
-def test_bad_options_raise_naming_the_field(change, field):
+def test_bad_options_raise_naming_the_field(options, field):
     m = pump_and_tank(3)
     add_trigger(m, name="tank", signal="plant.tank.level", start=0.3, stop=0.8)
     with pytest.raises(FlexConfigError) as excinfo:
-        add_control(m, **{**PUMP, **change})
+        add_control(m, **options)
     assert excinfo.value.field == field
-    add_control(m, **PUMP)  # nothing half-built is left in the way
+    run_pump(m)  # nothing half-built is left in the way
 
 
 @pytest.mark.unit
@@ -133,8 +197,8 @@ def test_a_control_takes_the_triggers_themselves():
 
 
 @pytest.mark.unit
-def test_a_unit_has_one_control():
+def test_a_target_has_one_control():
     m = controlled(3)
     with pytest.raises(FlexConfigError, match="already has a control"):
         add_control(m, **PUMP)
-    assert isinstance(m.trigger_logic.controls.plant_pump.wanted, pyo.Var)
+    assert isinstance(m.trigger_logic.controls.plant_pump_status.wanted, pyo.Var)

@@ -18,6 +18,9 @@ selects one. It errors or warns rather than transforming a model silently (see
 .. autoclass:: SolverFacade
    :members:
 
+.. autoclass:: SimulationResult
+   :members:
+
 .. autofunction:: classify
 
 .. autoclass:: ProblemClass

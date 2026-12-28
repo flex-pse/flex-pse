@@ -196,3 +196,46 @@ def test_centring_moves_a_level_to_the_middle_of_its_gap():
 
     assert centre_triggers(m) == {"tank": {"start": 0.35, "stop": 0.75}}
     assert pyo.value(block.start) == 0.2  # it only suggests
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("signal", "hours"), [("hour_of_day", [22, 23, 0, 1]), ("elapsed_hours", range(4))]
+)
+def test_a_time_signal_reads_the_clock_at_its_own_step(signal, hours):
+    m = pyo.ConcreteModel()
+    m.time_block = fo.TimeBlock(
+        start_date="2025-01-01T22:00",
+        end_date="2025-01-02T02:00",
+        time_step=1 * pyunits.hr,
+    )
+    block = add_trigger(m, name="clock", signal=signal, start=2)
+    read = [pyo.value(x) for x in block.signal.values()]
+    assert read == pytest.approx(list(hours), abs=0.02)
+
+    with pytest.raises(FlexConfigError, match="initial="):
+        add_trigger(m, name="other", signal=signal, start=2, initial=0.0)
+
+
+@pytest.mark.unit
+def test_without_a_stop_it_is_on_only_while_the_start_condition_holds():
+    m = pump_and_tank(3)
+    block = add_trigger(m, name="low", signal="plant.tank.level", start=0.3)
+
+    for level, expected in ((0.2, 1), (0.4, 0)):
+        for before in (0, 1):
+            allowed = [
+                on
+                for on in (0, 1)
+                for start in (0, 1)
+                for stop in (0, 1)
+                if feasible(
+                    block, 1, level=level, start=start, stop=stop, on=on, before=before
+                )
+            ]
+            assert allowed == [expected]
+
+    fix_triggers(m, {"low": {"start": 0.35}})
+    assert trigger_levels(m) == {"low": {"start": 0.35, "stop": 0.35}}
+    options = m._flex_extensions[-1]["options"]
+    assert (options["start"], options["stop"]) == (0.35, None)

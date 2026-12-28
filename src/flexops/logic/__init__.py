@@ -29,9 +29,9 @@ continuous Var may change, step-to-step or over a multi-step window.
 (variation, off-design operation, throughput) instead of forbidding them.
 
 :func:`add_trigger` and :func:`add_control` are **model-level** too: a trigger latches
-on at one level of a named value and off at another, and a control
-makes a unit's status follow triggers. The levels are Vars, fixed until
-:func:`free_triggers`, and :func:`simulate` runs the plant on them.
+on at one level of a named value, or hour of the clock, and off at another, and a
+control makes a unit's status or a set point follow triggers. The levels are Vars, fixed
+until :func:`free_triggers`; ``SolverFacade.simulate`` runs the plant on them.
 """
 
 from flexops.logic.bypass import add_bypass
@@ -42,7 +42,6 @@ from flexops.logic.degradation import add_degradation
 from flexops.logic.delays import add_startup_delay
 from flexops.logic.dwell import add_dwell
 from flexops.logic.ramp import add_ramp_rate
-from flexops.logic.simulation import SimulationResult, simulate
 from flexops.logic.status import add_status, relax, unrelax
 from flexops.logic.triggers import (
     add_trigger,
@@ -67,8 +66,6 @@ __all__ = [
     "add_degradation",
     "add_trigger",
     "add_control",
-    "simulate",
-    "SimulationResult",
     "trigger_levels",
     "free_triggers",
     "fix_triggers",

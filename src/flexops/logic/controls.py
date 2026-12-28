@@ -1,4 +1,4 @@
-"""Controls: make a unit's on/off status follow triggers."""
+"""Controls: make a status or a set point follow triggers."""
 
 import pyomo.environ as pyo
 from pyomo.environ import units as pyunits
@@ -7,21 +7,42 @@ from flexcore.exceptions import FlexConfigError
 from flexops.core.extensions import extension
 from flexops.core.time_block import find_time_block
 from flexops.core.units import parse_quantity
-from flexops.logic.triggers import control_block, find_unit
+from flexops.logic.triggers import CONTROL_BLOCK, control_block, find_unit
 from flexops.logic.unit_commitment import add_startup_shutdown
 
 STATES = ("on", "past_start", "past_stop")
 
 
 def _names(node):
-    """Return ``when`` as plain JSON data, with trigger components named."""
+    """Return ``when`` as plain JSON data, with components replaced by their names."""
     if isinstance(node, dict):
         return {key: _names(value) for key, value in node.items()}
     if isinstance(node, list | tuple):
         return [_names(value) for value in node]
-    if getattr(node, "ctype", None) is pyo.Var:
-        return f"{node.parent_block().local_name}.{node.local_name}"
-    return getattr(node, "local_name", node)
+    name = getattr(node, "name", node)
+    if isinstance(name, str):
+        return name.removeprefix(f"{CONTROL_BLOCK}.triggers.")
+    return node
+
+
+def _is_status(var) -> bool:
+    """Whether a time-indexed Var is on/off (a relaxed status still counts)."""
+    return var.local_name == "status" or next(iter(var.values())).is_binary()
+
+
+def _time_var(model, path, field: str):
+    """Return the time-indexed Var at ``path``, or raise naming the option."""
+    found = find_unit(model, path, field)
+    if getattr(found, "ctype", None) is not pyo.Var or set(found.keys()) != set(
+        find_time_block(model).time_index
+    ):
+        raise FlexConfigError(
+            f"{path!r} is not a time-indexed Var; name one, such as "
+            "'plant.pump.status' or 'plant.pump.flow_in'.",
+            field=field,
+            value=path,
+        )
+    return found
 
 
 def _steps(duration, dt) -> int:
@@ -44,26 +65,31 @@ def _steps(duration, dt) -> int:
 def add_control(
     model,
     *,
-    unit: str,
+    target: str,
     when,
     min_run=None,
     off_steps: list[int] | None = None,
-    output: str | None = None,
     set_point: float | None = None,
+    off_set_point: float = 0.0,
 ):
-    """Make a unit run exactly when its triggers say so.
+    """Make a status, or a set point, follow triggers.
+
+    A ``target`` that is a unit's ``status`` is on exactly while ``when`` holds. Any
+    other ``target`` is held at ``set_point`` while it holds and at ``off_set_point``
+    while it doesn't.
 
     ``when`` is a condition, or a nesting of ``{"and": [...]}``, ``{"or": [...]}``
     and ``{"not": ...}`` over conditions. A condition is a trigger (what
     :func:`~flexops.logic.triggers.add_trigger` returns, or its name), meaning its
     latched state, or its ``past_start`` / ``past_stop`` for the level itself
-    (``tank.past_start`` or ``"tank.past_start"``). For example, a pump that fills a
+    (``tank.past_start`` or ``"tank.past_start"``). It can also be an on/off Var, such
+    as ``"plant.pump.status"``, read in the same step. For example, a pump that fills a
     tank when the battery allows it, fills it regardless once the tank is low, and
-    never overfills it::
+    never overfills it, at a fixed rate::
 
         add_control(
             m,
-            unit="plant.pump",
+            target="plant.pump.status",
             when={
                 "and": [
                     {"or": [battery, tank.past_start]},
@@ -71,39 +97,44 @@ def add_control(
                 ]
             },
         )
+        add_control(
+            m, target="plant.pump.flow_in", when="plant.pump.status", set_point=40.0
+        )
 
-    Built as ``model.trigger_logic.controls.<unit>``.
+    Built as ``model.trigger_logic.controls.<target, with underscores for dots>``.
 
     Args:
         model: The model.
-        unit: Name of a unit with a ``status`` (see
-            :func:`~flexops.logic.status.add_status`).
-        when: The condition under which the unit runs.
+        target: The time-indexed Var to control, such as ``"plant.pump.status"`` (see
+            :func:`~flexops.logic.status.add_status`) or ``"plant.pump.flow_in"``.
+        when: The condition to follow.
         min_run: Shortest run once started, such as ``"1 h"``; the unit finishes it
-            even if its triggers let go. Must be a whole number of time steps.
+            even if its triggers let go. Must be a whole number of time steps. Only
+            for a status.
         off_steps: Time steps the unit must be off, such as maintenance. It also won't
-            start a run that one of them would cut short.
-        output: Name of a time-indexed Var on the unit to hold at ``set_point`` while
-            on and at 0 while off, for a unit whose rate would otherwise be free.
-        set_point: The value of ``output`` while on, in its own units.
+            start a run that one of them would cut short. Only for a status.
+        set_point: The target's value while ``when`` holds, in its own units. Required
+            unless the target is a status, which takes none.
+        off_set_point: The target's value while it doesn't.
 
     Returns:
         The control's block.
 
     Raises:
-        FlexConfigError: If the unit has no status or already has a control, a
-            condition is unknown or malformed, or ``min_run`` doesn't fit the time step.
+        FlexConfigError: If the target can't be controlled, already has a control or
+            is given options for the other kind, a condition is unknown or malformed,
+            or ``min_run`` doesn't fit the time step.
     """
     return build_control(
         model,
         # Rebuilt after the triggers, which it needs: see add_trigger.
-        _name=f"trigger_logic_2_control_{unit}",
-        unit=unit,
+        _name=f"trigger_logic_2_control_{target}",
+        target=target,
         when=_names(when),
         min_run=min_run,
         off_steps=off_steps,
-        output=output,
         set_point=set_point,
+        off_set_point=off_set_point,
     )
 
 
@@ -111,42 +142,53 @@ def add_control(
 def build_control(
     model,
     *,
-    unit,
+    target,
     when,
     min_run,
     off_steps,
-    output,
     set_point,
+    off_set_point,
 ):
     """Build what :func:`add_control` describes; the step a spec records and re-runs."""
     holder = control_block(model)
-    target = find_unit(model, unit, "unit")
-    if target.component("status") is None:
-        raise FlexConfigError(
-            f"{unit!r} has no status to control; attach one with add_status first.",
-            field="unit",
-            value=unit,
-        )
-    name = unit.replace(".", "_").replace("[", "_").replace("]", "")
+    var = _time_var(model, target, "target")
+    is_status = _is_status(var)
+    name = target.replace(".", "_").replace("[", "_").replace("]", "")
     if holder.controls.component(name) is not None:
         raise FlexConfigError(
-            f"{unit!r} already has a control.", field="unit", value=unit
+            f"{target!r} already has a control.", field="target", value=target
         )
-    if (output is None) != (set_point is None):
+    if is_status != (set_point is None):
         raise FlexConfigError(
-            "output and set_point go together; give both or neither.",
+            (
+                f"{target!r} is a status, so it takes no set_point."
+                if is_status
+                else f"{target!r} is not a status, so it needs a set_point."
+            ),
             field="set_point",
+            value=set_point,
         )
-    rate = None if output is None else target.component(output)
-    if output is not None and rate is None:
-        raise FlexConfigError(
-            f"{unit!r} has no {output!r} to hold.", field="output", value=output
-        )
+    for field, value in (("min_run", min_run), ("off_steps", off_steps)):
+        if value and not is_status:
+            raise FlexConfigError(
+                f"{field} is for a status; {target!r} is a set point. Control the "
+                "unit's status, and use that status as this control's when=.",
+                field=field,
+                value=value,
+            )
 
     def check(node):
         if isinstance(node, str):
             trigger, _, state = node.partition(".")
             if holder.triggers.component(trigger) and (state or "on") in STATES:
+                return
+            other = model.find_component(node)
+            if (
+                getattr(other, "ctype", None) is pyo.Var
+                and other is not var
+                and set(other.keys()) == set(find_time_block(model).time_index)
+                and _is_status(other)
+            ):
                 return
         elif isinstance(node, dict) and len(node) == 1:
             ((op, args),) = node.items()
@@ -158,7 +200,8 @@ def build_control(
                 return
         raise FlexConfigError(
             f"Unknown condition {node!r}; use a trigger's name (optionally followed "
-            'by .past_start or .past_stop), {"and": [...]}, {"or": [...]} or '
+            "by .past_start or .past_stop), another on/off Var, "
+            '{"and": [...]}, {"or": [...]} or '
             '{"not": ...}.',
             field="when",
             value=node,
@@ -170,7 +213,6 @@ def build_control(
     time, last = tb.time_index, tb.n_points
     hold = _steps(min_run, tb.dt)
     off = set(off_steps or ())
-    status = target.status
     c = pyo.Block(concrete=True)
     holder.controls.add_component(name, c)
 
@@ -191,7 +233,10 @@ def build_control(
         """Return ``{t: expression}`` for a node, adding its rows."""
         if isinstance(node, str):
             trigger, _, state = node.partition(".")
-            return holder.triggers.component(trigger).component(state or "on")
+            found = holder.triggers.component(trigger)
+            if found is None:
+                return model.find_component(node)
+            return found.component(state or "on")
         ((op, args),) = node.items()
         if op == "not":
             inner = build(args)
@@ -211,11 +256,25 @@ def build_control(
         return {t: c.node[i, t] for t in time}
 
     root = build(when)
-    c.wanted = pyo.Var(time, bounds=(0, 1), doc="1 when the triggers ask for the unit.")
+    c.wanted = pyo.Var(time, bounds=(0, 1), doc="1 while the condition holds.")
     c.asked = pyo.Constraint(time, rule=lambda b, t: b.wanted[t] == root[t])
 
-    if hold > 1 and target.component("startup") is None:
-        add_startup_shutdown(target, status, min_uptime=hold)
+    if not is_status:
+        rate_units = pyunits.get_units(var[time.first()])
+        c.follow = pyo.Constraint(
+            time,
+            rule=lambda b, t: (
+                var[t]
+                == (off_set_point + (set_point - off_set_point) * b.wanted[t])
+                * rate_units
+            ),
+            doc="The target is at its set point while wanted, else at the off one.",
+        )
+        return c
+
+    status, unit = var, var.parent_block()
+    if hold > 1 and unit.component("startup") is None:
+        add_startup_shutdown(unit, status, min_uptime=hold)
 
     c.follow = pyo.ConstraintList(doc="The unit's status follows wanted.")
     for t in time:
@@ -226,7 +285,7 @@ def build_control(
         # 1 while a run that has already started must go on
         running_in = 0
         if hold > 1:
-            running_in = sum(target.startup[i] for i in range(max(1, t - hold + 1), t))
+            running_in = sum(unit.startup[i] for i in range(max(1, t - hold + 1), t))
             running_in += status[0] if 0 < t < hold else 0
             c.follow.add(status[t] >= running_in)
         c.follow.add(status[t] <= c.wanted[t] + running_in)
@@ -237,9 +296,4 @@ def build_control(
         else:
             c.follow.add(status[t] >= c.wanted[t])
 
-    if output is not None:
-        unit_of_rate = pyunits.get_units(rate[time.first()])
-        c.output = pyo.Constraint(
-            time, rule=lambda _, t: rate[t] == set_point * unit_of_rate * status[t]
-        )
     return c

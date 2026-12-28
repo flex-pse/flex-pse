@@ -18,10 +18,15 @@ the value is `start_direction` `start`, off when it is `stop_direction` `stop`, 
 its last state in between. The directions are `"less_than"` (the default for `start`) and
 `"greater_than"` (the default for `stop`). If both hold at once, stop wins. A Var other
 than a tank's `level` or `volume` or a battery's `soc` or `charge` also needs `initial`.
+Leave out `stop` for a plain condition with no latch.
 
-A **control** makes a unit's `status` follow triggers, nested in `{"and": [...]}`,
-`{"or": [...]}` and `{"not": ...}`. Here the pump runs while the battery allows it, runs
-regardless once the tank is low, and never runs when it's full:
+The signal can also be the clock, in hours: `"hour_of_day"` or `"elapsed_hours"` since
+the horizon began. A step that begins exactly on a level is past it.
+
+A **control** makes a unit's `status`, or a set point, follow triggers, nested in
+`{"and": [...]}`, `{"or": [...]}` and `{"not": ...}`. Here the pump runs while the
+battery allows it, runs regardless once the tank is low, and never runs when it's full or
+from 16:00 to 21:00:
 
 ```python
 from flexops.logic import add_control, add_trigger
@@ -44,35 +49,48 @@ battery = add_trigger(
     stop=0.3,
     stop_direction="less_than",
 )
+peak = add_trigger(
+    m,
+    name="peak",
+    signal="hour_of_day",
+    start=16,
+    start_direction="greater_than",
+    stop=21,
+    stop_direction="greater_than",
+)
 add_control(
     m,
-    unit="plant.pump",
+    target="plant.pump.status",
     when={
         "and": [
             {"or": [battery, tank.past_start]},
-            {"not": tank.past_stop},
+            {"not": {"or": [tank.past_stop, peak]}},
         ]
     },
     min_run="1 h",
-    output="flow_in",
-    set_point=40.0,
 )
+add_control(m, target="plant.pump.flow_in", when="plant.pump.status", set_point=40.0)
 ```
 
-A trigger in `when` means its latched state. `.past_start` and `.past_stop` mean the level
-itself, right now. The unit needs a `status` from `add_status`. Give `output` and
-`set_point` when the unit's rate would otherwise be free between its limits.
+A trigger in `when` means its latched state. `.past_start` and `.past_stop` mean the
+condition itself, right now. A `status` target needs `add_status` on its unit. Any other
+target is held at `set_point` while `when` holds and at `off_set_point` (0 unless given)
+while it doesn't, so a rate can switch between two speeds with no status. `when` can name
+a status too, as the second control does: the rate then also follows `min_run`.
 
-Triggers read the level as each step begins, so a unit reacts one step after a level is
+For a window over midnight, make the trigger for the day and use `{"not": day}`.
+
+Triggers on a level read it as each step begins, so a unit reacts one step after a level is
 crossed. A short time step follows a real controller more closely.
 
 ## Simulate
 
 ```python
-from flexops.logic import simulate
+from flexcore.solvers import get_solver
 
 pyo.TransformationFactory("network.expand_arcs").apply_to(m)
-result = simulate(m)
+solver = get_solver(model=m)
+result = solver.simulate(m, m.time_block)
 if not result.ok:
     print("The plant leaves its limits at", result.failed_at)
 ```
@@ -88,11 +106,11 @@ exactly on a trigger may count either way.
 ```python
 from flexops.logic import centre_triggers, fix_triggers, free_triggers
 
-free_triggers(m)
+free_triggers(m, names=["tank", "battery"])
 get_solver(model=m).solve(m, time_limit=600)
 
 fix_triggers(m, centre_triggers(m))
-simulate(m)
+solver.simulate(m, m.time_block)
 ```
 
 The solver leaves a level at the edge of the range that gives its schedule.

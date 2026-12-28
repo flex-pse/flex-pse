@@ -33,6 +33,7 @@ from flexcore.solvers.registry import (
     _solver_runtime_env,
     available_solvers,
 )
+from flexcore.solvers.simulation import SimulationResult, run_simulation
 from flexcore.solvers.strategies import (
     RELAXED_CLASS,
     Direct,
@@ -232,6 +233,32 @@ class SolverFacade:
             model, self.problem_class, run_step, warmstart
         )
         return results
+
+    def simulate(self, model, time_block, *, window: int = 16) -> SimulationResult:
+        """Solve ``model`` a few steps at a time, each from where the last one ended.
+
+        Use it when nothing is left to decide, as in a plant run on fixed triggers, so
+        every status, flow and level follows from the step before. The answer is then
+        the same as solving the whole horizon at once, usually sooner than a solver
+        would find it. A decision that *is* free is made without looking ahead or at
+        the objective.
+
+        The solution is left on the model, with every Var and Constraint fixed, free,
+        active or inactive as it was before. :attr:`last_report` holds every solver
+        call.
+
+        Args:
+            model: A built model with its arcs expanded.
+            time_block: The model's ``TimeBlock``: its ``time_index`` gives the steps
+                and its ``timestamp_of`` names one that fails.
+            window: Steps solved together. It trades speed, not answers, when nothing
+                is free: one step at a time is several times slower on long horizons.
+
+        Returns:
+            The result; :attr:`SimulationResult.failed_at` says when the plant first
+            left its limits, such as a tank running dry.
+        """
+        return run_simulation(self, model, time_block, window)
 
 
 def _select(problem_class: ProblemClass, prefer: str | None = None) -> str:

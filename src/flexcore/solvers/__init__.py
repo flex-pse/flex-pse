@@ -4,6 +4,7 @@ Public API:
     - :func:`classify` and :class:`ProblemClass` -- model classification.
     - :func:`available_solvers` -- installed subset of the capability matrix.
     - :func:`get_solver` and :class:`SolverFacade` -- solver selection facade.
+    - :class:`SimulationResult` -- how ``SolverFacade.simulate`` ended.
     - :class:`SolverSettings` and :class:`SolverOption` -- solver-neutral tuning.
     - :class:`Direct`, :class:`RelaxAndFix`, :class:`SolveStrategy`,
       :class:`SolveReport`, :class:`StepResult` -- solve strategies.
@@ -13,6 +14,7 @@ from flexcore.solvers.classify import ProblemClass, classify
 from flexcore.solvers.facade import SolverFacade, get_solver
 from flexcore.solvers.options import SolverOption, SolverSettings
 from flexcore.solvers.registry import available_solvers
+from flexcore.solvers.simulation import SimulationResult
 from flexcore.solvers.strategies import (
     Direct,
     RelaxAndFix,
@@ -27,6 +29,7 @@ __all__ = [
     "available_solvers",
     "get_solver",
     "SolverFacade",
+    "SimulationResult",
     "SolverOption",
     "SolverSettings",
     "Direct",

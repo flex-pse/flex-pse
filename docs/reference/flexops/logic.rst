@@ -100,7 +100,7 @@ Triggers and controls
 ---------------------
 
 A trigger latches on at one level and off at another, and a control makes a unit's
-status follow triggers. See :doc:`../../how_to/run_a_plant_on_triggers`.
+status or a set point follow triggers. See :doc:`../../how_to/run_a_plant_on_triggers`.
 
 .. currentmodule:: flexops.logic.triggers
 
@@ -117,13 +117,6 @@ status follow triggers. See :doc:`../../how_to/run_a_plant_on_triggers`.
 .. currentmodule:: flexops.logic.controls
 
 .. autofunction:: add_control
-
-.. currentmodule:: flexops.logic.simulation
-
-.. autofunction:: simulate
-
-.. autoclass:: SimulationResult
-   :members:
 
 Spec records
 ------------

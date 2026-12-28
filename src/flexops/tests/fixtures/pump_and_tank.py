@@ -6,7 +6,8 @@ import pyomo.environ as pyo
 from pyomo.environ import units as pyunits
 
 import flexops as fo
-from flexops.logic import add_status
+from flexcore.solvers import get_solver
+from flexops.logic import add_control, add_status
 
 M3H = pyunits.m**3 / pyunits.hr
 RATED = 40.0
@@ -52,6 +53,19 @@ def expand(m):
     """Expand the model's arcs, as every solve needs."""
     pyo.TransformationFactory("network.expand_arcs").apply_to(m)
     return m
+
+
+def simulate(m, **options):
+    """Simulate the model with the solver the facade picks for it."""
+    return get_solver(model=m).simulate(m, m.time_block, **options)
+
+
+def run_pump(m, when="tank", **options):
+    """Control the pump's status by ``when``, at its rated flow while on."""
+    add_control(m, target="plant.pump.status", when=when, **options)
+    add_control(
+        m, target="plant.pump.flow_in", when="plant.pump.status", set_point=RATED
+    )
 
 
 def statuses(m) -> list[int]:

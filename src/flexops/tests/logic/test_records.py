@@ -18,8 +18,6 @@ NOT_RECORDED = {
     "unrelax": "solve strategy",
     "add_trigger": "recorded as a spec extension",
     "add_control": "recorded as a spec extension",
-    "simulate": "solve strategy",
-    "SimulationResult": "return type",
     "trigger_levels": "only reads",
     "centre_triggers": "only reads",
     "free_triggers": "solve strategy",
