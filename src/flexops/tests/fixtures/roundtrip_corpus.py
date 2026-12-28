@@ -14,10 +14,13 @@ from flexops.core.resources import Resource
 from flexops.costing import currency_units
 from flexops.logic import (
     add_conditional,
+    add_control,
     add_startup_shutdown,
     add_status,
+    add_trigger,
     register_parallel_group,
 )
+from flexops.tests.fixtures.pump_and_tank import pump_and_tank
 from flexops.tests.fixtures.utility_units import add_grid, utility_package
 from flexops.tests.sample_extensions import minimize_power, terminal_level
 
@@ -1030,6 +1033,26 @@ def surrogate_and_dispatch() -> pyo.ConcreteModel:
     return m
 
 
+# --- trigger_control ---
+
+
+def trigger_control() -> pyo.ConcreteModel:
+    """A pump that follows a trigger on its tank's level, with a minimum run."""
+    m = pump_and_tank(6)
+    add_trigger(m, name="tank", signal="plant.tank", start=0.3, stop=0.8)
+    add_control(
+        m,
+        unit="plant.pump",
+        any_of=["tank"],
+        none_of=["tank.past_stop"],
+        min_run="2 h",
+        off_steps=[4],
+        output="flow_in",
+        set_point=40.0,
+    )
+    return m
+
+
 # --- two_property_packages ---
 
 
@@ -1169,6 +1192,7 @@ CASES = {
     "surrogate_and_dispatch": (surrogate_and_dispatch, False, "unit"),
     "task_group": (task_group, False, "unit"),
     "task_ports": (task_ports, False, "unit"),
+    "trigger_control": (trigger_control, False, "unit"),
     "two_property_packages": (two_property_packages, False, "unit"),
     "units_on_model": (units_on_model, True, "unit"),
 }

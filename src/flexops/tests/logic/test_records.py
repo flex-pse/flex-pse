@@ -13,8 +13,19 @@ from flexops.logic._records import LogicRecord, suppress_logic_records
 from flexops.testing import dummy_time_block
 from flexops.unit_models import BatteryModel, Pump
 
-NOT_RECORDED = {"relax": "solve strategy", "unrelax": "solve strategy"}
-"""Public helpers with no spec form, and why."""
+NOT_RECORDED = {
+    "relax": "solve strategy",
+    "unrelax": "solve strategy",
+    "add_trigger": "recorded as a spec extension",
+    "add_control": "recorded as a spec extension",
+    "simulate": "solve strategy",
+    "SimulationResult": "return type",
+    "trigger_levels": "only reads",
+    "centre_triggers": "only reads",
+    "free_triggers": "solve strategy",
+    "fix_triggers": "updates add_trigger's extension record",
+}
+"""Public names that leave no logic record, and why."""
 
 KW = pyunits.kW
 

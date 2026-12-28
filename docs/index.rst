@@ -42,6 +42,7 @@ schedule flexible industrial energy operations.
    how_to/round_trip_a_model
    how_to/parameterize_from_data
    how_to/fit_a_surrogate_from_a_sweep
+   how_to/run_a_plant_on_triggers
    how_to/run_a_design_study
 
 .. toctree::
