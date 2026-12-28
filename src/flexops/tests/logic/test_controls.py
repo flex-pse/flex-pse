@@ -9,7 +9,7 @@ from flexops.tests.fixtures.pump_and_tank import expand, pump_and_tank, replay, 
 
 PUMP = {
     "unit": "plant.pump",
-    "any_of": ["tank"],
+    "when": "tank",
     "output": "flow_in",
     "set_point": 40.0,
 }
@@ -18,7 +18,7 @@ PUMP = {
 def controlled(n=24, step_min=60, start=0.3, stop=0.8, **options):
     """Return the pump and tank with a trigger on the level driving the pump."""
     m = pump_and_tank(n, step_min)
-    add_trigger(m, name="tank", signal="plant.tank", start=start, stop=stop)
+    add_trigger(m, name="tank", signal="plant.tank.level", start=start, stop=stop)
     add_control(m, **{**PUMP, **options})
     return expand(m)
 
@@ -70,22 +70,25 @@ def test_off_steps_stop_the_unit_and_delay_a_run_they_would_cut():
 @pytest.mark.component
 @pytest.mark.needs_highs
 @pytest.mark.parametrize(
-    ("conditions", "expected"),
+    ("when", "expected"),
     [
-        ({"any_of": ["yes"]}, 1),
-        ({"any_of": ["no", "yes"]}, 1),
-        ({"any_of": ["no"]}, 0),
-        ({"any_of": ["yes"], "all_of": ["no"]}, 0),
-        ({"any_of": ["yes"], "all_of": ["yes"], "none_of": ["no"]}, 1),
-        ({"any_of": ["yes"], "none_of": ["yes"]}, 0),
-        ({"any_of": ["yes.past_start"], "none_of": ["yes.past_stop"]}, 1),
+        ("yes", 1),
+        ("no", 0),
+        ({"or": ["no", "yes"]}, 1),
+        ({"and": ["no", "yes"]}, 0),
+        ({"not": "no"}, 1),
+        ({"and": ["yes", {"not": "yes"}]}, 0),
+        ({"or": ["no", {"and": ["yes", {"not": "no"}]}]}, 1),
+        ({"and": ["yes", {"or": ["no", {"not": "yes"}]}]}, 0),
+        ({"not": {"or": ["no", "yes"]}}, 0),
+        ({"and": ["yes.past_start", {"not": "yes.past_stop"}]}, 1),
     ],
 )
-def test_conditions_combine_as_any_all_and_none(conditions, expected):
+def test_conditions_combine_as_nested_and_or_not(when, expected):
     m = pump_and_tank(1)  # at 0.5: past "yes"'s start, past "no"'s stop
-    add_trigger(m, name="yes", signal="plant.tank", start=0.6, stop=0.9)
-    add_trigger(m, name="no", signal="plant.tank", start=0.1, stop=0.4)
-    add_control(m, **{**PUMP, **conditions})
+    add_trigger(m, name="yes", signal="plant.tank.level", start=0.6, stop=0.9)
+    add_trigger(m, name="no", signal="plant.tank.level", start=0.1, stop=0.4)
+    add_control(m, **{**PUMP, "when": when})
 
     simulate(expand(m))
 
@@ -98,9 +101,12 @@ def test_conditions_combine_as_any_all_and_none(conditions, expected):
     [
         ({"unit": "plant.nowhere"}, "unit"),
         ({"unit": "plant.tank"}, "unit"),
-        ({"any_of": []}, "any_of"),
-        ({"any_of": ["tnak"]}, "any_of"),
-        ({"none_of": ["tank.full"]}, "none_of"),
+        ({"when": []}, "when"),
+        ({"when": "tnak"}, "when"),
+        ({"when": "tank.full"}, "when"),
+        ({"when": {"or": []}}, "when"),
+        ({"when": {"xor": ["tank"]}}, "when"),
+        ({"when": {"and": ["tank", {"not": "tnak"}]}}, "when"),
         ({"min_run": "90 min"}, "min_run"),
         ({"set_point": None}, "set_point"),
         ({"output": "speed"}, "output"),
@@ -108,11 +114,22 @@ def test_conditions_combine_as_any_all_and_none(conditions, expected):
 )
 def test_bad_options_raise_naming_the_field(change, field):
     m = pump_and_tank(3)
-    add_trigger(m, name="tank", signal="plant.tank", start=0.3, stop=0.8)
+    add_trigger(m, name="tank", signal="plant.tank.level", start=0.3, stop=0.8)
     with pytest.raises(FlexConfigError) as excinfo:
         add_control(m, **{**PUMP, **change})
     assert excinfo.value.field == field
     add_control(m, **PUMP)  # nothing half-built is left in the way
+
+
+@pytest.mark.unit
+def test_a_control_takes_the_triggers_themselves():
+    m = pump_and_tank(3)
+    tank = add_trigger(m, name="tank", signal="plant.tank.level", start=0.3, stop=0.8)
+    add_control(m, **{**PUMP, "when": {"or": [tank, {"not": tank.past_stop}]}})
+
+    assert m._flex_extensions[-1]["options"]["when"] == {
+        "or": ["tank", {"not": "tank.past_stop"}]
+    }
 
 
 @pytest.mark.unit

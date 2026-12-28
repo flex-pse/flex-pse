@@ -29,7 +29,7 @@ continuous Var may change, step-to-step or over a multi-step window.
 (variation, off-design operation, throughput) instead of forbidding them.
 
 :func:`add_trigger` and :func:`add_control` are **model-level** too: a trigger latches
-on at one level of a tank, a battery or a bounded Var and off at another, and a control
+on at one level of a named value and off at another, and a control
 makes a unit's status follow triggers. The levels are Vars, fixed until
 :func:`free_triggers`, and :func:`simulate` runs the plant on them.
 """

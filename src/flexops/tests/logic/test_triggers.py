@@ -2,7 +2,9 @@
 
 import pyomo.environ as pyo
 import pytest
+from pyomo.environ import units as pyunits
 
+import flexops as fo
 from flexcore.exceptions import FlexConfigError
 from flexops.logic import (
     add_trigger,
@@ -13,7 +15,7 @@ from flexops.logic import (
 )
 from flexops.tests.fixtures.pump_and_tank import pump_and_tank
 
-TANK = {"name": "tank", "signal": "plant.tank", "start": 0.3, "stop": 0.8}
+TANK = {"name": "tank", "signal": "plant.tank.level", "start": 0.3, "stop": 0.8}
 
 
 def feasible(block, t, *, level, start, stop, on, before) -> bool:
@@ -60,9 +62,14 @@ def test_only_the_controllers_answer_is_feasible(level, expected, before):
 
 @pytest.mark.unit
 @pytest.mark.parametrize(("level", "expected"), [(0.2, 0), (0.9, 1)])
-def test_start_above_stop_turns_on_when_the_level_rises(level, expected):
+def test_reversed_directions_turn_on_when_the_level_rises(level, expected):
     m = pump_and_tank(3)
-    block = add_trigger(m, **{**TANK, "start": 0.8, "stop": 0.3})
+    block = add_trigger(
+        m,
+        **{**TANK, "start": 0.8, "stop": 0.3},
+        start_direction="greater_than",
+        stop_direction="less_than",
+    )
     flags = {"start": int(level > 0.8), "stop": int(level < 0.3)}
 
     for on in (0, 1):
@@ -72,10 +79,33 @@ def test_start_above_stop_turns_on_when_the_level_rises(level, expected):
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
+    ("level", "on"), [(0.1, 0), (0.3, 1), (0.7, None)], ids=["both", "start", "none"]
+)
+def test_the_same_direction_twice_gives_a_window_where_stop_wins(level, on):
+    m = pump_and_tank(3)
+    block = add_trigger(
+        m, **{**TANK, "start": 0.5, "stop": 0.2}, stop_direction="less_than"
+    )
+    flags = {"start": int(level < 0.5), "stop": int(level < 0.2)}
+
+    for before in (0, 1):
+        allowed = [
+            x
+            for x in (0, 1)
+            if feasible(block, 1, level=level, on=x, before=before, **flags)
+        ]
+        assert allowed == [before if on is None else on]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
     ("change", "field"),
     [
         ({"signal": "plant.nowhere"}, "signal"),
-        ({"signal": "plant.pump"}, "signal"),
+        ({"signal": "plant.tank"}, "signal"),
+        ({"signal": "plant.tank.capacity"}, "signal"),
+        ({"start_direction": "below"}, "start_direction"),
+        ({"stop_direction": "above"}, "stop_direction"),
         ({"stop": 0.31}, "stop"),
         ({"stop": 1.2}, "stop"),
         ({"start": -0.1}, "start"),
@@ -97,18 +127,30 @@ def test_a_name_is_used_once():
 
 
 @pytest.mark.unit
-def test_a_plain_var_needs_an_initial_value_and_bounds():
+def test_a_tank_knows_its_start_and_any_other_var_needs_one():
     m = pump_and_tank(3)
     volume = {**TANK, "signal": "plant.tank.volume", "start": 30.0, "stop": 80.0}
-
-    with pytest.raises(FlexConfigError, match="initial="):
-        add_trigger(m, **volume)
-    block = add_trigger(m, **volume, initial=50.0)
+    block = add_trigger(m, **volume)
     assert pyo.value(block.signal[0]) == 50.0
 
-    unbounded = {**volume, "name": "flow", "signal": "plant.source.withdrawal"}
+    flow = {**volume, "name": "flow", "signal": "plant.pump.flow_in"}
+    m.plant.pump.flow_in[0].parent_component().setub(100.0)
+    with pytest.raises(FlexConfigError, match="initial="):
+        add_trigger(m, **flow)
+    block = add_trigger(m, **flow, initial=40.0)
+    assert pyo.value(block.signal[0]) == 40.0
+
+    unbounded = {**volume, "name": "draw", "signal": "plant.source.withdrawal"}
     with pytest.raises(FlexConfigError, match="both bounds"):
         add_trigger(m, **unbounded, initial=0.0)
+
+
+@pytest.mark.unit
+def test_a_battery_is_watched_by_its_state_of_charge():
+    m = pump_and_tank(3)
+    m.plant.battery = fo.BatteryModel(energy_capacity=10 * pyunits.kWh, initial_soc=0.6)
+    block = add_trigger(m, **{**TANK, "signal": "plant.battery.soc"})
+    assert pyo.value(block.signal[0]) == pytest.approx(0.6)
 
 
 @pytest.mark.unit
@@ -137,7 +179,7 @@ def test_unknown_names_and_a_reversed_direction_raise():
         free_triggers(m, names=["tnak"])
     with pytest.raises(FlexConfigError, match="No trigger named"):
         fix_triggers(m, {"tnak": {"start": 0.4}})
-    with pytest.raises(FlexConfigError, match="direction"):
+    with pytest.raises(FlexConfigError, match="other way round"):
         fix_triggers(m, {"tank": {"start": 0.9}})
 
 

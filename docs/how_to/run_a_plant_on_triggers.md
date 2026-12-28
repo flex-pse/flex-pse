@@ -12,32 +12,54 @@ rules in the model as equations, so one model answers three questions:
 
 ## Add triggers and controls
 
-A **trigger** watches a level. It latches on at `start` and off at `stop`, and holds its
-last state in between. The order of the two sets the direction: `start` below `stop`
-fills a tank, and `start` above `stop` allows a load once a battery is charged. A tank
-is watched by its fill fraction and a battery by its state of charge. Any other
-time-indexed Var works if it has both bounds and you pass `initial`.
+A **trigger** watches one value, named by its path: `plant.tank.level`,
+`plant.battery.soc`, or any other time-indexed Var with both bounds. It latches on when
+the value is `start_direction` `start`, off when it is `stop_direction` `stop`, and holds
+its last state in between. The directions are `"less_than"` (the default for `start`) and
+`"greater_than"` (the default for `stop`). If both hold at once, stop wins. A Var other
+than a tank's `level` or `volume` or a battery's `soc` or `charge` also needs `initial`.
 
-A **control** makes a unit's `status` follow triggers. Here the pump runs while the
-battery allows it, runs regardless once the tank is low, and never runs when it's full:
+A **control** makes a unit's `status` follow triggers, nested in `{"and": [...]}`,
+`{"or": [...]}` and `{"not": ...}`. Here the pump runs while the battery allows it, runs
+regardless once the tank is low, and never runs when it's full:
 
 ```python
 from flexops.logic import add_control, add_trigger
 
-add_trigger(m, name="tank", signal="plant.tank", start=0.35, stop=0.85)
-add_trigger(m, name="battery", signal="plant.battery", start=0.6, stop=0.3)
+tank = add_trigger(
+    m,
+    name="tank",
+    signal="plant.tank.level",
+    start=0.35,
+    start_direction="less_than",
+    stop=0.85,
+    stop_direction="greater_than",
+)
+battery = add_trigger(
+    m,
+    name="battery",
+    signal="plant.battery.soc",
+    start=0.6,
+    start_direction="greater_than",
+    stop=0.3,
+    stop_direction="less_than",
+)
 add_control(
     m,
     unit="plant.pump",
-    any_of=["battery", "tank.past_start"],
-    none_of=["tank.past_stop"],
+    when={
+        "and": [
+            {"or": [battery, tank.past_start]},
+            {"not": tank.past_stop},
+        ]
+    },
     min_run="1 h",
     output="flow_in",
     set_point=40.0,
 )
 ```
 
-A trigger's name means its latched state. `.past_start` and `.past_stop` mean the level
+A trigger in `when` means its latched state. `.past_start` and `.past_stop` mean the level
 itself, right now. The unit needs a `status` from `add_status`. Give `output` and
 `set_point` when the unit's rate would otherwise be free between its limits.
 

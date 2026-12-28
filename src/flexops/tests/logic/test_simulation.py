@@ -19,13 +19,14 @@ from flexops.logic import (
     simulate,
     trigger_levels,
 )
+from flexops.logic.simulation import _time_position
 from flexops.tests.fixtures.pump_and_tank import expand, pump_and_tank, statuses
 
 
 def controlled(n=24, demand=10.0):
     m = pump_and_tank(n, demand=demand)
-    add_trigger(m, name="tank", signal="plant.tank", start=0.313, stop=0.787)
-    add_control(m, unit="plant.pump", any_of=["tank"], output="flow_in", set_point=40.0)
+    add_trigger(m, name="tank", signal="plant.tank.level", start=0.313, stop=0.787)
+    add_control(m, unit="plant.pump", when="tank", output="flow_in", set_point=40.0)
     return m
 
 
@@ -154,3 +155,32 @@ def test_a_saved_model_keeps_its_triggers_and_new_levels(tmp_path):
     simulate(m)
     simulate(rebuilt)
     assert statuses(rebuilt) == statuses(m)
+
+
+@pytest.mark.component
+@pytest.mark.needs_highs
+def test_a_var_indexed_by_something_else_is_not_mistaken_for_a_time_step():
+    m = expand(controlled())
+    m.total = pyo.Var(range(3), initialize=0.0)
+    m.add_up = pyo.Constraint(expr=m.total[1] == sum(m.plant.pump.flow_in.values()))
+
+    assert simulate(m).ok
+    assert pyo.value(m.total[1]) == pytest.approx(40.0 * sum(statuses(m)))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("index", "position"),
+    [
+        (range(4), 0),
+        ([1, 2, 3], 0),
+        (range(3), None),
+        ([(t, lag) for t in range(4) for lag in range(2)], 0),
+        ([("a", t) for t in range(4)], 1),
+    ],
+    ids=["time", "from_1", "not_time", "time_lag", "name_time"],
+)
+def test_only_an_index_over_time_or_its_tail_is_a_time_step(index, position):
+    m = pyo.ConcreteModel()
+    m.x = pyo.Var(list(index))
+    assert _time_position(m.x, range(4)) == position

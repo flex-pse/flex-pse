@@ -12,6 +12,16 @@ CONTROL_BLOCK = "trigger_logic"
 
 EDGES = ("start", "stop")
 
+SIGNS = {"less_than": -1, "greater_than": 1}
+
+# attribute a unit carries: (its value before step 0, the Var that scales it)
+_INITIAL = {
+    "level": ("initial_volume", "capacity"),
+    "volume": ("initial_volume", None),
+    "soc": ("charge_init", "energy_capacity"),
+    "charge": ("charge_init", None),
+}
+
 
 def control_block(model):
     """Return ``model.trigger_logic``, building it on first use."""
@@ -40,11 +50,6 @@ def find_unit(model, path: str, field: str):
     return found
 
 
-def _has(block, *names) -> bool:
-    """Whether a block carries every named component."""
-    return all(block.component(name) is not None for name in names)
-
-
 def _sensor(model, path: str, initial: float | None):
     """Return ``(level(t), lower, upper)`` for a trigger's signal.
 
@@ -53,46 +58,49 @@ def _sensor(model, path: str, initial: float | None):
     react to a level it has not produced yet.
     """
     found = find_unit(model, path, "signal")
-    is_block = getattr(found, "ctype", None) is pyo.Block
-    if is_block and _has(found, "level", "initial_volume"):
-        series, first = found.level, found.initial_volume / found.capacity
-        lower, upper = 0.0, 1.0
-    elif is_block and _has(found, "soc", "charge_init"):
-        series, first = found.soc, found.charge_init / found.energy_capacity
-        lower, upper = 0.0, 1.0
-    elif getattr(found, "ctype", None) is pyo.Var and found.is_indexed():
-        if initial is None:
-            raise FlexConfigError(
-                f"A trigger on the variable {path!r} needs its value before step 0; "
-                "pass initial=.",
-                field="initial",
-            )
-        members = list(found.values())
-        if any(x.lb is None or x.ub is None for x in members):
-            raise FlexConfigError(
-                f"A trigger needs both bounds on {path!r}, to size its big-M rows.",
-                field="signal",
-                value=path,
-            )
-        unit = pyunits.get_units(members[0])
-        series = {t: found[t] / unit for t in found.index_set()}
-        first = float(initial)
-        lower, upper = min(x.lb for x in members), max(x.ub for x in members)
-        return (lambda t: series[t - 1] if t > 0 else first), lower, upper
-    else:
+    kind = getattr(found, "ctype", None)
+    if kind not in (pyo.Var, pyo.Expression) or not found.is_indexed():
         raise FlexConfigError(
-            f"{path!r} is not a tank, a battery or a time-indexed Var, so a trigger "
-            "can't watch it.",
+            f"{path!r} is not a time-indexed Var or Expression; name the value to "
+            "watch, such as 'plant.tank.level'.",
             field="signal",
             value=path,
         )
-    if initial is not None:
+    owner, attr = found.parent_block(), found.local_name
+    if kind is pyo.Expression:
+        # an Expression has no bounds; a state of charge is a fraction
+        bounds = [(0.0, 1.0)] if attr == "soc" else [(None, None)]
+    else:
+        bounds = [(x.lb, x.ub) for x in found.values()]
+    if any(lb is None or ub is None for lb, ub in bounds):
         raise FlexConfigError(
-            f"{path!r} already has its own starting level; drop initial=.",
+            f"A trigger needs both bounds on {path!r}, to size its big-M rows.",
+            field="signal",
+            value=path,
+        )
+    lower, upper = min(b[0] for b in bounds), max(b[1] for b in bounds)
+
+    start, scale = _INITIAL.get(attr, (None, None))
+    known = start is not None and owner.component(start) is not None
+    if known and initial is not None:
+        raise FlexConfigError(
+            f"{path!r} already has its own starting value; drop initial=.",
             field="initial",
             value=initial,
         )
-    return (lambda t: series[t - 1] if t > 0 else first), lower, upper
+    if not known and initial is None:
+        raise FlexConfigError(
+            f"A trigger on {path!r} needs its value before step 0; pass initial=.",
+            field="initial",
+        )
+    unit = pyunits.get_units(next(iter(found.values())))
+    if not known:
+        first = float(initial)
+    elif scale is None:
+        first = owner.component(start) / unit
+    else:
+        first = owner.component(start) / owner.component(scale)
+    return (lambda t: found[t - 1] / unit if t > 0 else first), lower, upper
 
 
 def add_trigger(
@@ -102,45 +110,54 @@ def add_trigger(
     signal: str,
     start: float,
     stop: float,
+    start_direction: str = "less_than",
+    stop_direction: str = "greater_than",
     deadband: float = 0.05,
     initially_on: bool = False,
     initial: float | None = None,
 ):
     r"""Add a trigger that latches on at ``start`` and off at ``stop``.
 
-    The order of the two levels sets the direction. With ``start < stop`` it turns on
-    when the level falls to ``start`` (filling a tank). With ``start > stop`` it turns
-    on when the level rises to ``start`` (allowing a load once a battery is charged).
-    Between the two it holds its last state.
+    It turns on when the signal is ``start_direction`` ``start``, off when it is
+    ``stop_direction`` ``stop``, and otherwise holds its last state. When both hold
+    at once, stop wins. The defaults fill a tank: on below ``start``, off above
+    ``stop``. To allow a load once a battery is charged, use
+    ``start_direction="greater_than"`` and ``stop_direction="less_than"``.
 
     Built as ``model.trigger_logic.triggers.<name>``, with ``start`` and ``stop`` (fixed
     Vars), the Binaries ``past_start[t]`` and ``past_stop[t]``, and ``on[t]``:
 
     .. math::
 
-        on_t \ge past\_start_t, \quad on_t \le 1 - past\_stop_t, \quad
-        on_{t-1} - past\_stop_t \le on_t \le on_{t-1} + past\_start_t
+        on_t \ge past\_start_t - past\_stop_t, \quad on_t \le 1 - past\_stop_t,
+        \quad on_{t-1} - past\_stop_t \le on_t \le on_{t-1} + past\_start_t
 
-    ``on`` is continuous but takes only 0 or 1, because the flags are Binary. A level
-    exactly on a trigger may count either way.
+    ``on`` is continuous but takes only 0 or 1, because the flags are Binary. A value
+    exactly on a level may count either way.
 
     Args:
         model: The model; it carries one ``TimeBlock``.
         name: The trigger's name, a valid attribute name.
-        signal: What it watches: the name of a tank (its fill fraction), a battery
-            (its state of charge) or any bounded, time-indexed Var.
+        signal: The time-indexed Var or Expression to watch, such as
+            ``"plant.tank.level"`` or ``"plant.battery.soc"``. A Var needs both
+            bounds.
         start: Level that turns it on, in the signal's own units.
         stop: Level that turns it off.
-        deadband: Smallest allowed gap between the two levels, in the same units.
+        start_direction: ``"less_than"`` or ``"greater_than"``.
+        stop_direction: ``"less_than"`` or ``"greater_than"``.
+        deadband: Smallest allowed gap between the two levels, in the signal's units.
+            Used only when the two directions differ.
         initially_on: State before step 0.
-        initial: The signal's value before step 0; only for a plain Var.
+        initial: The signal's value before step 0. A tank's ``level`` and ``volume``
+            and a battery's ``soc`` and ``charge`` know their own.
 
     Returns:
-        The trigger's block.
+        The trigger's block, which :func:`~flexops.logic.controls.add_control` accepts.
 
     Raises:
         FlexConfigError: If the name is taken, the signal can't be watched, a level is
-            outside the signal's range, or the levels are closer than ``deadband``.
+            outside the signal's range, a direction is unknown, or levels with
+            opposite directions overlap or are closer than ``deadband``.
     """
     return build_trigger(
         model,
@@ -150,6 +167,8 @@ def add_trigger(
         signal=signal,
         start=start,
         stop=stop,
+        start_direction=start_direction,
+        stop_direction=stop_direction,
         deadband=deadband,
         initially_on=initially_on,
         initial=initial,
@@ -157,7 +176,19 @@ def add_trigger(
 
 
 @extension
-def build_trigger(model, *, name, signal, start, stop, deadband, initially_on, initial):
+def build_trigger(
+    model,
+    *,
+    name,
+    signal,
+    start,
+    stop,
+    start_direction,
+    stop_direction,
+    deadband,
+    initially_on,
+    initial,
+):
     """Build what :func:`add_trigger` describes; the step a spec records and re-runs."""
     holder = control_block(model).triggers
     margin = control_block(model).margin
@@ -166,10 +197,22 @@ def build_trigger(model, *, name, signal, start, stop, deadband, initially_on, i
             f"There is already a trigger named {name!r}.", field="name", value=name
         )
     level, lower, upper = _sensor(model, signal, initial)
-    if deadband < 0 or abs(stop - start) < deadband or start == stop:
+    directions = {"start": start_direction, "stop": stop_direction}
+    for edge, direction in directions.items():
+        if direction not in SIGNS:
+            raise FlexConfigError(
+                f"{edge}_direction must be 'less_than' or 'greater_than', got "
+                f"{direction!r}.",
+                field=f"{edge}_direction",
+                value=direction,
+            )
+    # +1 or -1 when the levels bound a hysteresis band that must stay open, else 0
+    order = (SIGNS[stop_direction] - SIGNS[start_direction]) // 2
+    if order and (deadband < 0 or order * (stop - start) < max(deadband, 1e-9)):
         raise FlexConfigError(
-            f"Trigger {name!r} needs start and stop at least {deadband} apart, got "
-            f"{start} and {stop}.",
+            f"Trigger {name!r} starts {start_direction} {start} and stops "
+            f"{stop_direction} {stop}; stop must be at least {deadband} "
+            f"{'above' if order > 0 else 'below'} start.",
             field="stop",
             value=stop,
         )
@@ -193,22 +236,19 @@ def build_trigger(model, *, name, signal, start, stop, deadband, initially_on, i
     )
     block.start.fix()
     block.stop.fix()
-    rising = start > stop
-    # Only bites when the levels are free.
-    high, low = (block.start, block.stop) if rising else (block.stop, block.start)
-    block.deadband = pyo.Constraint(expr=high - low >= deadband)
+    if order:  # only bites when the levels are free
+        block.deadband = pyo.Constraint(
+            expr=order * (block.stop - block.start) >= deadband
+        )
 
     block.signal = pyo.Expression(
         time, rule=lambda _, t: level(t), doc="The level as step t begins."
     )
     span = upper - lower
-    for edge, limit, above in (
-        ("past_start", block.start, rising),
-        ("past_stop", block.stop, not rising),
-    ):
-        past = pyo.Var(time, domain=pyo.Binary, doc=f"1 when the level is {edge}.")
-        block.add_component(edge, past)
-        sign = 1 if above else -1
+    for edge in EDGES:
+        limit, sign = block.component(edge), SIGNS[directions[edge]]
+        past = pyo.Var(time, domain=pyo.Binary, doc=f"1 when past {edge}.")
+        block.add_component(f"past_{edge}", past)
 
         def reached(b, t, past=past, limit=limit, sign=sign):
             return sign * (b.signal[t] - limit) >= -span * (1 - past[t])
@@ -216,9 +256,9 @@ def build_trigger(model, *, name, signal, start, stop, deadband, initially_on, i
         def not_reached(b, t, past=past, limit=limit, sign=sign):
             return sign * (b.signal[t] - limit) <= -margin + (span + margin) * past[t]
 
-        block.add_component(f"{edge}_reached", pyo.Constraint(time, rule=reached))
+        block.add_component(f"past_{edge}_reached", pyo.Constraint(time, rule=reached))
         block.add_component(
-            f"{edge}_not_reached", pyo.Constraint(time, rule=not_reached)
+            f"past_{edge}_not_reached", pyo.Constraint(time, rule=not_reached)
         )
 
     block.on = pyo.Var(time, bounds=(0, 1), doc="The latched state, 0 or 1.")
@@ -226,7 +266,9 @@ def build_trigger(model, *, name, signal, start, stop, deadband, initially_on, i
     def before(b, t):
         return b.on[t - 1] if t > 0 else int(initially_on)
 
-    block.latch_on = pyo.Constraint(time, rule=lambda b, t: b.on[t] >= b.past_start[t])
+    block.latch_on = pyo.Constraint(
+        time, rule=lambda b, t: b.on[t] >= b.past_start[t] - b.past_stop[t]
+    )
     block.latch_off = pyo.Constraint(
         time, rule=lambda b, t: b.on[t] <= 1 - b.past_stop[t]
     )
@@ -297,8 +339,8 @@ def fix_triggers(model, levels: dict[str, dict[str, float]] | None = None) -> No
             :func:`trigger_levels` returns.
 
     Raises:
-        FlexConfigError: If a name is not a trigger, or new levels would reverse its
-            direction, which is built into its equations.
+        FlexConfigError: If a name is not a trigger, or new levels would close or
+            reverse the band between opposite directions.
     """
     triggers, levels = _triggers(model), levels or {}
     if unknown := set(levels) - set(triggers):
@@ -315,10 +357,11 @@ def fix_triggers(model, levels: dict[str, dict[str, float]] | None = None) -> No
         new = {e: pyo.value(block.component(e)) for e in EDGES} | levels.get(name, {})
         options = records.get(name)
         if options is not None:
-            if (options["start"] > options["stop"]) != (new["start"] > new["stop"]):
+            order = SIGNS[options["stop_direction"]] - SIGNS[options["start_direction"]]
+            if order and order * (new["stop"] - new["start"]) <= 0:
                 raise FlexConfigError(
-                    f"Trigger {name!r} can't change direction, to start={new['start']} "
-                    f"and stop={new['stop']}; build a new one.",
+                    f"Trigger {name!r} can't take start={new['start']} and stop="
+                    f"{new['stop']}: its directions need them the other way round.",
                     field="levels",
                     value=name,
                 )
@@ -360,11 +403,13 @@ def centre_triggers(model, digits: int = 3) -> dict[str, dict[str, float]]:
                 else (None, None)
             )
             moved[edge] = (max(lower) + min(upper)) / 2 if lower else limit
-        gap = pyo.value(block.deadband.lower)
-        same_way = (moved["start"] > moved["stop"]) == (
-            solved["start"] > solved["stop"]
-        )
-        keeps_gap = abs(moved["start"] - moved["stop"]) >= gap
-        best = moved if same_way and keeps_gap else solved
+        band = block.component("deadband")
+        if band is not None:
+            for edge, level in moved.items():
+                block.component(edge).set_value(level)
+            keeps_gap = pyo.value(band.body) >= pyo.value(band.lower)
+            for edge, level in solved.items():
+                block.component(edge).set_value(level)
+        best = moved if band is None or keeps_gap else solved
         out[name] = {edge: round(level, digits) for edge, level in best.items()}
     return out

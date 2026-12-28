@@ -31,20 +31,18 @@ class SimulationResult:
         return self.failed_step is None
 
 
-def _step_of(data, time) -> int | None:
-    """Return the time step in a component data's index, or ``None``."""
-    parent = data.parent_component()
-    if not parent.is_indexed():
-        return None
-    index = data.index()
-    if not isinstance(index, tuple):
-        return index if isinstance(index, int) and index in time else None
-    subsets = list(parent.index_set().subsets())
-    if len(subsets) == len(index):
-        for position, subset in enumerate(subsets):
-            if subset is time:
-                return index[position]
-    return next((i for i in index if isinstance(i, int) and i in time), None)
+def _time_position(component, time) -> int | None:
+    """Return which entry of a component's index is the time step, or ``None``.
+
+    That entry takes every time step, or a tail of them such as ``t >= 1``. Anything
+    else indexed by integers, such as ARIMA's lags, is not time.
+    """
+    keys = [k if isinstance(k, tuple) else (k,) for k in component.index_set()]
+    for position, values in enumerate(zip(*keys, strict=False)):
+        found = set(values)
+        if found and found == set(list(time)[-len(found) :]):
+            return position
+    return None
 
 
 def simulate(model, window: int = 16) -> SimulationResult:
@@ -60,7 +58,8 @@ def simulate(model, window: int = 16) -> SimulationResult:
 
     Args:
         model: A built model with its arcs expanded.
-        window: Steps solved together. A longer one doesn't change the answer.
+        window: Steps solved together. It trades speed, not answers, when nothing is
+            free: one step at a time is several times slower on long horizons.
 
     Returns:
         The result; :attr:`SimulationResult.failed_at` says when the plant first left
@@ -68,10 +67,17 @@ def simulate(model, window: int = 16) -> SimulationResult:
     """
     tb = find_time_block(model)
     time, last = tb.time_index, tb.n_points
-    step_of, free = {}, {t: [] for t in range(last)}
+    step_of, free, positions = {}, {t: [] for t in range(last)}, {}
     for var in model.component_data_objects(pyo.Var, descend_into=True):
-        step = _step_of(var, time)
-        if step is not None and id(var) not in step_of:
+        parent = var.parent_component()
+        if not parent.is_indexed():
+            continue
+        if id(parent) not in positions:
+            positions[id(parent)] = _time_position(parent, time)
+        position = positions[id(parent)]
+        if position is not None and id(var) not in step_of:
+            index = var.index()
+            step = index[position] if isinstance(index, tuple) else index
             step_of[id(var)] = step
             if not var.fixed:
                 free[step].append(var)
