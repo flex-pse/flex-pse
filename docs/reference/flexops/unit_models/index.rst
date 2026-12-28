@@ -375,6 +375,23 @@ disposal) and negative is revenue (potable water sold).
 
    Product
 
+Ancillary loads
+---------------
+
+.. currentmodule:: flexops.unit_models.general.ancillary_load
+
+``AncillaryLoad`` is electricity the plant uses whatever its schedule, such as HVAC,
+lighting or computers. Its ``power_electrical`` equals the fixed input ``load``, a
+constant or a profile, so it counts in the plant's power, demand charges and bill
+and adds no decisions.
+
+.. autosummary::
+   :toctree: generated
+   :template: autosummary/unit_model.rst
+   :nosignatures:
+
+   AncillaryLoad
+
 Utility connections
 -------------------
 
