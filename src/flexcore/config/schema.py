@@ -758,6 +758,13 @@ class CostingConfig(_StrictModel):
         "(customer) charge to the horizon length when the horizon is shorter than "
         "the calendar month it starts in. False bills the full monthly charges.",
     )
+    track_previous_demand: bool = Field(
+        default=False,
+        description="Charge demand only above the peak already set this billing "
+        "period. Adds the fixed initial state opex.previous_demand (kW per demand "
+        "charge, 0 until set). Needs a tariff with a single-tier electric demand "
+        "charge.",
+    )
     lifetime_years: float = Field(
         default=20.0,
         description="Plant lifetime in years (> 0), used with the effective rate "

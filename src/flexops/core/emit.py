@@ -366,6 +366,7 @@ def _costing_element(block, relative_to) -> CostingElement:
         consumption_estimate=config.consumption_estimate,
         fixed_operating_cost=config.fixed_operating_cost,
         prorate_monthly_charges=config.prorate_monthly_charges,
+        track_previous_demand=config.track_previous_demand,
         lifetime_years=config.lifetime_years,
         discount_rate=config.discount_rate,
         interest_rate=config.interest_rate,

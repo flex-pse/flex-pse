@@ -353,6 +353,12 @@
           "default": null,
           "description": "Where the EECO tariff comes from: one file or tag, the tariff's data inline ({'tariff_data': [...]}, the content of a tariff JSON file), a list of these to merge, or a mapping of EECO utility ('electric'/'gas') to one of these to merge and also assign each to a utility. Omit to price every carrier from energy_prices instead.",
           "title": "Tariff Source"
+        },
+        "track_previous_demand": {
+          "default": false,
+          "description": "Charge demand only above the peak already set this billing period. Adds the fixed initial state opex.previous_demand (kW per demand charge, 0 until set). Needs a tariff with a single-tier electric demand charge.",
+          "title": "Track Previous Demand",
+          "type": "boolean"
         }
       },
       "required": [
