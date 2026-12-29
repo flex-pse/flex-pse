@@ -230,6 +230,26 @@ def test_electricity_without_a_demand_charge_is_refused():
 
 
 @pytest.mark.unit
+def test_a_tariff_without_a_demand_charge_is_refused():
+    """An energy-only tariff has no peak to track."""
+    with pytest.raises(FlexConfigError, match="no electric demand"):
+        plant(charge("extra", "energy", 0.01, assessed=""))
+
+
+@pytest.mark.component
+@pytest.mark.needs_highs
+def test_a_carry_passed_to_the_report_wins_over_the_tracked_peak():
+    """An explicit prev_demand_dict replaces the peaks the model holds."""
+    m = plant()
+    m.costing.set_previous_demand(hourly(80.0))
+    solve(m)
+    tracked = m.costing.report_cost(m).total
+    zero = {key: {"demand": 0.0, "cost": 0.0} for key in m.costing._carried_demand()}
+    alone = m.costing.report_cost(m, prev_demand_dict=zero).total
+    assert alone - tracked == pytest.approx(80.0 * 20.0, abs=0.01)
+
+
+@pytest.mark.unit
 def test_setting_it_needs_the_option():
     """The error names the option to turn on."""
     m = plant(track=False)
