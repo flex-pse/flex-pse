@@ -13,6 +13,7 @@ from flexops.unit_models.base.mixer import Mixer
 from flexops.unit_models.base.product import Product
 from flexops.unit_models.base.splitter import Splitter
 from flexops.unit_models.datacenter import Server
+from flexops.unit_models.general.ancillary_load import AncillaryLoad
 from flexops.unit_models.general.battery import BatteryModel
 from flexops.unit_models.general.pump import Pump
 from flexops.unit_models.general.tank import Tank
@@ -36,6 +37,7 @@ from flexops.unit_models.watertreatment.reverseosmosis import ReverseOsmosis
 
 __all__ = [
     "AluminumSmelter",
+    "AncillaryLoad",
     "BatteryModel",
     "Boiler",
     "CO2Electrolyzer",
