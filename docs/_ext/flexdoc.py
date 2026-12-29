@@ -43,6 +43,7 @@ from flexops.unit_models.base.sido import SIDOBlock
 from flexops.unit_models.base.siso import SISOBlock
 from flexops.unit_models.base.splitter import Splitter
 from flexops.unit_models.datacenter import Server
+from flexops.unit_models.general.ancillary_load import AncillaryLoad
 from flexops.unit_models.general.battery import BatteryModel
 from flexops.unit_models.general.pump import Pump
 from flexops.unit_models.general.tank import Tank
@@ -179,6 +180,12 @@ def _build_server():
     return m, m.unit
 
 
+def _build_ancillary_load():
+    m = dummy_time_block(3)
+    m.unit = AncillaryLoad(load=5 * pyunits.kW)
+    return m, m.unit
+
+
 def _build_cooling(cls):
     m = dummy_time_block(3)
     m.unit = cls()
@@ -221,6 +228,7 @@ _BUILDERS: dict[type, Callable[[], tuple[Any, Any]]] = {
     CO2Electrolyzer: lambda: _build_electrolyzer(CO2Electrolyzer),
     AluminumSmelter: _build_aluminum_smelter,
     Server: _build_server,
+    AncillaryLoad: _build_ancillary_load,
     SpaceCooling: lambda: _build_cooling(SpaceCooling),
 }
 

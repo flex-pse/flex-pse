@@ -31,6 +31,7 @@ from flexops.properties.simple_gas import SimpleGasFlow
 from flexops.properties.simple_resource import SimpleResource
 from flexops.unit_models import (
     AluminumSmelter,
+    AncillaryLoad,
     BatteryModel,
     Boiler,
     CO2Electrolyzer,
@@ -69,6 +70,7 @@ __version__ = _dist_version("flex-pse")
 
 __all__ = [
     "AluminumSmelter",
+    "AncillaryLoad",
     "BatteryModel",
     "Boiler",
     "BoilerType",

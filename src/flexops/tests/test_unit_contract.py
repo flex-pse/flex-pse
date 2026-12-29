@@ -148,6 +148,7 @@ CONTRACT_BUILDERS = {
         max_bath_temperature=1240 * pyunits.K,
     ),
     "CO2Electrolyzer": electrolyzer(fo.CO2Electrolyzer),
+    "AncillaryLoad": no_ports(fo.AncillaryLoad, load=[5.0, 6.0, 7.0]),
     "BatteryModel": build_battery,
     "Boiler": build_boiler,
     "Combustor": build_combustor,
