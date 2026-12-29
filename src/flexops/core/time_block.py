@@ -301,8 +301,8 @@ class TimeBlockData(ProcessBlockData):
 
     @property
     def initial_state_params(self) -> tuple:
-        """tuple: the registered rolling-horizon initial states (fixed scalar
-        Vars or mutable Params)."""
+        """tuple: the registered rolling-horizon initial states (fixed Vars or
+        mutable Params)."""
         return tuple(self._initial_state_params)
 
     def index_of(self, timestamp) -> int:
@@ -350,34 +350,34 @@ class TimeBlockData(ProcessBlockData):
         return self._datetime_index[i]
 
     def register_initial_state(self, param) -> None:
-        """Register a fixed scalar Var or mutable Param as initial state.
+        """Register a fixed Var or mutable Param as initial state.
 
-        A fixed scalar ``Var`` (as built by
+        A fixed ``Var`` (a scalar as built by
         :meth:`~flexops.core.ops_block.OpsBlockData.declare_process_parameter`)
         is preferred: a sweep can set it and a scenario can unfix it and solve
         for it in place. Mutable ``Param`` s are still accepted.
 
         Args:
-            param: A fixed scalar Pyomo ``Var`` or a mutable ``Param`` (e.g.
-                tank level, battery SOC, on/off status) that the
+            param: A fixed Pyomo ``Var`` or a mutable ``Param`` (e.g. tank
+                level, battery SOC, on/off history) that the
                 rolling-horizon driver sets between windows.
 
         Raises:
-            FlexConfigError: If ``param`` is neither; if it is an indexed or
-                unfixed ``Var``; or if it is a ``Param`` declared with
+            FlexConfigError: If ``param`` is neither; if it is a ``Var`` with
+                an unfixed member; or if it is a ``Param`` declared with
                 ``mutable=False``.
         """
         if isinstance(param, pyo.Var):
-            if param.is_indexed() or not param.fixed:
+            if not all(data.fixed for data in param.values()):
                 raise FlexConfigError(
-                    "An initial-state Var must be a fixed scalar Var.",
+                    "An initial-state Var must be a fixed Var.",
                     value=param,
                 )
             self._initial_state_params.append(param)
             return
         if not isinstance(param, pyo.Param):
             raise FlexConfigError(
-                f"register_initial_state expects a fixed scalar Var or a "
+                f"register_initial_state expects a fixed Var or a "
                 f"mutable Param, got {type(param).__name__}.",
                 value=param,
             )

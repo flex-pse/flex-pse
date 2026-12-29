@@ -31,6 +31,34 @@ commitment depends on, keeps the model a clean MILP/MINLP for the solver
 facade to classify, and keeps the rolling horizon hooks
 (`register_initial_state`, `window`) simple.
 
+## On/off history before the horizon
+
+Minimum up and down times look back in time too, so they need an initial state.
+By default `add_startup_shutdown` has none: `t = 0` is unconstrained, and a unit
+may start at the first point and stop at the next. That suits a single horizon.
+When plans follow each other, pass `track_history=True` (or set `track_history` on
+the `startup_shutdown` element of a spec). The unit then gets three more initial
+states, fixed at 0 until you set them:
+
+| Initial state | Value |
+|---|---|
+| `initial_status` | 1 if the unit was on just before the horizon |
+| `startup_history[i]` | 1 if it started `i` points before `t = 0` |
+| `shutdown_history[i]` | 1 if it stopped `i` points before `t = 0` |
+
+The history reaches back as far as the longer minimum needs. With a minimum up time
+of 3 steps, a pump that started one step before the horizon must run for two more:
+
+```python
+add_startup_shutdown(m.pump, m.pump.status, min_uptime=3, track_history=True)
+m.pump.initial_status.fix(1)
+m.pump.startup_history[1].fix(1)
+```
+
+Like `Tank.initial_volume`, these are fixed variables listed in
+`time_block.initial_state_params`, so a scheduler updates them between horizons
+without a rebuild, and `emit_model` writes them to the spec.
+
 ## Composition inherits the same time set
 
 Both composition levels, a `PlantBlock` (a collection of **units**) and a

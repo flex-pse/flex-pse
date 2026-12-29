@@ -376,7 +376,11 @@ def _add_unit_logic(member, element) -> None:
     else:
         _require_status(member, element.kind)
         logic.add_startup_shutdown(
-            member, member.status, element.min_up, element.min_down
+            member,
+            member.status,
+            element.min_up,
+            element.min_down,
+            track_history=element.track_history,
         )
 
 

@@ -212,3 +212,99 @@ def test_rolling_state_registered_only_when_dwell_requested():
     )
     assert downtime_entry["k"] == 2
     assert downtime_entry["var"] is shutdown
+
+
+def _set_history(unit, past):
+    """Set the initial states from the statuses before the horizon, oldest first."""
+    unit.initial_status.set_value(past[-1])
+    for i in getattr(unit, "startup_history", ()):
+        before, after = past[-i - 1], past[-i]
+        unit.startup_history[i].set_value(int(after > before))
+        unit.shutdown_history[i].set_value(int(after < before))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(("up", "down"), [(1, 1), (3, 1), (1, 3), (3, 2)])
+def test_tracked_history_truth_table(up, down):
+    """A schedule is feasible exactly when it is as the end of a longer one."""
+    _, unit, status, startup, shutdown = _unit_with_transitions(
+        min_uptime=up, min_downtime=down, track_history=True
+    )
+    pasts = [
+        past
+        for past in itertools.product((0, 1), repeat=3)
+        if _min_uptime_feasible(past, up) and _min_downtime_feasible(past, down)
+    ]
+    for past, schedule in itertools.product(
+        pasts, itertools.product((0, 1), repeat=_N)
+    ):
+        _set_history(unit, past)
+        _fix_transition_schedule(status, startup, shutdown, schedule)
+        startup[0].set_value(int(schedule[0] > past[-1]))
+        shutdown[0].set_value(int(schedule[0] < past[-1]))
+        bodies_ok = all(
+            _con_satisfied(c)
+            for con in (unit.transition, unit.min_uptime, unit.min_downtime)
+            for c in con.values()
+        )
+        whole = past + schedule
+        expected = _min_uptime_feasible(whole, up) and _min_downtime_feasible(
+            whole, down
+        )
+        assert bodies_ok == expected, (past, schedule)
+
+
+@pytest.mark.component
+@pytest.mark.needs_highs
+def test_history_updates_between_solves_without_a_rebuild():
+    """The same model plans on from each past it is given."""
+    from flexcore.solvers import get_solver
+
+    m, unit, status, _, _ = _unit_with_transitions(
+        min_uptime=3, min_downtime=2, track_history=True
+    )
+    m.few = pyo.Objective(expr=sum(status.values()))
+    m.many = pyo.Objective(expr=-sum(status.values()))
+    cases = [
+        ((0, 0, 1), m.few, [1, 1, 0, 0, 0, 0]),  # one step done, two owed
+        ((0, 1, 1), m.few, [1, 0, 0, 0, 0, 0]),  # two done, one owed
+        ((1, 1, 1), m.few, [0, 0, 0, 0, 0, 0]),  # on for long: free to stop
+        ((1, 1, 0), m.many, [0, 1, 1, 1, 1, 1]),  # one step off, one owed
+    ]
+    for past, objective, expected in cases:
+        m.few.deactivate()
+        m.many.deactivate()
+        objective.activate()
+        _set_history(unit, past)
+        get_solver(model=m, prefer="highs").solve(m)
+        assert [round(v.value) for v in status.values()] == expected, past
+
+
+@pytest.mark.unit
+def test_history_is_registered_as_initial_states():
+    """One public list covers what a scheduler updates between horizons."""
+    m, unit, *_ = _unit_with_transitions(min_uptime=3, track_history=True)
+    states = m.time_block.initial_state_params
+    assert [s.local_name for s in states] == [
+        "initial_status",
+        "startup_history",
+        "shutdown_history",
+    ]
+    assert all(data.fixed and data.value == 0 for s in states for data in s.values())
+    assert list(unit.startup_history) == [1, 2]
+
+
+@pytest.mark.unit
+def test_minimums_of_one_need_only_the_initial_status():
+    """With no minimum to owe, there is no history to carry."""
+    m, unit, *_ = _unit_with_transitions(track_history=True)
+    assert m.time_block.initial_state_params == (unit.initial_status,)
+
+
+@pytest.mark.unit
+def test_untracked_history_adds_nothing():
+    """The default model has no history and leaves t = 0 unconstrained."""
+    m, unit, _, startup, _ = _unit_with_transitions(min_uptime=3, min_downtime=2)
+    assert m.time_block.initial_state_params == ()
+    assert unit.find_component("initial_status") is None
+    assert min(startup) == min(unit.transition) == min(unit.min_uptime) == 1
