@@ -149,7 +149,7 @@ class TimeBlockData(ProcessBlockData):
     Holds the ordered integer time set (`time_index`), the elapsed-time Param
     (`time`, ``i*dt``), the unit-carrying step size (`dt`), datetime↔index
     utilities, and the rolling-horizon hooks
-    (`register_initial_state`, `window`) that ``flexschedule`` drives. Time
+    (`register_initial_state`, `window`) that a scheduler drives. Time
     points are interval starts: point ``i`` is the timestamp
     ``start_date + i * dt``; ``end_date`` is the exclusive horizon end and is
     not itself a time point.
@@ -197,8 +197,8 @@ class TimeBlockData(ProcessBlockData):
             default=relativedelta(months=1),
             description="Maximum horizon length as a dateutil.relativedelta, "
             "measured with calendar arithmetic from start_date. Defaults to one "
-            "calendar month; widen it only if the rolling-horizon driver "
-            "(flexschedule) or design tool (flexdesign) cannot.",
+            "calendar month; widen it only if solving shorter horizons in "
+            "turn, or the design tool (flexdesign), cannot do the job.",
         ),
     )
 
@@ -224,9 +224,8 @@ class TimeBlockData(ProcessBlockData):
             raise FlexConfigError(
                 f"Horizon {start.isoformat()} -> {end.isoformat()} exceeds "
                 f"the {_describe_max_length(max_length)} limit (max end_date is "
-                f"{max_end.isoformat()}). Use the rolling-horizon driver "
-                "(flexschedule) or the design tool (flexdesign) "
-                "for longer studies.",
+                f"{max_end.isoformat()}). Solve shorter horizons in "
+                "turn, or use the design tool (flexdesign), for longer studies.",
                 field="end_date",
                 value=self.config.end_date,
             )

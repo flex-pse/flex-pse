@@ -4,12 +4,11 @@ root_packages =
     flexdesign
     flexops
     flexparameterize
-    flexschedule
 
 [importlinter:contract:layers]
-name = flexcore <- flexops <- {flexdesign, flexparameterize, flexschedule}
+name = flexcore <- flexops <- {flexdesign, flexparameterize}
 type = layers
 layers =
-    flexdesign | flexparameterize | flexschedule
+    flexdesign | flexparameterize
     flexops
     flexcore
