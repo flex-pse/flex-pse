@@ -202,6 +202,7 @@ class CostingElement(_StrictModel):
     )
     fixed_operating_cost: float = _like(CostingConfig, "fixed_operating_cost")
     prorate_monthly_charges: bool = _like(CostingConfig, "prorate_monthly_charges")
+    track_previous_demand: bool = _like(CostingConfig, "track_previous_demand")
     lifetime_years: float = _like(CostingConfig, "lifetime_years")
     discount_rate: float = _like(CostingConfig, "discount_rate")
     interest_rate: float | None = _like(CostingConfig, "interest_rate")

@@ -77,13 +77,16 @@ from flexops.costing.opex import (
     _GAS,
     EECO_GAS_USAGE_UNITS,
     EECO_POWER_UNITS,
+    _charge_dict,
     add_electricity_cost,
     add_fuel_cost,
     currency_units,
     evaluate_cost,
     evaluate_fuel_cost,
     load_tariff,
+    measured_peaks,
     merge_tariffs,
+    previous_demand_dict,
     tariff_currency_units,
 )
 
@@ -522,6 +525,17 @@ class FlexCostingData(FlowsheetCostingBlockData):
             "fixed (customer) charge to the horizon length when the horizon is "
             "shorter than the calendar month it starts in. Set False to bill the "
             "full monthly charges regardless of horizon length.",
+        ),
+    )
+    CONFIG.declare(
+        "track_previous_demand",
+        ConfigValue(
+            default=False,
+            domain=bool,
+            description="Charge demand only above the peak already set this billing "
+            "period. Adds opex.previous_demand, a Var fixed at 0 for each electric "
+            "demand charge; set it with set_previous_demand. Needs a tariff whose "
+            "electric demand charges have a single tier.",
         ),
     )
     CONFIG.declare(
@@ -1151,6 +1165,16 @@ class FlexCostingData(FlowsheetCostingBlockData):
         grid = self._connections.get(nm.UtilityCarrier.ELECTRICITY, [])
         if grid:
             self._require_priced("electrical", _ELECTRIC)
+        if self.config.track_previous_demand and (
+            not grid or "electrical" in self._prices
+        ):
+            raise FlexConfigError(
+                "track_previous_demand is on, but no tariff bills this model's "
+                "electricity, so there is no demand charge. Turn it off, or bill "
+                "electricity through a tariff at a GridConnection.",
+                field="track_previous_demand",
+                value=True,
+            )
         if not grid:
             opex.eq_electricity_cost = pyo.Constraint(
                 expr=opex.electricity_cost == 0 * cur
@@ -1212,7 +1236,10 @@ class FlexCostingData(FlowsheetCostingBlockData):
                 prorate=self.config.prorate_monthly_charges,
                 decomposition_type=self.config.decomposition_type,
                 consumption_estimate=self.config.consumption_estimate,
+                track_previous_demand=self.config.track_previous_demand,
             )
+            if self.config.track_previous_demand:
+                tb.register_initial_state(opex.previous_demand)
             opex.eq_electricity_cost = pyo.Constraint(
                 expr=opex.electricity_cost == elec.total_operating_cost * cur
             )
@@ -1825,6 +1852,61 @@ class FlexCostingData(FlowsheetCostingBlockData):
         )
         return import_cost, export_revenue
 
+    def set_previous_demand(self, measured: "pd.Series | None") -> None:
+        """Set the peak already reached under each electric demand charge.
+
+        Demand is then charged only above it, in the objective and in
+        :meth:`report_cost`, until this is called again. Nothing is rebuilt.
+
+        A horizon that is one part of a billing month should bill the whole monthly
+        rate for going above the earlier peak, so use this with
+        ``prorate_monthly_charges=False``. A horizon that runs into the next
+        billing period uses the earlier peak for all of its steps.
+
+        Args:
+            measured: Net power bought so far in the billing period, in kW, on an
+                even, naive local datetime index that ends before the horizon
+                starts. ``None`` or empty sets every peak to 0, for a new period.
+
+        Raises:
+            FlexConfigError: If ``track_previous_demand`` is off, or
+                :meth:`cost_process` hasn't run.
+            FlexDataError: If ``measured`` has gaps, missing values or a time zone,
+                or reaches into the horizon.
+        """
+        previous = self.find_component("opex.previous_demand")
+        if previous is None:
+            raise FlexConfigError(
+                "set_previous_demand needs FlexCosting(track_previous_demand=True) "
+                "and a built cost: call cost_process() first.",
+                field="track_previous_demand",
+                value=self.config.track_previous_demand,
+            )
+        tb = self.config.time_block
+        peaks = measured_peaks(
+            self._tariff,
+            measured,
+            tb.datetime_index,
+            pyo.value(pyunits.convert(tb.dt, pyunits.hr)),
+        )
+        for key, peak in peaks.items():
+            previous[key].fix(max(0.0, peak))
+
+    def _carried_demand(self) -> dict | None:
+        """Return EECO's prior-demand carry for the peaks the model holds."""
+        previous = self.find_component("opex.previous_demand")
+        if previous is None:
+            return None
+        tb = self.config.time_block
+        charges = _charge_dict(
+            self._tariff,
+            tb.datetime_index,
+            pyo.value(pyunits.convert(tb.dt, pyunits.hr)),
+        )
+        return previous_demand_dict(
+            charges, {key: pyo.value(data) for key, data in previous.items()}
+        )
+
     def report_cost(
         self, model, *, prev_demand_dict=None, split_imports_exports: bool = False
     ) -> CostReport:
@@ -1840,11 +1922,11 @@ class FlexCostingData(FlowsheetCostingBlockData):
         Args:
             model: The solved model (accepted for the documented API; the costing
                 block reads its own components).
-            prev_demand_dict: Optional prior-demand carry, for a future
-                rolling-horizon workflow that is not yet built, so
-                EECO bills only the demand incremental above the running peak,
-                rather than recounting the peak in every window. ``None`` (default)
-                bills the horizon standalone.
+            prev_demand_dict: Optional prior-demand carry, so EECO bills only the
+                demand incremental above the running peak, rather than recounting
+                the peak in every window. ``None`` (default) uses the peaks in
+                ``opex.previous_demand`` with ``track_previous_demand``, as the
+                objective does, and otherwise bills the horizon standalone.
             split_imports_exports: If ``True``, also report each natively priced
                 carrier's import cost and export revenue (``imports`` /
                 ``exports`` on the operating breakdown), alongside the net
@@ -1869,13 +1951,17 @@ class FlexCostingData(FlowsheetCostingBlockData):
             )
             electricity = imports["electrical"] - exports["electrical"]
         else:
+            if prev_demand_dict is None:
+                carried = self._carried_demand()
+            else:
+                carried = prev_demand_dict
             electricity = evaluate_cost(
                 realized_power,
                 self._tariff,
                 dt_hours,
                 time_index=tb.datetime_index,
                 prorate=self.config.prorate_monthly_charges,
-                prev_demand_dict=prev_demand_dict,
+                prev_demand_dict=carried,
                 decomposition_type=self.config.decomposition_type,
             )
 

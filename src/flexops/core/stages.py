@@ -436,10 +436,22 @@ def stage_state(model, spec: FlowsheetSpec, ctx: BuildContext) -> None:
     """
     model._flex_fix_report = apply_state(
         model,
-        elements_of(spec, "fix", "unfix", "dispatch"),
+        [
+            element
+            for element in elements_of(spec, "fix", "unfix", "dispatch")
+            if not _on_previous_demand(spec, element)
+        ],
         base_dir=ctx.base_dir,
         on_violation=spec.fix_on_violation,
         tolerance=spec.fix_tolerance,
+    )
+
+
+def _on_previous_demand(spec: FlowsheetSpec, element) -> bool:
+    """Whether a state element sets a peak that only exists once costs are built."""
+    return element.kind == "fix" and any(
+        element.variable.startswith(f"{costing.name}.opex.previous_demand")
+        for costing in spec.of_kind("costing")
     )
 
 
@@ -464,6 +476,8 @@ def stage_extensions(model, spec: FlowsheetSpec, ctx: BuildContext) -> None:
 def stage_costing(model, spec: FlowsheetSpec, ctx: BuildContext) -> None:
     """Process every costing block and add the objective, if the spec has one.
 
+    Also applies the fix elements on ``opex.previous_demand``, which exists only now.
+
     Args:
         model: The model with every cost term already registered.
         spec: The validated spec.
@@ -475,6 +489,18 @@ def stage_costing(model, spec: FlowsheetSpec, ctx: BuildContext) -> None:
     """
     for element in elements_of(spec, "costing"):
         model.find_component(element.name).cost_process()
+    late = [e for e in elements_of(spec, "fix") if _on_previous_demand(spec, e)]
+    if late:
+        report = apply_state(
+            model,
+            late,
+            base_dir=ctx.base_dir,
+            on_violation=spec.fix_on_violation,
+            tolerance=spec.fix_tolerance,
+        )
+        model._flex_fix_report.fixed = sorted(
+            model._flex_fix_report.fixed + report.fixed
+        )
     for element in elements_of(spec, "objective"):
         if element.expression == "extension":
             active = list(model.component_data_objects(pyo.Objective, active=True))
@@ -688,6 +714,7 @@ def _build_costing(model, element: CostingElement, ctx: BuildContext):
         consumption_estimate=element.consumption_estimate,
         fixed_operating_cost=element.fixed_operating_cost,
         prorate_monthly_charges=element.prorate_monthly_charges,
+        track_previous_demand=element.track_previous_demand,
         lifetime_years=element.lifetime_years,
         discount_rate=element.discount_rate,
         interest_rate=element.interest_rate,

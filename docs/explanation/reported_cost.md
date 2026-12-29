@@ -77,6 +77,37 @@ can end up a little above or below the real bill. To see by how much, call
 {meth}`~flexops.costing.flex_costing.FlexCostingData.relaxation_gap` with the
 solved model and its solver results.
 
+## A horizon that is one part of a billing month
+
+A monthly demand charge bills the highest power of the whole month. A one-day horizon
+sees only its own peak, so on its own it pays for that peak even when the month already
+had a higher one. With `track_previous_demand=True`, only power above the earlier peak
+is charged, in the objective and in `report_cost`:
+
+```python
+m.costing = fo.FlexCosting(
+    time_block=m.time_block,
+    tariff_file="tariff.json",
+    prorate_monthly_charges=False,
+    track_previous_demand=True,
+)
+...
+m.costing.cost_process()
+m.costing.set_previous_demand(measured_kw)  # a Series of net power bought so far
+```
+
+`measured_kw` starts at the beginning of the billing period and ends before the horizon.
+Call `set_previous_demand` again before each new solve, and pass `None` when a new
+billing period starts. Turn prorating off: going above the earlier peak costs the whole
+monthly rate, however short the horizon is.
+
+- Each demand charge has its own peak, from the hours it applies to.
+- A daily demand charge starts from 0, since the horizon's days have no measurements yet.
+- The build raises for a tiered demand charge, and for a daily one in a horizon that
+  doesn't start at midnight. EECO 0.5.0 misprices both.
+- A horizon that runs into the next billing period uses the earlier peak for all of its
+  steps, so demand in the new period is billed too low until the next solve starts there.
+
 ## Units, time and demand response
 
 A few conventions hold everywhere in the costing code:

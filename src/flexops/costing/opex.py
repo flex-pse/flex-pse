@@ -6,6 +6,7 @@ See :doc:`/explanation/reported_cost` for how EECO prices the objective and the 
 import calendar
 import dataclasses
 import json
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -736,6 +737,7 @@ def _add_utility_cost(
     prorate: bool = True,
     decomposition_type: str | None = None,
     consumption_estimate: "dict[str, float] | None" = None,
+    track_previous_demand: bool = False,
 ) -> OperatingCostHandles:
     """Ask EECO to build the convex-relaxed in-objective cost for one utility.
 
@@ -762,14 +764,16 @@ def _add_utility_cost(
             exports so a tariff's ``export`` charges apply. ``None`` (default)
             skips it, as before. EECO documents which types are linear.
         consumption_estimate: See :func:`add_operating_cost`.
+        track_previous_demand: See :func:`add_electricity_cost`.
 
     Returns:
         The renamed :class:`OperatingCostHandles`.
 
     Raises:
         FlexConfigError: If EECO produced a nonlinear (``max()``) demand term,
-            breaking the LP/relaxable character, or if a
-            ``consumption_estimate`` key is not a known EECO utility.
+            breaking the LP/relaxable character, if a ``consumption_estimate``
+            key is not a known EECO utility, or if ``track_previous_demand`` is
+            set for a tariff it can't price.
     """
     n = len(time_index)
     charge_dict = _charge_dict(tariff, time_index, dt_hours)
@@ -804,9 +808,15 @@ def _add_utility_cost(
             utility,
             utility,
         )
+    previous = None
+    if track_previous_demand:
+        block.previous_demand = _previous_demand_var(charge_dict, utility, time_index)
+        block.previous_demand.fix()
+        previous = previous_demand_dict(charge_dict, block.previous_demand)
     itemized, _ = _eeco_costs.calculate_itemized_cost(
         charge_dict,
         {utility: power},
+        prev_demand_dict=previous,
         resolution=_resolution_str(dt_hours),
         desired_utility=utility,
         demand_scale_factor=scale,
@@ -827,6 +837,157 @@ def _add_utility_cost(
     )
     _assert_linear_demand(handles.demand_charge)
     return handles
+
+
+def _demand_keys(charge_dict: dict, utility: str) -> list[str]:
+    """Return EECO's demand charge keys for a utility.
+
+    A key reads ``electric_demand-monthly_<row>_<start>_<end>_<tier limit>``.
+    """
+    return [key for key in charge_dict if key.startswith(f"{utility}_demand")]
+
+
+def _previous_demand_var(
+    charge_dict: dict, utility: str, time_index: pd.DatetimeIndex
+) -> pyo.Var:
+    """Return a Var for the peak already set under each demand charge.
+
+    Raises:
+        FlexConfigError: If the tariff has no demand charge, a tiered one, or a
+            daily one in a horizon that doesn't start at midnight.
+    """
+    keys = _demand_keys(charge_dict, utility)
+    if not keys:
+        raise FlexConfigError(
+            f"track_previous_demand is on, but the tariff has no {utility} demand "
+            "charge in this horizon. Turn it off, or use the tariff that has one.",
+            field="track_previous_demand",
+            value=True,
+        )
+    tiered = [key for key in keys if float(key.rsplit("_", 1)[1]) > 0]
+    if tiered:
+        # EECO 0.5.0 subtracts the whole earlier peak from each tier, so going
+        # above it is billed too low, or not at all.
+        raise FlexConfigError(
+            "track_previous_demand can't price a tiered demand charge: EECO bills "
+            f"power above an earlier peak too low when there are tiers ({tiered}). "
+            "Turn it off to bill the horizon on its own.",
+            field="track_previous_demand",
+            value=True,
+        )
+    daily = [key for key in keys if key.startswith(f"{utility}_demand-daily")]
+    if daily and time_index[0] != time_index[0].normalize():
+        # EECO 0.5.0 counts days from the first timestep, so no day of the horizon
+        # is the calendar day the measurements belong to.
+        raise FlexConfigError(
+            "track_previous_demand can't price a daily demand charge in a horizon "
+            f"that starts at {time_index[0]}: EECO counts its days from there, not "
+            "from midnight. Start the horizon at midnight, or turn it off.",
+            field="track_previous_demand",
+            value=True,
+        )
+    return pyo.Var(
+        keys,
+        initialize=0.0,
+        bounds=(0.0, None),
+        doc="Initial state: the highest power already billed under each demand "
+        f"charge this billing period, as a bare {EECO_POWER_UNITS} number.",
+    )
+
+
+def previous_demand_dict(charge_dict: dict, previous_demand) -> dict:
+    """Return EECO's ``prev_demand_dict`` for the peaks in ``previous_demand``.
+
+    Args:
+        charge_dict: EECO's charge-array dictionary for the horizon.
+        previous_demand: ``{demand charge key: peak in kW}``: numbers, or the fixed
+            Var whose value a later solve picks up.
+
+    Returns:
+        ``{key: {"demand": 0.0, "cost": peak times the charge's rate}}``, with zeros
+        for keys that aren't in ``previous_demand``. EECO reads ``demand`` only to
+        pick a tier, and :func:`_previous_demand_var` allows a single tier.
+    """
+    entries = {key: {"demand": 0.0, "cost": 0.0} for key in charge_dict}
+    for key in previous_demand:
+        rate = float(np.max(np.asarray(charge_dict[key], dtype=float)))
+        entries[key]["cost"] = rate * previous_demand[key]
+    return entries
+
+
+def measured_peaks(
+    tariff: pd.DataFrame,
+    measured: pd.Series,
+    time_index: pd.DatetimeIndex,
+    dt_hours: float,
+    *,
+    utility: str = _ELECTRIC,
+) -> dict[str, float]:
+    """Return the peak already set under each of the horizon's demand charges.
+
+    EECO finds the peaks. Its charge keys hold the dates they cover, so a monthly
+    charge is matched to the horizon's without them. A daily charge starts from 0:
+    the horizon begins at midnight, so its days have no measurements yet.
+
+    Args:
+        tariff: An EECO rate_data DataFrame.
+        measured: Power bought so far in the billing period, in kW (electric) or
+            m³/hr (gas), on an even, naive datetime index that ends before the
+            horizon starts.
+        time_index: The horizon's naive datetime index.
+        dt_hours: The horizon's timestep in hours, used for a single measurement.
+        utility: ``"electric"`` or ``"gas"``.
+
+    Returns:
+        ``{demand charge key of the horizon: peak}``, 0 where nothing was measured
+        in the charge's hours.
+
+    Raises:
+        FlexDataError: If ``measured`` has gaps, missing values or a time zone, or
+            reaches into the horizon.
+    """
+    keys = _demand_keys(_charge_dict(tariff, time_index, dt_hours), utility)
+    if measured is None or len(measured) == 0:
+        return dict.fromkeys(keys, 0.0)
+    index = pd.DatetimeIndex(measured.index)
+    _reject_tz_aware(index)
+    steps = index.to_series().diff().dropna().unique()
+    if len(steps) > 1 or (len(steps) == 1 and steps[0] <= pd.Timedelta(0)):
+        raise FlexDataError(
+            "The measured power must have one value per even time step, in order, "
+            "with none missing. Fill the gaps first.",
+            field="measured",
+        )
+    values = measured.to_numpy(dtype=float)
+    if not np.isfinite(values).all():
+        raise FlexDataError(
+            "The measured power has missing values. Fill them first: a gap could "
+            "hide the peak.",
+            field="measured",
+        )
+    if index[-1] >= time_index[0]:
+        raise FlexDataError(
+            f"The measured power runs to {index[-1]}, but the horizon starts at "
+            f"{time_index[0]}. Pass only what was measured before the horizon.",
+            field="measured",
+        )
+    step = steps[0] if len(steps) else pd.Timedelta(hours=dt_hours)
+    measured_hours = step / pd.Timedelta(hours=1)
+    start = index[0].to_pydatetime()
+    found = _eeco_costs.get_prev_demand_dict(
+        _charge_dict(tariff, index, measured_hours), values, start, [start]
+    )
+    peaks = {
+        _undated(key): float(entry["demand"])
+        for key, entry in found.items()
+        if not key.startswith(f"{utility}_demand-daily")
+    }
+    return {key: peaks.get(_undated(key), 0.0) for key in keys}
+
+
+def _undated(key: str) -> str:
+    """Return an EECO charge key without the dates it covers."""
+    return re.sub(r"_\d{8}_\d{8}_", "_", key)
 
 
 def _assert_linear_demand(demand_charge) -> None:
@@ -865,6 +1026,7 @@ def add_electricity_cost(
     prorate: bool = True,
     decomposition_type: str | None = None,
     consumption_estimate: "dict[str, float] | None" = None,
+    track_previous_demand: bool = False,
 ) -> OperatingCostHandles:
     """Build EECO's convex-relaxed in-objective **electricity** cost on ``block``.
 
@@ -893,12 +1055,17 @@ def add_electricity_cost(
             skips it, as before. EECO documents which types are linear.
         consumption_estimate: See :func:`add_operating_cost`; only the
             ``"electric"`` entry, if any, applies here.
+        track_previous_demand: Add ``block.previous_demand``, a Var fixed at 0 that
+            holds the highest power already billed under each demand charge this
+            billing period (kW). Only power above it is then charged. Its value can
+            change between solves without a rebuild.
 
     Returns:
         The :class:`OperatingCostHandles` for the electric utility.
 
     Raises:
-        FlexConfigError: If EECO produced a nonlinear demand term.
+        FlexConfigError: If EECO produced a nonlinear demand term, or if
+            ``track_previous_demand`` is set for a tariff it can't price.
         FlexDataError: If ``time_index`` is timezone-aware.
     """
     return _add_utility_cost(
@@ -911,6 +1078,7 @@ def add_electricity_cost(
         prorate=prorate,
         decomposition_type=decomposition_type,
         consumption_estimate=consumption_estimate,
+        track_previous_demand=track_previous_demand,
     )
 
 
