@@ -94,6 +94,13 @@ a group that never had unit commitment applied (or one made up of units that
 have no on/off state at all, such as a tank) is registered with
 ``order_status=False``, which orders the named ``variables`` alone.
 
+That per-step status order is valid only when a unit's status has no
+constraint that follows the same unit across time steps. Startup and shutdown
+logic with both minimums equal to 1 qualifies, because each window is a single
+step. A longer minimum up time or down time does not: the call raises
+``FlexConfigError`` instead of dropping feasible schedules. The same check
+runs when the longer minimum is added after the group.
+
 .. autofunction:: register_parallel_group
 
 Spec records
