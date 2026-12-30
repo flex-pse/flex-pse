@@ -7,7 +7,7 @@ import pyomo.environ as pyo
 import pytest
 
 from flexcore.solvers import get_solver
-from flexcore.solvers.simulation import _time_position
+from flexcore.solvers.facade import _time_position
 
 
 def tank(n=6, drain=1.0):

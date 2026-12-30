@@ -106,13 +106,11 @@ status or a set point follow triggers. See :doc:`../../how_to/run_a_plant_on_tri
 
 .. autofunction:: add_trigger
 
-.. autofunction:: trigger_levels
+.. autofunction:: control_levels
 
-.. autofunction:: free_triggers
+.. autofunction:: free_levels
 
-.. autofunction:: fix_triggers
-
-.. autofunction:: centre_triggers
+.. autofunction:: fix_levels
 
 .. currentmodule:: flexops.logic.controls
 

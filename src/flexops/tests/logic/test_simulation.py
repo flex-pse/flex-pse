@@ -11,11 +11,11 @@ from flexcore.config.io import dump_spec
 from flexcore.solvers import get_solver
 from flexops.costing import currency_units
 from flexops.logic import (
+    add_control,
     add_trigger,
-    centre_triggers,
-    fix_triggers,
-    free_triggers,
-    trigger_levels,
+    control_levels,
+    fix_levels,
+    free_levels,
 )
 from flexops.tests.fixtures.pump_and_tank import (
     expand,
@@ -113,24 +113,58 @@ def priced(n=24):
 
 @pytest.mark.component
 @pytest.mark.needs_highs
-def test_free_triggers_are_solved_for_and_hold_when_simulated():
+def test_freed_levels_are_solved_for_and_hold_when_simulated():
     m = priced()
+    cost = m.costing.aggregate_operating_cost
     m.plant.refill.deactivate()
     assert simulate(m).ok
     m.plant.refill.activate()
 
-    free_triggers(m)
-    results = get_solver(model=m).solve(m)
-    assert pyo.check_optimal_termination(results)
-    solved, best = statuses(m), pyo.value(m.objective)
-    levels = centre_triggers(m)
+    free_levels(m, ["tank"])
+    assert pyo.check_optimal_termination(get_solver(model=m).solve(m))
+    solved, best = statuses(m), pyo.value(cost)
+    levels = control_levels(m)
 
-    fix_triggers(m, levels)
+    # the penalty leaves one answer: each level just clear of the signal it must pass
+    tank = m.trigger_logic.triggers.tank
+    signal = {t: pyo.value(x) for t, x in tank.signal.items()}
+    past = {
+        edge: [signal[t] for t, x in flags.items() if pyo.value(x) > 0.5]
+        for edge, flags in (("start", tank.past_start), ("stop", tank.past_stop))
+    }
+    assert levels["tank.start"] == pytest.approx(max(past["start"]) + 0.002, abs=1e-5)
+    top = min(past["stop"]) - 0.002 if past["stop"] else 1.0
+    assert levels["tank.stop"] == pytest.approx(top, abs=1e-5)
+
+    fix_levels(m)
     assert simulate(m).ok
-
-    assert trigger_levels(m) == levels
+    assert control_levels(m) == levels
     assert statuses(m) == solved
-    assert pyo.value(m.objective) == pytest.approx(best)
+    assert pyo.value(cost) == pytest.approx(best)
+
+
+@pytest.mark.component
+@pytest.mark.needs_highs
+def test_a_freed_set_point_is_solved_for_and_saved(tmp_path):
+    """With 0.5 in the tank and 10 m3/h out, running 4 h to end at 0.7 needs 15 m3/h."""
+    m = pump_and_tank(4)
+    add_trigger(m, name="always", signal="elapsed_hours", start=24.0 / 6)
+    path = "plant.pump.flow_in.set_point"
+    add_control(m, target="plant.pump.flow_in", when="always", set_point=40.0)
+    expand(m)
+    m.refill = pyo.Constraint(expr=m.plant.tank.volume[3] == 70)
+    m.goal = pyo.Objective(expr=sum(m.plant.pump.flow_in.values()))
+
+    free_levels(m, [path])
+    assert pyo.check_optimal_termination(get_solver(model=m).solve(m))
+    fix_levels(m)
+
+    assert control_levels(m)[path] == pytest.approx(15.0)
+    m.refill.deactivate()
+    m.goal.deactivate()
+    dump_spec(fo.emit_model(m), tmp_path / "plant.json")
+    rebuilt = fo.build_model(tmp_path / "plant.json")
+    assert control_levels(rebuilt)[path] == pytest.approx(15.0)
 
 
 @pytest.mark.component
@@ -148,13 +182,18 @@ def test_simulate_works_out_totals_over_the_horizon():
 @pytest.mark.needs_highs
 def test_a_saved_model_keeps_its_triggers_and_new_levels(tmp_path):
     m = controlled()
-    fix_triggers(m, {"tank": {"start": 0.42}})
+    fix_levels(m, {"tank.start": 0.42})
     expand(m)
     dump_spec(fo.emit_model(m), tmp_path / "plant.json")
 
     rebuilt = fo.build_model(tmp_path / "plant.json")
 
-    assert trigger_levels(rebuilt) == {"tank": {"start": 0.42, "stop": 0.787}}
+    assert control_levels(rebuilt) == {
+        "tank.start": 0.42,
+        "tank.stop": 0.787,
+        "plant.pump.flow_in.set_point": 40.0,
+        "plant.pump.flow_in.off_set_point": 0.0,
+    }
     simulate(m)
     simulate(rebuilt)
     assert statuses(rebuilt) == statuses(m)

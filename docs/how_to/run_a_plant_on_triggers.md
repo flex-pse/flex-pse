@@ -7,7 +7,7 @@ rules in the model as equations, so one model answers three questions:
 | Question | What to do |
 | --- | --- |
 | How does the plant run on its triggers? | Leave them fixed and call `simulate` |
-| Which trigger levels are best? | `free_triggers`, then solve |
+| Which trigger levels are best? | `free_levels`, then solve |
 | What could it do with no triggers? | `m.trigger_logic.deactivate()`, then solve |
 
 ## Add triggers and controls
@@ -95,7 +95,7 @@ if not result.ok:
     print("The plant leaves its limits at", result.failed_at)
 ```
 
-With the triggers fixed there is nothing to decide, so `simulate` solves a few steps at
+With the levels fixed there is nothing to decide, so `simulate` solves a few steps at
 a time, each from where the last ended. It gives the answer a full solve would and is
 much faster. A decision you leave free, such as a unit with no control or a battery that
 no rule dispatches, is made without looking ahead or at the objective. A level that lands
@@ -104,21 +104,32 @@ exactly on a trigger may count either way.
 ## Solve for the best levels
 
 ```python
-from flexops.logic import centre_triggers, fix_triggers, free_triggers
+from flexops.logic import control_levels, fix_levels, free_levels
 
-free_triggers(m, names=["tank", "battery"])
+free_levels(m, ["tank.start", "battery", "plant.pump.flow_in.set_point"])
 get_solver(model=m).solve(m, time_limit=600)
 
-fix_triggers(m, centre_triggers(m))
+fix_levels(m)
+print(control_levels(m))
 solver.simulate(m, m.time_block)
 ```
 
-The solver leaves a level at the edge of the range that gives its schedule.
-`centre_triggers` returns the middle of that range, so a small change in the plant
-doesn't undo the result. Always simulate the levels you get.
+Name only what the solver may move: one level (`tank.start`), all of a trigger's
+(`battery`), or a control's set point. Everything else stays fixed. `control_levels` lists
+every path. A set point moves within its target's bounds, or between the two set points
+you gave where the target has none.
+
+Many trigger levels give the same schedule. A small penalty, added to the objective while
+levels are free, picks one: a `greater_than` level goes as high, and a `less_than` level as
+low, as the schedule allows. That leaves each level only `margin` away from changing the
+schedule, so always simulate the levels you get. `fix_levels` takes the penalty off.
+
+Anything still undecided, such as this battery's charging, is chosen afresh by `simulate`
+and can lead to a different schedule. Fix it at its solved values first to check the levels
+alone.
 
 :::{warning}
-Freeing the triggers makes a hard MILP: every step's flags depend on the same few
+Freeing trigger levels makes a hard MILP: every step's flags depend on the same few
 levels. Expect a day or two of hourly steps to be practical, not a month of 15 minute
 ones. Set a time limit, check the gap, and compare against the levels you started from.
 Levels solved on one period are only good for conditions like it.
@@ -144,5 +155,5 @@ turns cutoffs off too.
 ## Save it
 
 `emit_model` writes each trigger and control as an `extension` element, with levels set
-by `fix_triggers`, and `build_model` rebuilds them. A spec that uses them needs only
+by `fix_levels`, and `build_model` rebuilds them. A spec that uses them needs only
 flex-pse installed.

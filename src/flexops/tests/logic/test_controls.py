@@ -236,6 +236,7 @@ def test_a_permissive_control_leaves_running_a_decision():
         ({**PUMP, "min_run": "90 min"}, "min_run"),
         ({**PUMP, "set_point": 40.0}, "set_point"),
         ({**FLOW, "set_point": None}, "set_point"),
+        ({**FLOW, "off_set_point": -1.0}, "off_set_point"),
         ({**FLOW, "min_run": "2 h"}, "min_run"),
         ({**FLOW, "off_steps": [1]}, "off_steps"),
         ({**FLOW, "permissive": True}, "permissive"),

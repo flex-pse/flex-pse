@@ -11,10 +11,9 @@ Public API:
 """
 
 from flexcore.solvers.classify import ProblemClass, classify
-from flexcore.solvers.facade import SolverFacade, get_solver
+from flexcore.solvers.facade import SimulationResult, SolverFacade, get_solver
 from flexcore.solvers.options import SolverOption, SolverSettings
 from flexcore.solvers.registry import available_solvers
-from flexcore.solvers.simulation import SimulationResult
 from flexcore.solvers.strategies import (
     Direct,
     RelaxAndFix,

@@ -7,11 +7,11 @@ from pyomo.environ import units as pyunits
 import flexops as fo
 from flexcore.exceptions import FlexConfigError
 from flexops.logic import (
+    add_control,
     add_trigger,
-    centre_triggers,
-    fix_triggers,
-    free_triggers,
-    trigger_levels,
+    control_levels,
+    fix_levels,
+    free_levels,
 )
 from flexops.tests.fixtures.pump_and_tank import pump_and_tank
 
@@ -154,48 +154,128 @@ def test_a_battery_is_watched_by_its_state_of_charge():
 
 
 @pytest.mark.unit
-def test_levels_are_fixed_until_freed_and_can_be_moved():
+@pytest.mark.parametrize("direction", ["less_than", "greater_than"])
+@pytest.mark.parametrize("level", [0.0, 0.2, 0.299, 0.3, 0.301, 0.5, 1.0])
+def test_with_a_free_level_exactly_one_flag_value_is_feasible(level, direction):
+    """The disjunction holds for any level the solver picks, and never in a tie."""
     m = pump_and_tank(3)
-    block = add_trigger(m, **TANK)
-    assert block.start.fixed and block.stop.fixed
+    m.goal = pyo.Objective(expr=0.0)
+    block = add_trigger(
+        m, name="t", signal="plant.tank.level", start=0.5, start_direction=direction
+    )
+    free_levels(m, ["t"])
+    block.start.set_value(0.3)
+    block.stop.set_value(0.3)
 
-    free_triggers(m)
-    assert not block.start.fixed and not block.stop.fixed
-    assert pyo.value(m.trigger_logic.margin) > 0
+    allowed = [
+        (start, stop)
+        for start in (0, 1)
+        for stop in (0, 1)
+        if any(
+            feasible(block, 1, level=level, start=start, stop=stop, on=on, before=0)
+            for on in (0, 1)
+        )
+    ]
 
-    fix_triggers(m, {"tank": {"start": 0.4}})
-    assert block.start.fixed and block.stop.fixed
-    assert pyo.value(m.trigger_logic.margin) == 0
-    assert trigger_levels(m) == {"tank": {"start": 0.4, "stop": 0.8}}
+    if abs(level - 0.3) < 0.002:
+        assert allowed == []
+    else:
+        past = int(level < 0.3) if direction == "less_than" else int(level > 0.3)
+        assert allowed == [(past, 1 - past)]
 
 
-@pytest.mark.unit
-def test_unknown_names_and_a_reversed_direction_raise():
+def two_triggers_and_a_set_point():
+    """Return a model with levels of each kind, and an objective."""
     m = pump_and_tank(3)
-    with pytest.raises(FlexConfigError, match="no triggers"):
-        free_triggers(m)
     add_trigger(m, **TANK)
-    with pytest.raises(FlexConfigError, match="No trigger named"):
-        free_triggers(m, names=["tnak"])
-    with pytest.raises(FlexConfigError, match="No trigger named"):
-        fix_triggers(m, {"tnak": {"start": 0.4}})
-    with pytest.raises(FlexConfigError, match="other way round"):
-        fix_triggers(m, {"tank": {"start": 0.9}})
+    add_trigger(m, name="late", signal="hour_of_day", start=16)
+    add_control(m, target="plant.pump.flow_in", when="tank", set_point=40.0)
+    m.goal = pyo.Objective(expr=sum(m.plant.pump.flow_in.values()))
+    return m
 
 
 @pytest.mark.unit
-def test_centring_moves_a_level_to_the_middle_of_its_gap():
-    m = pump_and_tank(4)  # the tank starts at 0.5
-    block = add_trigger(m, **TANK)
-    for t, level in enumerate([0.2, 0.6, 0.9]):
-        m.plant.tank.level[t].set_value(level)
-    for t, (start, stop) in enumerate([(0, 0), (1, 0), (0, 0), (0, 1)]):
-        block.past_start[t].set_value(start)
-        block.past_stop[t].set_value(stop)
-    fix_triggers(m, {"tank": {"start": 0.2, "stop": 0.9}})  # both exactly on a level
+@pytest.mark.parametrize(
+    ("paths", "freed"),
+    [
+        (["tank.start"], {"tank.start"}),
+        ("tank.stop", {"tank.stop"}),
+        (["tank"], {"tank.start", "tank.stop"}),
+        (["late"], {"late.start"}),
+        (
+            ["plant.pump.flow_in.set_point", "tank.start"],
+            {"plant.pump.flow_in.set_point", "tank.start"},
+        ),
+    ],
+)
+def test_only_the_named_levels_are_freed(paths, freed):
+    m = two_triggers_and_a_set_point()
+    logic = m.trigger_logic
+    flow = logic.controls.plant_pump_flow_in
+    levels = {
+        "tank.start": logic.triggers.tank.start,
+        "tank.stop": logic.triggers.tank.stop,
+        "late.start": logic.triggers.late.start,
+        "plant.pump.flow_in.set_point": flow.set_point,
+        "plant.pump.flow_in.off_set_point": flow.off_set_point,
+    }
+    assert set(control_levels(m)) == set(levels)
+    assert all(var.fixed for var in levels.values())
+    original = m.goal.expr
 
-    assert centre_triggers(m) == {"tank": {"start": 0.35, "stop": 0.75}}
-    assert pyo.value(block.start) == 0.2  # it only suggests
+    free_levels(m, paths)
+    assert {path for path, var in levels.items() if not var.fixed} == freed
+    margins = logic.triggers.tank.margin
+    assert (pyo.value(margins["start"]) > 0) == ("tank.start" in freed)
+    assert (pyo.value(margins["stop"]) > 0) == ("tank.stop" in freed)
+
+    fix_levels(m)
+    assert all(var.fixed for var in levels.values())
+    assert pyo.value(margins["start"]) == pyo.value(margins["stop"]) == 0
+    assert m.goal.expr is original
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("sense", [pyo.minimize, pyo.maximize])
+def test_the_penalty_pulls_greater_levels_up_and_less_levels_down(sense):
+    m = pump_and_tank(3)
+    block = add_trigger(m, **TANK)
+    m.goal = pyo.Objective(expr=0.0, sense=sense)
+    free_levels(m, ["tank.start"], penalty=1.0)
+    free_levels(m, ["tank.stop"], penalty=1.0)
+
+    assert pyo.value(m.goal) * sense == pytest.approx(0.3 + (1 - 0.8))
+    block.start.set_value(0.0)
+    block.stop.set_value(1.0)
+    assert pyo.value(m.goal) == pytest.approx(0.0)
+
+
+@pytest.mark.unit
+def test_new_levels_are_set_by_path_and_checked():
+    m = two_triggers_and_a_set_point()
+    fix_levels(m, {"tank.start": 0.4, "plant.pump.flow_in.set_point": 30.0})
+    levels = control_levels(m)
+    assert levels["tank.start"] == 0.4 and levels["tank.stop"] == 0.8
+    assert levels["plant.pump.flow_in.set_point"] == 30.0
+
+    with pytest.raises(FlexConfigError, match="No level named"):
+        fix_levels(m, {"tnak.start": 0.4})
+    with pytest.raises(FlexConfigError, match="other way round"):
+        fix_levels(m, {"tank.start": 0.9})
+    with pytest.raises(FlexConfigError, match="outside its range"):
+        fix_levels(m, {"tank.start": -1.0})
+    assert control_levels(m) == levels
+
+
+@pytest.mark.unit
+def test_freeing_needs_a_known_level_and_one_objective():
+    m = pump_and_tank(3)
+    with pytest.raises(FlexConfigError, match="No level named"):
+        free_levels(m, ["tank"])
+    add_trigger(m, **TANK)
+    with pytest.raises(FlexConfigError, match="one active objective"):
+        free_levels(m, ["tank"])
+    assert m.trigger_logic.triggers.tank.start.fixed
 
 
 @pytest.mark.unit
@@ -235,7 +315,8 @@ def test_without_a_stop_it_is_on_only_while_the_start_condition_holds():
             ]
             assert allowed == [expected]
 
-    fix_triggers(m, {"low": {"start": 0.35}})
-    assert trigger_levels(m) == {"low": {"start": 0.35, "stop": 0.35}}
+    fix_levels(m, {"low": 0.35})
+    assert control_levels(m) == {"low.start": 0.35}
+    assert pyo.value(block.stop) == 0.35
     options = m._flex_extensions[-1]["options"]
     assert (options["start"], options["stop"]) == (0.35, None)

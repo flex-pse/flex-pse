@@ -35,12 +35,6 @@ def control_block(model):
     if block is None:
         block = pyo.Block(concrete=True)
         model.add_component(CONTROL_BLOCK, block)
-        block.margin = pyo.Param(
-            initialize=0.0,
-            mutable=True,
-            doc="How far a level must clear a trigger to count as not past it. Zero "
-            "unless the triggers are free (free_triggers).",
-        )
         block.triggers = pyo.Block(concrete=True)
         block.controls = pyo.Block(concrete=True)
     return block
@@ -230,7 +224,6 @@ def build_trigger(
 ):
     """Build what :func:`add_trigger` describes; the step a spec records and re-runs."""
     holder = control_block(model).triggers
-    margin = control_block(model).margin
     if holder.component(name) is not None:
         raise FlexConfigError(
             f"There is already a trigger named {name!r}.", field="name", value=name
@@ -290,17 +283,30 @@ def build_trigger(
     block.signal = pyo.Expression(
         time, rule=lambda _, t: level(t), doc="The level as step t begins."
     )
+    block.margin = pyo.Param(
+        EDGES,
+        initialize=0.0,
+        mutable=True,
+        doc="How far the signal must clear a level. Zero while the level is fixed.",
+    )
+    block.signs = {edge: SIGNS[direction] for edge, direction in directions.items()}
+    block.edges = EDGES[:1] if single else EDGES
     span = upper - lower
     for edge in EDGES:
         limit, sign = block.component(edge), SIGNS[directions[edge]]
         past = pyo.Var(time, domain=pyo.Binary, doc=f"1 when past {edge}.")
         block.add_component(f"past_{edge}", past)
 
-        def reached(b, t, past=past, limit=limit, sign=sign):
-            return sign * (b.signal[t] - limit) >= -span * (1 - past[t])
+        # past = 1 forces the signal past the level, and past = 0 forces it short
+        margin = block.margin["start" if single else edge]
 
-        def not_reached(b, t, past=past, limit=limit, sign=sign):
-            return sign * (b.signal[t] - limit) <= -margin + (span + margin) * past[t]
+        def reached(b, t, past=past, limit=limit, sign=sign, margin=margin):
+            gap = sign * (b.signal[t] - limit)
+            return gap >= margin - (span + margin) * (1 - past[t])
+
+        def not_reached(b, t, past=past, limit=limit, sign=sign, margin=margin):
+            gap = sign * (b.signal[t] - limit)
+            return gap <= -margin + (span + margin) * past[t]
 
         block.add_component(f"past_{edge}_reached", pyo.Constraint(time, rule=reached))
         block.add_component(
@@ -327,138 +333,157 @@ def build_trigger(
     return block
 
 
-def _triggers(model) -> dict:
-    """Return ``{name: block}`` for every trigger on the model."""
-    block = model.component(CONTROL_BLOCK)
-    if block is None:
+def _levels(model) -> dict:
+    """Return ``{(owner, level): (Var, block)}``: a trigger's or a control's levels."""
+    holder = model.component(CONTROL_BLOCK)
+    if holder is None:
         return {}
-    return {
-        b.local_name: b
-        for b in block.triggers.component_objects(pyo.Block, descend_into=False)
-    }
+    found = {}
+    for kind in (holder.triggers, holder.controls):
+        for block in kind.component_objects(pyo.Block, descend_into=False):
+            owner = block.local_name if kind is holder.triggers else block.target
+            for edge in block.edges:
+                found[owner, edge] = (block.component(edge), block)
+    return found
 
 
-def trigger_levels(model) -> dict[str, dict[str, float]]:
-    """Return ``{trigger: {"start": level, "stop": level}}`` at the current values."""
-    return {
-        name: {edge: pyo.value(block.component(edge)) for edge in EDGES}
-        for name, block in _triggers(model).items()
-    }
-
-
-def free_triggers(model, *, names=None, margin: float = 0.002) -> None:
-    """Make trigger levels decisions, for a solve that finds the best ones.
-
-    Args:
-        model: The model.
-        names: The triggers to free; every one if omitted.
-        margin: How far a level must clear a trigger to count as not past it. Without
-            it the solver can park a level exactly on a trigger and pick its state.
-
-    Raises:
-        FlexConfigError: If a name is not a trigger, or the model has none.
-    """
-    triggers = _triggers(model)
-    if not triggers:
-        raise FlexConfigError("The model has no triggers to free.", field="names")
-    for name in triggers if names is None else names:
-        if name not in triggers:
-            raise FlexConfigError(
-                f"No trigger named {name!r}; the model has {sorted(triggers)}.",
-                field="names",
-                value=name,
-            )
-        for edge in EDGES:
-            triggers[name].component(edge).unfix()
-    control_block(model).margin.set_value(margin)
-
-
-def fix_triggers(model, levels: dict[str, dict[str, float]] | None = None) -> None:
-    """Fix every trigger, at new levels where given and at its current ones elsewhere.
-
-    New levels are also written to the model's record of :func:`add_trigger`, so
-    ``emit_model`` saves them.
-
-    Args:
-        model: The model.
-        levels: ``{trigger: {"start": level, "stop": level}}``, as
-            :func:`trigger_levels` returns.
-
-    Raises:
-        FlexConfigError: If a name is not a trigger, or new levels would close or
-            reverse the band between opposite directions.
-    """
-    triggers, levels = _triggers(model), levels or {}
-    if unknown := set(levels) - set(triggers):
+def _match(levels: dict, path: str, field: str) -> list:
+    """Return the keys of the levels a path names, or raise listing the paths."""
+    keys = [key for key in levels if path in (key[0], ".".join(key))]
+    if not keys:
         raise FlexConfigError(
-            f"No trigger named {sorted(unknown)}; the model has {sorted(triggers)}.",
-            field="levels",
+            f"No level named {path!r}; the model has "
+            f"{sorted('.'.join(key) for key in levels)}.",
+            field=field,
+            value=path,
         )
-    records = {
-        r["options"]["name"]: r["options"]
-        for r in getattr(model, "_flex_extensions", [])
-        if r["entry_point"] == f"{__name__}:build_trigger"
-    }
-    for name, block in triggers.items():
-        new = {e: pyo.value(block.component(e)) for e in EDGES} | levels.get(name, {})
-        options = records.get(name)
-        if options is not None:
-            single = options["stop"] is None
-            if single:
-                new["stop"] = new["start"]
-            order = SIGNS[options["stop_direction"]] - SIGNS[options["start_direction"]]
-            if not single and order and order * (new["stop"] - new["start"]) <= 0:
-                raise FlexConfigError(
-                    f"Trigger {name!r} can't take start={new['start']} and stop="
-                    f"{new['stop']}: its directions need them the other way round.",
-                    field="levels",
-                    value=name,
-                )
-            options.update({"start": new["start"]} if single else new)
-        for edge in EDGES:
-            block.component(edge).fix(new[edge])
-    if triggers:
-        control_block(model).margin.set_value(0.0)
+    return keys
 
 
-def centre_triggers(model, digits: int = 3) -> dict[str, dict[str, float]]:
-    """Return a solved model's trigger levels, moved off the levels they separate.
+def control_levels(model) -> dict[str, float]:
+    """Return every level that can be freed, by path, at its current value.
 
-    A solver leaves a trigger anywhere between the last level that did not trip it and
-    the first that did, often right at an edge. The middle of that gap gives the same
-    schedule and is far less sensitive to a small change in the plant or the time step.
-    A trigger that nothing reached is returned as solved.
+    A trigger ``tank`` has ``"tank.start"`` and, if given one, ``"tank.stop"``. A
+    control on ``plant.pump.flow_in`` has ``"plant.pump.flow_in.set_point"`` and
+    ``"plant.pump.flow_in.off_set_point"``.
+    """
+    return {".".join(key): pyo.value(var) for key, (var, _) in _levels(model).items()}
+
+
+def free_levels(
+    model, paths: list[str], *, margin: float = 0.002, penalty: float = 1e-3
+) -> None:
+    """Make the named levels decisions, for a solve that finds the best ones.
+
+    Every other level stays fixed. Many trigger levels give the same schedule, so each
+    freed one adds a small penalty to the objective that picks one of them: a
+    ``greater_than`` level goes as high, and a ``less_than`` level as low, as the
+    schedule allows. :func:`fix_levels` takes the penalty off again.
 
     Args:
-        model: A model solved with its triggers free.
-        digits: Decimal places to round to.
+        model: The model, with its one objective.
+        paths: What to free, as :func:`control_levels` names it: ``"tank.start"`` for
+            one level, or ``"tank"`` or ``"plant.pump.flow_in"`` for all its levels.
+        margin: How far the signal must clear a freed trigger level, either way.
+            Without it the solver can park the signal exactly on a level and pick its
+            state.
+        penalty: Cost, in the objective's units, of moving a trigger level across its
+            signal's whole range. Keep it well below any saving that matters.
 
-    Returns:
-        Levels to pass to :func:`fix_triggers`.
+    Raises:
+        FlexConfigError: If a path names no level, or the model doesn't have exactly
+            one active objective.
     """
-    out = {}
-    for name, block in _triggers(model).items():
-        solved = {edge: pyo.value(block.component(edge)) for edge in EDGES}
-        moved = {}
-        for edge, limit in solved.items():
-            # split by the solver's own flags: a level can sit exactly on a trigger
-            past, short = [], []
-            for t, flag in block.component(f"past_{edge}").items():
-                side = past if pyo.value(flag) > 0.5 else short
-                side.append(pyo.value(block.signal[t]))
-            lower, upper = (
-                sorted((past, short), key=lambda side: sum(side) / len(side))
-                if past and short
-                else (None, None)
-            )
-            moved[edge] = (max(lower) + min(upper)) / 2 if lower else limit
-        band = block.component("deadband")
-        if band is not None:
-            for edge, level in moved.items():
-                block.component(edge).set_value(level)
-            keeps_gap = pyo.value(band.body) >= pyo.value(band.lower)
-            for edge, level in solved.items():
-                block.component(edge).set_value(level)
-        best = moved if band is None or keeps_gap else solved
-        out[name] = {edge: round(level, digits) for edge, level in best.items()}
-    return out
+    levels = _levels(model)
+    if isinstance(paths, str):
+        paths = [paths]
+    keys = [key for path in paths for key in _match(levels, path, "paths")]
+    _drop_penalty(model)
+    objectives = list(model.component_data_objects(pyo.Objective, active=True))
+    if len(objectives) != 1:
+        raise FlexConfigError(
+            f"Freeing levels needs one active objective, to add its penalty to; the "
+            f"model has {len(objectives)}.",
+            field="paths",
+        )
+    for key in keys:
+        var, block = levels[key]
+        var.unfix()
+        if key[1] in EDGES:
+            block.margin[key[1]].set_value(margin)
+            if len(block.edges) == 1:
+                block.stop.unfix()  # tied to start
+
+    objective = objectives[0]
+    distance = sum(
+        (var.ub - var if block.signs[edge] > 0 else var - var.lb) / (var.ub - var.lb)
+        for (_, edge), (var, block) in levels.items()
+        if edge in EDGES and not var.fixed
+    )
+    sign = 1 if objective.sense == pyo.minimize else -1
+    model.component(CONTROL_BLOCK).penalized = (objective, objective.expr)
+    objective.expr = objective.expr + sign * penalty * distance
+
+
+def _drop_penalty(model) -> None:
+    """Give the objective back the expression it had before :func:`free_levels`."""
+    holder = model.component(CONTROL_BLOCK)
+    if getattr(holder, "penalized", None) is not None:
+        objective, original = holder.penalized
+        objective.expr = original
+        holder.penalized = None
+
+
+def fix_levels(model, levels: dict[str, float] | None = None) -> None:
+    """Fix every level, at new values where given and at its current ones elsewhere.
+
+    New values are also written to the model's record of :func:`add_trigger` and
+    :func:`~flexops.logic.controls.add_control`, so ``emit_model`` saves them.
+
+    Args:
+        model: The model.
+        levels: ``{path: value}``, as :func:`control_levels` returns.
+
+    Raises:
+        FlexConfigError: If a path names no level, a value is outside its range, or new
+            levels would close or reverse a trigger's band between opposite directions.
+    """
+    known = _levels(model)
+    new = {key: pyo.value(var) for key, (var, _) in known.items()}
+    for path, value in (levels or {}).items():
+        for key in _match(known, path, "levels"):
+            var = known[key][0]
+            if not var.lb <= value <= var.ub:
+                raise FlexConfigError(
+                    f"{'.'.join(key)}={value} is outside its range ({var.lb} to "
+                    f"{var.ub}).",
+                    field="levels",
+                    value=value,
+                )
+            new[key] = value
+    for (owner, edge), (_, block) in known.items():
+        if edge == "stop":
+            order = block.signs["stop"] - block.signs["start"]
+            start, stop = new[owner, "start"], new[owner, "stop"]
+            if order and order * (stop - start) <= 0:
+                raise FlexConfigError(
+                    f"Trigger {owner!r} can't take start={start} and stop={stop}: its "
+                    "directions need them the other way round.",
+                    field="levels",
+                    value=owner,
+                )
+
+    records = {
+        r["options"].get("name") or r["options"].get("target"): r["options"]
+        for r in getattr(model, "_flex_extensions", [])
+        if r["entry_point"].endswith((":build_trigger", ":build_control"))
+    }
+    for (owner, edge), (var, block) in known.items():
+        var.fix(new[owner, edge])
+        if edge in EDGES:
+            block.margin[edge].set_value(0.0)
+            if len(block.edges) == 1:
+                block.stop.fix(new[owner, edge])
+        if owner in records:
+            records[owner][edge] = new[owner, edge]
+    _drop_penalty(model)

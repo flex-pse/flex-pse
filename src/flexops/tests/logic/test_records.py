@@ -18,10 +18,9 @@ NOT_RECORDED = {
     "unrelax": "solve strategy",
     "add_trigger": "recorded as a spec extension",
     "add_control": "recorded as a spec extension",
-    "trigger_levels": "only reads",
-    "centre_triggers": "only reads",
-    "free_triggers": "solve strategy",
-    "fix_triggers": "updates add_trigger's extension record",
+    "control_levels": "only reads",
+    "free_levels": "solve strategy",
+    "fix_levels": "updates the extension records",
 }
 """Public names that leave no logic record, and why."""
 

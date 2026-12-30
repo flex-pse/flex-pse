@@ -115,7 +115,9 @@ def add_control(
     A level exactly on a trigger may count either way, and a solver that gains from it
     will hold the level there. Set ``start`` slightly inside the real cutoff.
 
-    Built as ``model.trigger_logic.controls.<target, with underscores for dots>``.
+    Built as ``model.trigger_logic.controls.<target, with underscores for dots>``. The
+    set points are fixed Vars there, which
+    :func:`~flexops.logic.triggers.free_levels` can free.
 
     Args:
         model: The model.
@@ -128,7 +130,9 @@ def add_control(
         off_steps: Time steps the unit must be off, such as maintenance. It also won't
             start a run that one of them would cut short. Only for a status.
         set_point: The target's value while ``when`` holds, in its own units. Required
-            unless the target is a status, which takes none.
+            unless the target is a status, which takes none. When freed it moves
+            within the target's bounds; where the target has none, no further than the
+            two set points given here.
         off_set_point: The target's value while it doesn't.
         permissive: Whether the status may be off while ``when`` holds. Only for a
             status, and not with ``min_run``: give the unit that with
@@ -208,6 +212,21 @@ def build_control(
             value=min_run,
         )
 
+    if not is_status:
+        # the set points' range: the target's own limits, or as given where it has none
+        given, members = (set_point, off_set_point), list(var.values())
+        lows, highs = [x.lb for x in members], [x.ub for x in members]
+        lower = min(given) if None in lows else min(lows)
+        upper = max(given) if None in highs else max(highs)
+        for field, value in zip(("set_point", "off_set_point"), given, strict=True):
+            if not lower <= value <= upper:
+                raise FlexConfigError(
+                    f"{field}={value} is outside the range of {target!r} ({lower} to "
+                    f"{upper}).",
+                    field=field,
+                    value=value,
+                )
+
     def check(node):
         if isinstance(node, str):
             trigger, _, state = node.partition(".")
@@ -246,6 +265,7 @@ def build_control(
     off = set(off_steps or ())
     c = pyo.Block(concrete=True)
     holder.controls.add_component(name, c)
+    c.target, c.edges = target, ()
 
     def count(node):
         if isinstance(node, str):
@@ -291,16 +311,26 @@ def build_control(
     c.asked = pyo.Constraint(time, rule=lambda b, t: b.wanted[t] == root[t])
 
     if not is_status:
-        rate_units = pyunits.get_units(var[time.first()])
-        c.follow = pyo.Constraint(
-            time,
-            rule=lambda b, t: (
-                var[t]
-                == (off_set_point + (set_point - off_set_point) * b.wanted[t])
-                * rate_units
-            ),
-            doc="The target is at its set point while wanted, else at the off one.",
+        c.set_point = pyo.Var(
+            initialize=set_point, bounds=(lower, upper), doc="Value while wanted."
         )
+        c.off_set_point = pyo.Var(
+            initialize=off_set_point, bounds=(lower, upper), doc="Value while not."
+        )
+        c.set_point.fix()
+        c.off_set_point.fix()
+        c.edges = ("set_point", "off_set_point")
+        c.follow = pyo.ConstraintList(
+            doc="The target equals set_point while wanted, else off_set_point."
+        )
+        # big-M, not wanted * set_point, so it stays linear with the set points free
+        rate_units, span = pyunits.get_units(var[time.first()]), upper - lower
+        for t in time:
+            value, on = var[t] / rate_units, c.wanted[t]
+            c.follow.add(value - c.set_point <= span * (1 - on))
+            c.follow.add(value - c.set_point >= -span * (1 - on))
+            c.follow.add(value - c.off_set_point <= span * on)
+            c.follow.add(value - c.off_set_point >= -span * on)
         return c
 
     if permissive:
