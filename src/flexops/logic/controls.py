@@ -71,6 +71,7 @@ def add_control(
     off_steps: list[int] | None = None,
     set_point: float | None = None,
     off_set_point: float = 0.0,
+    permissive: bool = False,
 ):
     """Make a status, or a set point, follow triggers.
 
@@ -101,6 +102,19 @@ def add_control(
             m, target="plant.pump.flow_in", when="plant.pump.status", set_point=40.0
         )
 
+    With ``permissive=True`` the condition only allows a status to be on, and whether to
+    run stays a decision. Use it for a protective cutoff in a plant that is otherwise
+    scheduled freely, such as a pump that stops when the tank it draws from runs low and
+    can't restart until the tank has refilled::
+
+        dry = add_trigger(m, name="dry", signal="plant.tank.level", start=0.1, stop=0.9)
+        add_control(
+            m, target="plant.pump.status", when={"not": dry}, permissive=True
+        )
+
+    A level exactly on a trigger may count either way, and a solver that gains from it
+    will hold the level there. Set ``start`` slightly inside the real cutoff.
+
     Built as ``model.trigger_logic.controls.<target, with underscores for dots>``.
 
     Args:
@@ -116,6 +130,9 @@ def add_control(
         set_point: The target's value while ``when`` holds, in its own units. Required
             unless the target is a status, which takes none.
         off_set_point: The target's value while it doesn't.
+        permissive: Whether the status may be off while ``when`` holds. Only for a
+            status, and not with ``min_run``: give the unit that with
+            :func:`~flexops.logic.unit_commitment.add_startup_shutdown`.
 
     Returns:
         The control's block.
@@ -135,6 +152,7 @@ def add_control(
         off_steps=off_steps,
         set_point=set_point,
         off_set_point=off_set_point,
+        permissive=permissive,
     )
 
 
@@ -148,6 +166,7 @@ def build_control(
     off_steps,
     set_point,
     off_set_point,
+    permissive,
 ):
     """Build what :func:`add_control` describes; the step a spec records and re-runs."""
     holder = control_block(model)
@@ -168,7 +187,11 @@ def build_control(
             field="set_point",
             value=set_point,
         )
-    for field, value in (("min_run", min_run), ("off_steps", off_steps)):
+    for field, value in (
+        ("min_run", min_run),
+        ("off_steps", off_steps),
+        ("permissive", permissive),
+    ):
         if value and not is_status:
             raise FlexConfigError(
                 f"{field} is for a status; {target!r} is a set point. Control the "
@@ -176,6 +199,14 @@ def build_control(
                 field=field,
                 value=value,
             )
+
+    if permissive and min_run:
+        raise FlexConfigError(
+            "A permissive control doesn't start runs, so it takes no min_run; use "
+            "add_startup_shutdown(min_uptime=...) on the unit.",
+            field="min_run",
+            value=min_run,
+        )
 
     def check(node):
         if isinstance(node, str):
@@ -269,6 +300,14 @@ def build_control(
                 * rate_units
             ),
             doc="The target is at its set point while wanted, else at the off one.",
+        )
+        return c
+
+    if permissive:
+        c.follow = pyo.Constraint(
+            time,
+            rule=lambda b, t: var[t] <= (0 if t in off else b.wanted[t]),
+            doc="The unit may be on only while wanted.",
         )
         return c
 

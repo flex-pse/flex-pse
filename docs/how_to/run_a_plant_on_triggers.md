@@ -124,6 +124,23 @@ ones. Set a time limit, check the gap, and compare against the levels you starte
 Levels solved on one period are only good for conditions like it.
 :::
 
+## Cut a scheduled unit off
+
+A control normally decides when its unit runs. With `permissive=True` it only says when
+the unit *may* run, and the solver schedules the rest. That is how to keep a protective
+cutoff in a plant you optimize. Say a second pump, `booster`, draws from this tank. It must
+stop when the tank runs low and stay off until the tank has refilled:
+
+```python
+dry = add_trigger(m, name="dry", signal="plant.tank.level", start=0.1, stop=0.9)
+add_control(m, target="plant.booster.status", when={"not": dry}, permissive=True)
+```
+
+A level exactly on a trigger may count either way, and here the solver can gain by
+holding the level right there. Set `start` slightly inside the real cutoff, and check
+that the tank's `min_volume` leaves room to reach it. `m.trigger_logic.deactivate()`
+turns cutoffs off too.
+
 ## Save it
 
 `emit_model` writes each trigger and control as an `extension` element, with levels set

@@ -1057,6 +1057,31 @@ def trigger_control() -> pyo.ConcreteModel:
     return m
 
 
+# --- permissive_control ---
+
+
+def permissive_control() -> pyo.ConcreteModel:
+    """A pump that may run, but not once its tank is full until it has drained."""
+    m = pump_and_tank(6)
+    full = add_trigger(
+        m,
+        name="full",
+        signal="plant.tank.level",
+        start=0.8,
+        start_direction="greater_than",
+        stop=0.3,
+        stop_direction="less_than",
+    )
+    add_control(
+        m,
+        target="plant.pump.status",
+        when={"not": full},
+        permissive=True,
+        off_steps=[4],
+    )
+    return m
+
+
 # --- two_property_packages ---
 
 
@@ -1197,6 +1222,7 @@ CASES = {
     "task_group": (task_group, False, "unit"),
     "task_ports": (task_ports, False, "unit"),
     "trigger_control": (trigger_control, False, "unit"),
+    "permissive_control": (permissive_control, False, "unit"),
     "two_property_packages": (two_property_packages, False, "unit"),
     "units_on_model": (units_on_model, True, "unit"),
 }

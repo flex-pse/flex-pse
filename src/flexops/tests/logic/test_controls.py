@@ -4,6 +4,7 @@ import pyomo.environ as pyo
 import pytest
 
 from flexcore.exceptions import FlexConfigError
+from flexcore.solvers import get_solver
 from flexops.logic import add_control, add_trigger
 from flexops.tests.fixtures.pump_and_tank import (
     expand,
@@ -154,6 +155,69 @@ def test_a_status_follows_the_clock(trigger, when, expected):
     assert {t for t, on in enumerate(statuses(m)) if on} == expected
 
 
+def cut_off_when_full(n, **options):
+    """Return a pump that must stop once its tank is at 0.8, until it is at 0.3."""
+    m = pump_and_tank(n)
+    full = add_trigger(
+        m,
+        name="full",
+        signal="plant.tank.level",
+        start=0.8,
+        start_direction="greater_than",
+        stop=0.3,
+        stop_direction="less_than",
+    )
+    add_control(
+        m,
+        target="plant.pump.status",
+        when={"not": full},
+        permissive=True,
+        **options,
+    )
+    return expand(m)
+
+
+@pytest.mark.component
+@pytest.mark.needs_highs
+@pytest.mark.parametrize("latched", [True, False])
+def test_a_permissive_control_locks_a_scheduled_unit_out_until_released(latched):
+    m = cut_off_when_full(14)
+    level = m.plant.tank.level
+    m.trip = pyo.Constraint(expr=level[1] >= 0.85)
+    m.most = pyo.Objective(expr=sum(m.plant.pump.flow_in.values()), sense=pyo.maximize)
+    if not latched:
+        m.trigger_logic.deactivate()
+
+    assert pyo.check_optimal_termination(get_solver(model=m).solve(m))
+
+    # replay the cutoff in plain Python on the schedule the solver chose
+    before = [0.5] + [pyo.value(x) for x in level.values()]
+    locked, ran_locked, ran_after = False, 0, 0
+    for t, on in enumerate(statuses(m)):
+        released = locked and before[t] <= 0.3 + 1e-6
+        locked = not released and (locked or before[t] >= 0.8 + 1e-6)
+        ran_locked += locked and on
+        ran_after += on and t > 2 and not locked
+    if latched:
+        assert ran_locked == 0 and ran_after > 0
+    else:
+        assert ran_locked > 0
+
+
+@pytest.mark.component
+@pytest.mark.needs_highs
+def test_a_permissive_control_leaves_running_a_decision():
+    def solved(sense, **options):
+        m = cut_off_when_full(3, **options)
+        m.runs = pyo.Objective(expr=sum(m.plant.pump.status.values()), sense=sense)
+        assert pyo.check_optimal_termination(get_solver(model=m).solve(m))
+        return statuses(m)
+
+    assert solved(pyo.minimize) == [0, 0, 0]
+    assert solved(pyo.maximize) == [1, 1, 1]
+    assert solved(pyo.maximize, off_steps=[1]) == [1, 0, 1]
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize(
     ("options", "field"),
@@ -174,6 +238,8 @@ def test_a_status_follows_the_clock(trigger, when, expected):
         ({**FLOW, "set_point": None}, "set_point"),
         ({**FLOW, "min_run": "2 h"}, "min_run"),
         ({**FLOW, "off_steps": [1]}, "off_steps"),
+        ({**FLOW, "permissive": True}, "permissive"),
+        ({**PUMP, "min_run": "2 h", "permissive": True}, "min_run"),
     ],
 )
 def test_bad_options_raise_naming_the_field(options, field):
