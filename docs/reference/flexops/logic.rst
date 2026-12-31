@@ -96,14 +96,35 @@ have no on/off state at all, such as a tank) is registered with
 
 .. autofunction:: register_parallel_group
 
+Triggers and controls
+---------------------
+
+A trigger latches on at one level and off at another, and a control makes a unit's
+status or a set point follow triggers. See :doc:`../../how_to/run_a_plant_on_triggers`.
+
+.. currentmodule:: flexops.logic.triggers
+
+.. autofunction:: add_trigger
+
+.. autofunction:: control_levels
+
+.. autofunction:: free_levels
+
+.. autofunction:: fix_levels
+
+.. currentmodule:: flexops.logic.controls
+
+.. autofunction:: add_control
+
 Spec records
 ------------
 
 .. currentmodule:: flexops.logic._records
 
-Every helper above except ``relax`` and ``unrelax`` records the spec element
+Every constraint helper above except ``add_trigger`` and ``add_control`` records the spec element
 that rebuilds it: unit-level helpers on the unit, cross-unit helpers on the
-model. ``emit_model`` writes those records back. A helper called inside another
+model. ``emit_model`` writes those records back. ``add_trigger`` and
+``add_control`` are spec extensions, so they are written as ``extension`` elements. A helper called inside another
 (``register_parallel_group``'s conditionals, ``BatteryModel``'s own status)
 runs under :func:`suppress_logic_records`, so only the outer call is written.
 

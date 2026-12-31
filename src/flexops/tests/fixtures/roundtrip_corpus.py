@@ -14,10 +14,13 @@ from flexops.core.resources import Resource
 from flexops.costing import currency_units
 from flexops.logic import (
     add_conditional,
+    add_control,
     add_startup_shutdown,
     add_status,
+    add_trigger,
     register_parallel_group,
 )
+from flexops.tests.fixtures.pump_and_tank import pump_and_tank
 from flexops.tests.fixtures.utility_units import add_grid, utility_package
 from flexops.tests.sample_extensions import minimize_power, terminal_level
 
@@ -1030,6 +1033,55 @@ def surrogate_and_dispatch() -> pyo.ConcreteModel:
     return m
 
 
+# --- trigger_control ---
+
+
+def trigger_control() -> pyo.ConcreteModel:
+    """A pump on its tank's level and the clock, with a minimum run and a set point."""
+    m = pump_and_tank(6)
+    tank = add_trigger(m, name="tank", signal="plant.tank.level", start=0.3, stop=0.8)
+    peak = add_trigger(m, name="peak", signal="hour_of_day", start=2)
+    add_control(
+        m,
+        target="plant.pump.status",
+        when={"and": [{"or": [tank, tank.past_start]}, {"not": peak}]},
+        min_run="2 h",
+        off_steps=[4],
+    )
+    add_control(
+        m,
+        target="plant.pump.flow_in",
+        when=m.plant.pump.status,
+        set_point=40.0,
+    )
+    return m
+
+
+# --- permissive_control ---
+
+
+def permissive_control() -> pyo.ConcreteModel:
+    """A pump that may run, but not once its tank is full until it has drained."""
+    m = pump_and_tank(6)
+    full = add_trigger(
+        m,
+        name="full",
+        signal="plant.tank.level",
+        start=0.8,
+        start_direction="greater_than",
+        stop=0.3,
+        stop_direction="less_than",
+    )
+    add_control(
+        m,
+        target="plant.pump.status",
+        when={"not": full},
+        permissive=True,
+        off_steps=[4],
+    )
+    return m
+
+
 # --- two_property_packages ---
 
 
@@ -1169,6 +1221,8 @@ CASES = {
     "surrogate_and_dispatch": (surrogate_and_dispatch, False, "unit"),
     "task_group": (task_group, False, "unit"),
     "task_ports": (task_ports, False, "unit"),
+    "trigger_control": (trigger_control, False, "unit"),
+    "permissive_control": (permissive_control, False, "unit"),
     "two_property_packages": (two_property_packages, False, "unit"),
     "units_on_model": (units_on_model, True, "unit"),
 }

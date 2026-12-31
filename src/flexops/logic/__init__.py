@@ -27,16 +27,28 @@ implemented.
 continuous Var may change, step-to-step or over a multi-step window.
 :func:`add_degradation` is its soft counterpart: it prices wear drivers
 (variation, off-design operation, throughput) instead of forbidding them.
+
+:func:`add_trigger` and :func:`add_control` are **model-level** too: a trigger latches
+on at one level of a named value, or hour of the clock, and off at another, and a
+control makes a unit's status or a set point follow triggers. The levels are Vars, fixed
+until :func:`free_levels`; ``SolverFacade.simulate`` runs the plant on them.
 """
 
 from flexops.logic.bypass import add_bypass
 from flexops.logic.conditional import add_conditional
+from flexops.logic.controls import add_control
 from flexops.logic.degeneracy import register_parallel_group
 from flexops.logic.degradation import add_degradation
 from flexops.logic.delays import add_startup_delay
 from flexops.logic.dwell import add_dwell
 from flexops.logic.ramp import add_ramp_rate
 from flexops.logic.status import add_status, relax, unrelax
+from flexops.logic.triggers import (
+    add_trigger,
+    control_levels,
+    fix_levels,
+    free_levels,
+)
 from flexops.logic.unit_commitment import add_startup_shutdown
 
 __all__ = [
@@ -51,4 +63,9 @@ __all__ = [
     "add_bypass",
     "add_ramp_rate",
     "add_degradation",
+    "add_trigger",
+    "add_control",
+    "control_levels",
+    "free_levels",
+    "fix_levels",
 ]
