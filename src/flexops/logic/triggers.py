@@ -163,6 +163,10 @@ def add_trigger(
         on_t \ge past\_start_t - past\_stop_t, \quad on_t \le 1 - past\_stop_t,
         \quad on_{t-1} - past\_stop_t \le on_t \le on_{t-1} + past\_start_t
 
+    The flags are tied to the signal by the band it is in: below, between or above the
+    levels. Free a level with :func:`free_levels`, not ``unfix``: it swaps those rows
+    for big-M ones, which stay linear.
+
     ``on`` is continuous but takes only 0 or 1, because the flags are Binary. A value
     exactly on a level may count either way.
 
@@ -313,13 +317,21 @@ def build_trigger(
             f"past_{edge}_not_reached", pyo.Constraint(time, rule=not_reached)
         )
 
+    banded = single or order != 0
+    if banded:
+        _add_bands(block, time, lower, upper)
+    _use_bands(block, True)
+
     block.on = pyo.Var(time, bounds=(0, 1), doc="The latched state, 0 or 1.")
 
     def before(b, t):
         return b.on[t - 1] if t > 0 else int(initially_on)
 
     block.latch_on = pyo.Constraint(
-        time, rule=lambda b, t: b.on[t] >= b.past_start[t] - b.past_stop[t]
+        time,
+        rule=lambda b, t: (
+            b.on[t] >= b.past_start[t] - (0 if banded else b.past_stop[t])
+        ),
     )
     block.latch_off = pyo.Constraint(
         time, rule=lambda b, t: b.on[t] <= 1 - b.past_stop[t]
@@ -331,6 +343,52 @@ def build_trigger(
         time, rule=lambda b, t: b.on[t] <= before(b, t) + b.past_start[t]
     )
     return block
+
+
+def _add_bands(block, time, lower, upper) -> None:
+    """Say which of three bands the signal is in: below, between or above the levels.
+
+    With the levels fixed, these rows are the convex hull of one step, so they bound a
+    relaxed flag more tightly than the big-M rows they stand in for.
+    """
+    below, above = sorted(EDGES, key=lambda edge: block.signs[edge])
+    low, high = block.component(below), block.component(above)
+    is_low, is_high = (block.component(f"past_{edge}") for edge in (below, above))
+    exactly_one = len(block.edges) == 1  # one level leaves no band between
+
+    @block.Constraint(time, doc="The signal is in one band.")
+    def one_band(_, t):
+        total = is_low[t] + is_high[t]
+        return total == 1 if exactly_one else total <= 1
+
+    @block.Constraint(time, doc="The signal is at most the top of its band.")
+    def band_top(b, t):
+        between = 1 - is_low[t] - is_high[t]
+        return b.signal[t] <= low * is_low[t] + high * between + upper * is_high[t]
+
+    @block.Constraint(time, doc="The signal is at least the bottom of its band.")
+    def band_bottom(b, t):
+        between = 1 - is_low[t] - is_high[t]
+        return b.signal[t] >= lower * is_low[t] + low * between + high * is_high[t]
+
+
+def _use_bands(block, fixed: bool) -> None:
+    """Link the flags by the band rows, or by big-M rows if a level is free.
+
+    The band rows multiply a level by a flag, which is linear only while it is fixed.
+    """
+    bands = [block.component(name) for name in ("band_top", "band_bottom")]
+    if None in bands:  # both levels face the same way, so there are no bands
+        return
+    big_m = [
+        block.component(f"past_{edge}_{side}")
+        for edge in EDGES
+        for side in ("reached", "not_reached")
+    ]
+    for row in bands:
+        row.activate() if fixed else row.deactivate()
+    for row in big_m:
+        row.deactivate() if fixed else row.activate()
 
 
 def _levels(model) -> dict:
@@ -411,6 +469,7 @@ def free_levels(
         var.unfix()
         if key[1] in EDGES:
             block.margin[key[1]].set_value(margin)
+            _use_bands(block, False)
             if len(block.edges) == 1:
                 block.stop.unfix()  # tied to start
 
@@ -482,6 +541,7 @@ def fix_levels(model, levels: dict[str, float] | None = None) -> None:
         var.fix(new[owner, edge])
         if edge in EDGES:
             block.margin[edge].set_value(0.0)
+            _use_bands(block, True)
             if len(block.edges) == 1:
                 block.stop.fix(new[owner, edge])
         if owner in records:

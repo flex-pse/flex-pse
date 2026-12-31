@@ -6,6 +6,7 @@ from pyomo.environ import units as pyunits
 
 import flexops as fo
 from flexcore.exceptions import FlexConfigError
+from flexcore.solvers import ProblemClass, classify
 from flexops.logic import (
     add_control,
     add_trigger,
@@ -26,7 +27,7 @@ def feasible(block, t, *, level, start, stop, on, before) -> bool:
     block.past_stop[t].set_value(stop)
     block.on[t].set_value(on)
     block.on[t - 1].set_value(before)
-    for con in block.component_objects(pyo.Constraint, descend_into=False):
+    for con in block.component_objects(pyo.Constraint, active=True, descend_into=False):
         if not con.is_indexed():
             continue
         body = pyo.value(con[t].body)
@@ -182,6 +183,39 @@ def test_with_a_free_level_exactly_one_flag_value_is_feasible(level, direction):
     else:
         past = int(level < 0.3) if direction == "less_than" else int(level > 0.3)
         assert allowed == [(past, 1 - past)]
+
+
+@pytest.mark.unit
+def test_bands_are_used_while_fixed_and_big_m_while_free():
+    """The model stays linear, and freeing one trigger leaves the other's rows."""
+    m = pump_and_tank(3)
+    m.goal = pyo.Objective(expr=0.0)
+    tank = add_trigger(m, **TANK)
+    low = add_trigger(m, name="low", signal="plant.tank.level", start=0.2)
+
+    def rows(block):
+        return block.band_top.active, block.past_start_reached.active
+
+    assert rows(tank) == rows(low) == (True, False)
+    free_levels(m, ["tank.start"])
+    assert (rows(tank), rows(low)) == ((False, True), (True, False))
+    assert classify(m) is ProblemClass.MILP
+    fix_levels(m, {"tank.start": 0.4})
+    assert rows(tank) == (True, False)
+    assert classify(m) is ProblemClass.MILP
+
+
+@pytest.mark.unit
+def test_bands_bound_a_relaxed_flag_more_tightly_than_big_m():
+    """At 0.5, between 0.3 and 0.8, big-M lets past_start reach 0.8; the bands, 0.6."""
+    m = pump_and_tank(3)
+    block = add_trigger(m, **TANK)
+    m.plant.tank.level[0].set_value(0.5)
+    block.past_start[1].set_value(0.7)
+    block.past_stop[1].set_value(0.0)
+
+    assert pyo.value(block.past_start_reached[1].expr)
+    assert not pyo.value(block.band_top[1].expr)
 
 
 def two_triggers_and_a_set_point():
