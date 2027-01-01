@@ -264,8 +264,7 @@ def _select(problem_class: ProblemClass, prefer: str | None = None) -> str:
         raise FlexSolverError(
             "this model is MINLP; install a MINLP-capable solver (SCIP: "
             "'conda install -c conda-forge scip'), or an NLP solver (IPOPT: "
-            "'idaes get-extensions') to solve it by RelaxAndFix(rounds=True), or "
-            "compose a `flexschedule.SolveSequence` (relax -> MIP -> fix -> NLP).",
+            "'idaes get-extensions') to solve it by RelaxAndFix(rounds=True).",
             problem_class=ProblemClass.MINLP.value,
         )
     raise FlexSolverError(

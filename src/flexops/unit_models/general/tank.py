@@ -64,8 +64,9 @@ class TankData(SISOBlockData):
     two variables: linear (and LP) when ``capacity`` is fixed (operations
     mode), but bilinear (NLP) when ``capacity`` is free (design mode /
     multi-period sizing) -- a deliberate, documented tradeoff. Design-mode
-    solves of a model containing a tank therefore need IPOPT or an explicit
-    ``flexschedule.SolveSequence``, not HiGHS.
+    solves of a model containing a tank therefore need an NLP solver (pounce or
+    IPOPT), or :func:`flexops.reformulate.solve`, which rewrites the product so
+    HiGHS can solve it.
 
     ``level_definition`` is registered as a swappable relation (see
     :meth:`~flexops.core.ops_block.OpsBlockData.register_relation`) — a

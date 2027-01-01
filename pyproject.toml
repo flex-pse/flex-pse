@@ -75,7 +75,6 @@ flexops = [
 ]
 flexdesign = ["py.typed"]
 flexparameterize = ["py.typed"]
-flexschedule = ["py.typed"]
 
 [tool.pytest.ini_options]
 addopts = "--strict-markers"

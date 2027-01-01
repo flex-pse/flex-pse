@@ -79,7 +79,7 @@ jobs:
         if: ${{ matrix.coverage }}
         run: >-
           pytest -n auto
-          --cov=flexcore --cov=flexdesign --cov=flexops --cov=flexparameterize --cov=flexschedule
+          --cov=flexcore --cov=flexdesign --cov=flexops --cov=flexparameterize
           --cov-report=xml --cov-report=term
       - name: Coverage floors
         if: ${{ matrix.coverage }}
@@ -87,7 +87,6 @@ jobs:
           coverage report --include="src/flexcore/*" --fail-under=92
           coverage report --include="src/flexops/*" --fail-under=94
           coverage report --include="src/flexparameterize/*" --fail-under=80
-          coverage report --include="src/flexschedule/*" --fail-under=98
           coverage report --include="src/flexdesign/*" --fail-under=95
       # The only Codecov upload; keep codecov.yml's after_n_builds in step.
       - if: ${{ matrix.coverage }}
@@ -175,7 +174,7 @@ jobs:
               "flexops.properties",
               "flexparameterize", "flexparameterize.regression",
               "flexparameterize.config", "flexparameterize.sweep",
-              "flexschedule", "flexdesign",
+              "flexdesign",
           ]
           for name in modules:
               importlib.import_module(name)

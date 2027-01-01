@@ -60,13 +60,14 @@ def test_no_capable_solver_message(monkeypatch):
 
 
 @pytest.mark.unit
-def test_minlp_error_mentions_solve_sequence(monkeypatch):
+def test_minlp_error_names_only_remedies_that_exist(monkeypatch):
     monkeypatch.setattr(facade, "available_solvers", dict)
     with pytest.raises(FlexSolverError) as excinfo:
         get_solver(problem_class=ProblemClass.MINLP)
     message = str(excinfo.value)
-    assert "flexschedule.SolveSequence" in message
-    assert "relax" in message
+    assert "flexschedule" not in message
+    assert "scip" in message
+    assert "RelaxAndFix(rounds=True)" in message
 
 
 @pytest.mark.unit
