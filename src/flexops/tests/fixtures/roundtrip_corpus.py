@@ -534,6 +534,29 @@ def logic_status_startup() -> pyo.ConcreteModel:
     return m
 
 
+# --- logic_startup_history ---
+
+
+def logic_startup_history() -> pyo.ConcreteModel:
+    """A pump that started one step before the horizon, with two steps still owed."""
+    m = pyo.ConcreteModel(name="startup_history")
+    m.time_block = fo.TimeBlock(
+        start_date="2025-01-01", end_date="2025-01-01T08:00", time_step=1 * pyunits.hr
+    )
+    m.properties = fo.SimpleAqueousFlow()
+    m.site = fo.PlantBlock(time_block=m.time_block)
+    pump = m.site.pump = fo.Pump(property_package=m.properties)
+    status = logic.add_status(
+        pump, pump.power_electrical, 1 * pyunits.kW, 20 * pyunits.kW
+    )
+    logic.add_startup_shutdown(
+        pump, status, min_uptime=3, min_downtime=2, track_history=True
+    )
+    pump.initial_status.fix(1)
+    pump.startup_history[1].fix(1)
+    return m
+
+
 # --- resource_balances ---
 
 
@@ -1158,6 +1181,7 @@ CASES = {
     "logic_cross_unit": (logic_cross_unit, False, "unit"),
     "logic_indexed": (logic_indexed, False, "unit"),
     "logic_status_startup": (logic_status_startup, False, "unit"),
+    "logic_startup_history": (logic_startup_history, False, "unit"),
     "long_prices": (long_prices, False, "unit"),
     "network_two_plants": (network_two_plants, False, "unit"),
     "pump_scheduling": (pump_scheduling, True, "unit"),

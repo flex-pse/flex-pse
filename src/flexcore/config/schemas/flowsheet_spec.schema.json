@@ -1940,6 +1940,12 @@
           "description": "Optional label; not used to build anything.",
           "title": "Name"
         },
+        "track_history": {
+          "default": false,
+          "description": "Carry the unit's on/off history into the horizon: adds the fixed initial states initial_status, startup_history and shutdown_history, so the first steps keep time still owed on a minimum.",
+          "title": "Track History",
+          "type": "boolean"
+        },
         "unit": {
           "description": "Name of the unit element, or 'name[i]' for one member of an indexed unit.",
           "title": "Unit",

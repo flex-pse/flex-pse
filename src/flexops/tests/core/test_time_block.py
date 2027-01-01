@@ -250,20 +250,23 @@ def test_register_initial_state_roundtrip(tb):
 
 
 @pytest.mark.unit
-def test_register_initial_state_accepts_fixed_scalar_var(tb):
-    """A fixed scalar Var registers; unfixed or indexed Vars are rejected."""
+def test_register_initial_state_accepts_a_fixed_var(tb):
+    """A fixed Var registers, indexed or not; one with an unfixed member doesn't."""
     m = tb.model()
     m.v = pyo.Var(initialize=0.5)
-    with pytest.raises(FlexConfigError, match="fixed scalar Var"):
+    with pytest.raises(FlexConfigError, match="fixed Var"):
         tb.register_initial_state(m.v)
     m.v.fix()
     tb.register_initial_state(m.v)
     assert tb.initial_state_params == (m.v,)
 
     m.w = pyo.Var([0, 1], initialize=0.5)
-    m.w.fix()
-    with pytest.raises(FlexConfigError, match="fixed scalar Var"):
+    m.w[0].fix()
+    with pytest.raises(FlexConfigError, match="fixed Var"):
         tb.register_initial_state(m.w)
+    m.w[1].fix()
+    tb.register_initial_state(m.w)
+    assert tb.initial_state_params == (m.v, m.w)
 
 
 @pytest.mark.unit

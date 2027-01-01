@@ -577,6 +577,12 @@ class StartupShutdownElement(_StrictModel):
     min_down: int = Field(
         default=1, ge=1, description="Minimum steps off after a shutdown."
     )
+    track_history: bool = Field(
+        default=False,
+        description="Carry the unit's on/off history into the horizon: adds the "
+        "fixed initial states initial_status, startup_history and "
+        "shutdown_history, so the first steps keep time still owed on a minimum.",
+    )
     name: str | None = _label_field()
 
 
