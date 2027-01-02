@@ -47,6 +47,7 @@ from flexops.core.task_block import Task
 from flexops.core.time_block import TimeBlock
 from flexops.core.units import parse_quantity, parse_units
 from flexops.costing import FlexCosting
+from flexops.logic.soft_limit import price_soft_limits, relax_limit
 from flexops.properties import PROPERTY_PACKAGES
 from flexops.surrogates import surrogate_from_spec
 from flexops.surrogates.base import log_parameter_state
@@ -414,6 +415,38 @@ def _resource(model, element):
     return Resource(property_package=model.find_component(element.property_package))
 
 
+def stage_soft_limits(model, spec: FlowsheetSpec, ctx: BuildContext) -> None:
+    """Loosen the limits the soft_limit elements name.
+
+    It runs before the state stage, so a fix may use the room a soft limit gives.
+    The costing stage adds the price, once there is an objective.
+
+    Args:
+        model: The model with built units and logic.
+        spec: The validated spec.
+        ctx: The shared build context.
+
+    Raises:
+        FlexConfigError: If a target isn't on the model or can't be soft.
+    """
+    for element in elements_of(spec, "soft_limit"):
+        component = model.find_component(element.target)
+        if component is None:
+            raise FlexConfigError(
+                f"Soft limit {element.target!r} is not on the model. Name a variable "
+                "or constraint by its path from the model root, e.g. "
+                "'plant.tank.level'.",
+                field="target",
+                value=element.target,
+            )
+        relax_limit(
+            component,
+            max_violation=element.max_violation,
+            cost=element.cost,
+            side=element.side,
+        )
+
+
 def stage_state(model, spec: FlowsheetSpec, ctx: BuildContext) -> None:
     """Apply the fix, unfix and dispatch elements together, all or nothing.
 
@@ -460,6 +493,8 @@ def stage_extensions(model, spec: FlowsheetSpec, ctx: BuildContext) -> None:
 def stage_costing(model, spec: FlowsheetSpec, ctx: BuildContext) -> None:
     """Process every costing block and add the objective, if the spec has one.
 
+    The price of the soft limits joins the objective, whoever added it.
+
     Args:
         model: The model with every cost term already registered.
         spec: The validated spec.
@@ -467,7 +502,8 @@ def stage_costing(model, spec: FlowsheetSpec, ctx: BuildContext) -> None:
 
     Raises:
         FlexConfigError: If the objective is ``'extension'`` but the model doesn't
-            hold exactly one active Objective.
+            hold exactly one active Objective, or there are soft limits and no
+            objective to price them in.
     """
     for element in elements_of(spec, "costing"):
         model.find_component(element.name).cost_process()
@@ -493,6 +529,7 @@ def stage_costing(model, spec: FlowsheetSpec, ctx: BuildContext) -> None:
             element.name,
             pyo.Objective(expr=costing.aggregate_operating_cost, sense=sense),
         )
+    price_soft_limits(model)
 
 
 STAGES = (
@@ -502,6 +539,7 @@ STAGES = (
     stage_surrogates,
     stage_ramping,
     stage_logic,
+    stage_soft_limits,
     stage_state,
     stage_extensions,
     stage_costing,

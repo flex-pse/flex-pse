@@ -73,6 +73,12 @@ ELEMENTS = {
     },
     "conditional": {"kind": "conditional", "unit": "p.a", "implies": "p.b"},
     "parallel_group": {"kind": "parallel_group", "units": ["p.a", "p.b"]},
+    "soft_limit": {
+        "kind": "soft_limit",
+        "target": "p.b.status_max_link",
+        "max_violation": 1.0,
+        "cost": 2.0,
+    },
     "extension": {
         "kind": "extension",
         "entry_point": "flexops.tests.sample_extensions:cap_power",
@@ -360,3 +366,65 @@ def test_status_is_not_allowed_on_units_that_manage_their_own(unit):
 
     with pytest.raises(FlexConfigError, match="manages its own status"):
         build_model(spec(statuses=("p.b",), base=base))
+
+
+def soft_tank(**fields):
+    """Return a tank and a soft limit on its lowest level."""
+    options = {
+        "max_volume": {"value": 100.0, "units": "m^3"},
+        "initial_volume": {"value": 50.0, "units": "m^3"},
+        "level_min": 0.4,
+    }
+    soft = {"kind": "soft_limit", "target": "p.tank.level", "side": "lower"}
+    return (
+        {
+            "kind": "unit",
+            "name": "p.tank",
+            "unit_model_class": "Tank",
+            "construction_options": options,
+        },
+        {**soft, "max_violation": 0.1, "cost": 20.0, **fields},
+    )
+
+
+@pytest.mark.unit
+def test_a_soft_limit_is_priced_in_the_objective_and_not_in_the_operating_cost():
+    model = build_model(spec(*soft_tank(), statuses=()))
+    bill = pyo.value(model.costing.aggregate_operating_cost)
+    model.soft_limits.limit["p.tank.level"].lower_slack[1].set_value(0.1)
+
+    assert pyo.value(model.objective) == pytest.approx(bill + 2.0)
+    assert pyo.value(model.costing.aggregate_operating_cost) == bill
+
+
+@pytest.mark.unit
+def test_a_soft_limit_is_priced_in_an_extension_objective():
+    extension = {
+        "kind": "extension",
+        "name": "power",
+        "entry_point": "flexops.tests.sample_extensions:minimize_power",
+        "options": {"units": ["p.a"]},
+    }
+    base = [el for el in BASE if el["kind"] != "objective"]
+    objective = {"kind": "objective", "expression": "extension"}
+    model = build_model(
+        spec(*soft_tank(), extension, objective, statuses=(), base=base)
+    )
+    (active,) = model.component_data_objects(pyo.Objective, active=True)
+    before = pyo.value(active)
+    model.soft_limits.limit["p.tank.level"].lower_slack[1].set_value(0.1)
+
+    assert pyo.value(active) == pytest.approx(before + 2.0)
+
+
+@pytest.mark.unit
+def test_a_soft_limit_must_name_something_on_the_model():
+    with pytest.raises(FlexConfigError, match="not on the model"):
+        build_model(spec(*soft_tank(target="p.tank.levle"), statuses=()))
+
+
+@pytest.mark.unit
+def test_soft_limits_need_an_objective():
+    base = [el for el in BASE if el["kind"] != "objective"]
+    with pytest.raises(FlexConfigError, match="one active objective"):
+        build_model(spec(*soft_tank(), statuses=(), base=base))

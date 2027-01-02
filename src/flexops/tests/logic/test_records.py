@@ -2,6 +2,7 @@
 
 import json
 
+import pyomo.environ as pyo
 import pytest
 from pydantic import TypeAdapter
 from pyomo.environ import units as pyunits
@@ -13,7 +14,11 @@ from flexops.logic._records import LogicRecord, suppress_logic_records
 from flexops.testing import dummy_time_block
 from flexops.unit_models import BatteryModel, Pump
 
-NOT_RECORDED = {"relax": "solve strategy", "unrelax": "solve strategy"}
+NOT_RECORDED = {
+    "relax": "solve strategy",
+    "unrelax": "solve strategy",
+    "report_soft_limits": "reads a solved model",
+}
 """Public helpers with no spec form, and why."""
 
 KW = pyunits.kW
@@ -29,6 +34,14 @@ def two_pumps(with_status: bool = True):
             for pump in (m.x, m.y):
                 logic.add_status(pump, pump.power_electrical, 0 * KW, 10 * KW)
     return m
+
+
+def soft_ramp(m):
+    """Soften a limit added by hand, so that only the soft limit is recorded."""
+    time = m.time_block.time_index
+    m.cap = pyo.Constraint(time, rule=lambda b, t: b.x.power_electrical[t] <= 5 * KW)
+    m.objective = pyo.Objective(expr=m.x.power_electrical[0])
+    logic.add_soft_limit(m.cap, max_violation=1, cost=2)
 
 
 def all_records(m) -> list[LogicRecord]:
@@ -65,6 +78,7 @@ CALLS = {
             horizon_budget=10.0,
         ),
     ),
+    "add_soft_limit": lambda m: soft_ramp(m),
 }
 KINDS = {
     "add_status": "status",
@@ -76,6 +90,7 @@ KINDS = {
     "add_conditional": "conditional",
     "register_parallel_group": "parallel_group",
     "add_degradation": "degradation",
+    "add_soft_limit": "soft_limit",
 }
 
 

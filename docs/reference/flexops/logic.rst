@@ -54,6 +54,19 @@ Degradation penalty
 wear drivers instead of forbidding them. See
 :doc:`../../explanation/degradation` for the formulation.
 
+Soft limits
+-----------
+
+.. currentmodule:: flexops.logic.soft_limit
+
+.. autofunction:: add_soft_limit
+
+.. autofunction:: report_soft_limits
+
+.. autoclass:: SoftLimitUse
+
+See :doc:`../../explanation/soft_limits` for what can be soft and what it costs.
+
 Bypass and implications
 -----------------------
 
@@ -101,7 +114,7 @@ Spec records
 
 .. currentmodule:: flexops.logic._records
 
-Every helper above except ``relax`` and ``unrelax`` records the spec element
+Every helper above except ``relax``, ``unrelax`` and ``report_soft_limits`` records the spec element
 that rebuilds it: unit-level helpers on the unit, cross-unit helpers on the
 model. ``emit_model`` writes those records back. A helper called inside another
 (``register_parallel_group``'s conditionals, ``BatteryModel``'s own status)

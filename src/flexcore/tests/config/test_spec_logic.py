@@ -58,6 +58,7 @@ def test_new_kinds_are_registered_immutable():
         "startup_delay": "logic",
         "conditional": "logic",
         "parallel_group": "logic",
+        "soft_limit": "soft_limits",
         "extension": "extensions",
     }
 
@@ -361,3 +362,23 @@ def test_resource_names_are_unique():
         spec_dict(plant(), resource(), resource()),
         "already used by another element",
     )
+
+
+SOFT = {"kind": "soft_limit", "target": "p.a.flow_in", "max_violation": 1, "cost": 2}
+
+
+@pytest.mark.unit
+def test_a_soft_limit_covers_both_sides_by_default():
+    (element,) = accepts(pump(), SOFT).of_kind("soft_limit")
+    assert element.side == "both"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("field", ["max_violation", "cost"])
+def test_a_soft_limit_needs_a_largest_violation_and_a_cost_above_zero(field):
+    rejects(spec_dict(plant(), pump(), {**SOFT, field: 0}), "greater than 0")
+
+
+@pytest.mark.unit
+def test_a_limit_is_soft_only_once():
+    rejects(spec_dict(plant(), pump(), SOFT, {**SOFT, "side": "upper"}), "twice")

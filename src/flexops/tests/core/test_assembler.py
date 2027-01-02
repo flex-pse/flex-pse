@@ -196,6 +196,7 @@ def test_stages_order_is_fixed():
         "surrogates",
         "ramping",
         "logic",
+        "soft_limits",
         "state",
         "extensions",
         "costing",

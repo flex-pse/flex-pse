@@ -27,6 +27,10 @@ implemented.
 continuous Var may change, step-to-step or over a multi-step window.
 :func:`add_degradation` is its soft counterpart: it prices wear drivers
 (variation, off-design operation, throughput) instead of forbidding them.
+
+:func:`add_soft_limit` lets an existing bound or inequality be broken, up to a
+point, at a price in the objective. :func:`report_soft_limits` says how far a
+solved model broke each one.
 """
 
 from flexops.logic.bypass import add_bypass
@@ -36,6 +40,7 @@ from flexops.logic.degradation import add_degradation
 from flexops.logic.delays import add_startup_delay
 from flexops.logic.dwell import add_dwell
 from flexops.logic.ramp import add_ramp_rate
+from flexops.logic.soft_limit import add_soft_limit, report_soft_limits
 from flexops.logic.status import add_status, relax, unrelax
 from flexops.logic.unit_commitment import add_startup_shutdown
 
@@ -51,4 +56,6 @@ __all__ = [
     "add_bypass",
     "add_ramp_rate",
     "add_degradation",
+    "add_soft_limit",
+    "report_soft_limits",
 ]

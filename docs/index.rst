@@ -28,6 +28,7 @@ schedule flexible industrial energy operations.
    explanation/demand_response
    explanation/pass_through_and_bypass
    explanation/degradation
+   explanation/soft_limits
    explanation/design_annualization
    explanation/boiler
    explanation/electrolyzer_model
