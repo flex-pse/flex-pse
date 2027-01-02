@@ -9,7 +9,10 @@ from flexcore.config.spec import SCHEMA_VERSION
 from flexcore.exceptions import FlexConfigError
 from flexops import build_model, emit_model
 
-SIGNALS = {"name": "site", "inputs": [{"kind": "csv", "path": "opsdata/a.csv"}]}
+SIGNALS = {
+    "pipeline": {"inputs": [{"kind": "csv", "name": "a", "path": "opsdata/a.csv"}]},
+    "targets": {"plant.solar.capacity_factor": {"column": "solar_cf"}},
+}
 
 
 def minimal(**fields) -> dict:

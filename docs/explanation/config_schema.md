@@ -219,23 +219,33 @@ where the spec will be saved.
 
 ### Signals
 
-The optional top-level field `signals` keeps the flex-signal pipeline that prepares
-the model's input data beside the model itself:
+The optional top-level field `signals` keeps where the model's input data comes from
+beside the model itself. It is meant to hold two things:
+
+- `pipeline`: a flex-signal pipeline, which turns raw data into columns.
+- `targets`: each model value to set, and the column it comes from.
 
 ```json
 {
   "schema_version": "0.3.1",
   "name": "waterfacility",
   "elements": [],
-  "signals": {"schema_version": "0.1.0", "name": "waterfacility_signals",
-              "inputs": [{"kind": "csv", "name": "site", "path": "opsdata/signals.csv"}]}
+  "signals": {
+    "pipeline": {
+      "schema_version": "0.1.0",
+      "name": "waterfacility_signals",
+      "inputs": [{"kind": "csv", "name": "site", "path": "opsdata/signals.csv"}]
+    },
+    "targets": {"waterfacility.solar.capacity_factor": {"column": "solar_cf"}}
+  }
 }
 ```
 
 It must be a JSON object. flex-pse doesn't check what is inside or use it to build
-the model; the tool that runs the pipeline does. `emit_model` copies it from the spec
-a model was built from, so it survives a round trip. Paths inside it are copied as
-written, so check them when you save to another folder.
+the model, so the values in `elements` still apply; the tool that runs the pipeline
+sets the targets. `emit_model` copies `signals` from the spec a model was built from,
+so it survives a round trip. Paths inside it are copied as written, so check them
+when you save to another folder.
 
 ### The config folder
 
