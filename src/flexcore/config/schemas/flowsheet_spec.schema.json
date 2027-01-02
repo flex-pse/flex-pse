@@ -1724,6 +1724,66 @@
       "title": "SetElement",
       "type": "object"
     },
+    "SoftLimitElement": {
+      "additionalProperties": false,
+      "description": "A limit that can be broken, up to a point, at a price in the objective.",
+      "properties": {
+        "cost": {
+          "description": "Price of breaking the limit by one unit for one hour, in the objective's currency. It is never part of the reported bill.",
+          "exclusiveMinimum": 0,
+          "title": "Cost",
+          "type": "number"
+        },
+        "kind": {
+          "const": "soft_limit",
+          "title": "Kind",
+          "type": "string"
+        },
+        "max_violation": {
+          "description": "The furthest the limit may be broken, in its own units.",
+          "exclusiveMinimum": 0,
+          "title": "Max Violation",
+          "type": "number"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional label; not used to build anything.",
+          "title": "Name"
+        },
+        "side": {
+          "default": "both",
+          "description": "Which side of the limit is soft.",
+          "enum": [
+            "both",
+            "lower",
+            "upper"
+          ],
+          "title": "Side",
+          "type": "string"
+        },
+        "target": {
+          "description": "Path from the model root of a variable, or of an inequality constraint, indexed by time, e.g. 'plant.tank.level'. A variable's lower bound of zero stays hard.",
+          "title": "Target",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "target",
+        "max_violation",
+        "cost"
+      ],
+      "title": "SoftLimitElement",
+      "type": "object"
+    },
     "SourceRef": {
       "additionalProperties": false,
       "description": "Data kept in a JSON or gzipped JSON file beside the spec.",
@@ -2372,6 +2432,7 @@
             "ramp": "#/$defs/RampElement",
             "resource": "#/$defs/ResourceElement",
             "set": "#/$defs/SetElement",
+            "soft_limit": "#/$defs/SoftLimitElement",
             "startup_delay": "#/$defs/StartupDelayElement",
             "startup_shutdown": "#/$defs/StartupShutdownElement",
             "status": "#/$defs/StatusElement",
@@ -2440,6 +2501,9 @@
           },
           {
             "$ref": "#/$defs/DegradationElement"
+          },
+          {
+            "$ref": "#/$defs/SoftLimitElement"
           },
           {
             "$ref": "#/$defs/DispatchElement"

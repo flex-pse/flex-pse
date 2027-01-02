@@ -183,6 +183,7 @@ elements, in any order. Pydantic is the schema authority, and
    ResourceElement
    TaskElement
    DegradationElement
+   SoftLimitElement
    DispatchElement
    FixElement
    UnfixElement

@@ -65,6 +65,7 @@ KINDS: dict[str, tuple[str, bool]] = {
     "conditional": ("logic", False),
     "parallel_group": ("logic", False),
     "resource": ("topology", False),
+    "soft_limit": ("soft_limits", False),
     "dispatch": ("state", True),
     "fix": ("state", True),
     "unfix": ("state", True),
@@ -691,6 +692,32 @@ class DegradationElement(DegradationSpec):
     )
 
 
+class SoftLimitElement(_StrictModel):
+    """A limit that can be broken, up to a point, at a price in the objective."""
+
+    kind: Literal["soft_limit"]
+    target: str = Field(
+        description="Path from the model root of a variable, or of an inequality "
+        "constraint, indexed by time, e.g. 'plant.tank.level'. A variable's lower "
+        "bound of zero stays hard."
+    )
+    side: Literal["both", "lower", "upper"] = Field(
+        default="both", description="Which side of the limit is soft."
+    )
+    max_violation: float = Field(
+        gt=0,
+        allow_inf_nan=False,
+        description="The furthest the limit may be broken, in its own units.",
+    )
+    cost: float = Field(
+        gt=0,
+        allow_inf_nan=False,
+        description="Price of breaking the limit by one unit for one hour, in the "
+        "objective's currency. It is never part of the reported bill.",
+    )
+    name: str | None = _label_field()
+
+
 class ExtensionElement(_StrictModel):
     """A user function that adds constraints or an objective to the model.
 
@@ -766,6 +793,7 @@ Element = Annotated[
     | ParallelGroupElement
     | ResourceElement
     | DegradationElement
+    | SoftLimitElement
     | DispatchElement
     | FixElement
     | UnfixElement
@@ -827,6 +855,7 @@ TARGET_FIELDS: dict[str, tuple[str, ...]] = {
     "parallel_group": ("units",),
     "resource": ("name",),
     "degradation": ("unit", "name"),
+    "soft_limit": ("target",),
 }
 """Kind -> the fields that say what an element sets; two equal targets clash."""
 
@@ -1173,6 +1202,16 @@ class FlowsheetSpec(_StrictModel):
                 if key in seen:
                     raise ValueError(f"{el.kind} on {member!r} is set twice; keep one.")
                 seen.add(key)
+        return self
+
+    @model_validator(mode="after")
+    def _limits_are_soft_once(self) -> "FlowsheetSpec":
+        """Require every soft_limit element to name a different target."""
+        seen = set()
+        for el in self.of_kind("soft_limit"):
+            if el.target in seen:
+                raise ValueError(f"soft_limit on {el.target!r} is set twice; keep one.")
+            seen.add(el.target)
         return self
 
     @model_validator(mode="after")

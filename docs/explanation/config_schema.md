@@ -73,9 +73,9 @@ them, with `**` changed to `^`.
 
 ## Assembly order
 
-`build_model` runs nine stages in a fixed order
+`build_model` runs ten stages in a fixed order
 ({data}`~flexops.core.stages.STAGES`): declare, topology, degradation, surrogates,
-ramping, logic, state, extensions, costing. Each kind belongs to one
+ramping, logic, soft_limits, state, extensions, costing. Each kind belongs to one
 stage, and is either **mutable** (it can be changed on a built model) or not:
 
 | Kind | Stage | Mutable |
@@ -99,6 +99,7 @@ stage, and is either **mutable** (it can be changed on a built model) or not:
 | `conditional` | logic | no |
 | `parallel_group` | logic | no |
 | `resource` | topology | no |
+| `soft_limit` | soft_limits | no |
 | `dispatch` | state | yes |
 | `fix` | state | yes |
 | `unfix` | state | yes |
@@ -114,7 +115,9 @@ connections a spec lists, each unit's unconnected utility port is connected to i
 plant's one resource for that utility, so a unit only needs a `utility_<name>`
 connection when a plant has more than one. Degradation builds
 before surrogates, so a `surrogate` element can replace the wear relations it
-registers. **Costing is processed last because `cost_process` aggregates
+registers. Soft limits build after logic, so a `soft_limit` can name a limit that
+logic adds, and before state, so a `fix` can use the room a soft limit gives. A
+limit that an extension adds can't be named, because extensions run later. **Costing is processed last because `cost_process` aggregates
 whatever is registered when it runs**: every power term a unit, a surrogate or
 an extension registers has to exist by then.
 
@@ -351,14 +354,17 @@ element, and a fix on some time points uses `at`. Bounds changed in code
 ## Logic, ramps and extensions
 
 Each `flexops.logic` helper (except `relax` and `unrelax`, which are solve
-strategy) has one element kind: `status`, `startup_shutdown`, `dwell`, `bypass`,
-`ramp`, `startup_delay`, `conditional`, `parallel_group` and `degradation`. An element names
-its unit and never sits inside it. The spec checks that every unit named exists
+strategy, and `report_soft_limits`, which reads a solved model) has one element kind: `status`, `startup_shutdown`, `dwell`, `bypass`,
+`ramp`, `startup_delay`, `conditional`, `parallel_group`, `degradation` and
+`soft_limit`. Each of them but `soft_limit` names its unit and never sits inside it. The spec checks that every unit named exists
 and that nothing is set twice on the same unit. Two status rules are checked
 when the model is built, since only the unit knows them: logic needing an on/off
 status must find one on the unit (a battery with `unit_commitment.status` builds
 its own), and a `status` element may not target a unit whose
 `allows_status_element` is `False` (`Tank`, `BatteryModel`).
+
+A `soft_limit` element names a variable or constraint by its path from the model
+root, not a unit. See {doc}`soft_limits`.
 
 An `extension` element names a user function, as `"package.module:function"` or
 an entry point in the `flexpse.extensions` group, with JSON options. Decorating a

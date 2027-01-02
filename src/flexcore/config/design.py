@@ -114,6 +114,13 @@ class DesignSpec(_StrictModel):
             raise ValueError("Months and capacity names must be unique.")
         if len(self.base.of_kind("costing")) != 1:
             raise ValueError("The base spec needs exactly one costing element.")
+        soft = [el.target for el in self.base.of_kind("soft_limit")]
+        if soft:
+            # The study has its own objective, so breaking these would be free.
+            raise ValueError(
+                "A design study can't price soft limits yet. Remove the soft_limit "
+                f"elements from its base spec: {soft}."
+            )
         return self
 
     @model_validator(mode="after")

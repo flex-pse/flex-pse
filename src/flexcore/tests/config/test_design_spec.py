@@ -175,3 +175,14 @@ def test_loader_reports_missing_base_as_config_error(tmp_path):
     path.write_text(json.dumps(document))
     with pytest.raises(FlexConfigError, match="base"):
         load_design_spec(path)
+
+
+@pytest.mark.unit
+def test_soft_limits_in_the_base_are_refused():
+    """The study's own objective would leave breaking them free."""
+    base = _base()
+    base["elements"].append(
+        {"kind": "soft_limit", "target": "tank.level", "max_violation": 1, "cost": 1}
+    )
+    with pytest.raises(ValidationError, match="can't price soft limits"):
+        DesignSpec.model_validate(_study(base=base))

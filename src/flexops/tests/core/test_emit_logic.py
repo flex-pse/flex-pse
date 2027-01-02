@@ -139,3 +139,28 @@ def test_custom_objective_without_an_extension_still_warns():
 
     with pytest.warns(FlexEmitWarning, match="obj"):
         emit_model(m, check=False)
+
+
+@pytest.mark.unit
+def test_soft_limits_are_written_from_a_clone_with_the_cost_objective():
+    m = base_model()
+    m.p.a = fo.Pump(property_package=m.properties)
+    logic.add_ramp_rate(
+        m.p.a.power_electrical, ramp_up=2.0, ramp_rate_units=KW / pyunits.hr
+    )
+    add_grid(m.p)
+    m.costing.cost_process()
+    m.objective = pyo.Objective(expr=m.costing.aggregate_operating_cost)
+    logic.add_soft_limit(m.p.a.power_electrical_ramp_ramp_up, max_violation=1, cost=2)
+
+    spec = emit_quietly(m.clone())
+
+    assert dumped(spec, "soft_limit") == [
+        {
+            "kind": "soft_limit",
+            "target": "p.a.power_electrical_ramp_ramp_up",
+            "max_violation": 1.0,
+            "cost": 2.0,
+        }
+    ]
+    assert len(spec.of_kind("objective")) == 1

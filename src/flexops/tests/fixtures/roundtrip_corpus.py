@@ -982,6 +982,28 @@ def degradation() -> pyo.ConcreteModel:
     return m
 
 
+# --- soft_limits ---
+
+
+def soft_limits() -> pyo.ConcreteModel:
+    """A tank whose lowest level and a pump whose ramp can be broken at a price."""
+    m = ramp_and_bypass()
+    m.name = "soft_limits"
+    m.site.tank = fo.Tank(
+        property_package=m.properties,
+        max_volume=100 * pyunits.m**3,
+        initial_volume=50 * pyunits.m**3,
+        level_min=0.4,
+    )
+    logic.add_soft_limit(m.site.tank.level, side="lower", max_violation=0.1, cost=20.0)
+    logic.add_soft_limit(
+        m.site.pump.power_electrical_ramp_ramp_up, max_violation=2.0, cost=1.0
+    )
+    # Below the original limit, inside the room the soft limit gives.
+    m.site.tank.level[2].fix(0.35)
+    return m
+
+
 # --- surrogate_and_dispatch ---
 
 SURROGATE = {
@@ -1166,6 +1188,7 @@ CASES = {
     "resource_on_an_indexed_unit": (resource_on_an_indexed_unit, False, "unit"),
     "resource_utility": (resource_utility, False, "unit"),
     "resource_boundaries": (resource_boundaries, False, "unit"),
+    "soft_limits": (soft_limits, False, "unit"),
     "surrogate_and_dispatch": (surrogate_and_dispatch, False, "unit"),
     "task_group": (task_group, False, "unit"),
     "task_ports": (task_ports, False, "unit"),

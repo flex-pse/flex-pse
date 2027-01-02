@@ -56,6 +56,7 @@ from flexops.core.sources import resolve_model_sources
 from flexops.core.task_block import Task
 from flexops.core.time_block import find_time_block
 from flexops.costing import FlexCosting
+from flexops.logic.soft_limit import unpriced_expression
 from flexops.properties import PROPERTY_PACKAGES
 from flexops.surrogates import is_registered
 from flexops.surrogates.base import log_parameter_state
@@ -1135,7 +1136,8 @@ def _objectives(model, costings: dict, extensions: bool) -> list[ObjectiveElemen
                 name
                 for name, block in costings.items()
                 if objective.parent_block() is model
-                and objective.expr is block.find_component("aggregate_operating_cost")
+                and unpriced_expression(objective)
+                is block.find_component("aggregate_operating_cost")
             ),
             None,
         )
