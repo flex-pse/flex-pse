@@ -310,7 +310,7 @@ def _migrate_0_2_1(data: dict) -> dict:
 
 
 def _migrate_0_3_0(data: dict) -> dict:
-    """Set the version: 0.3.1 only adds the optional signals and deployment."""
+    """Set the version: 0.3.1 only adds the optional signals."""
     return {**data, "schema_version": "0.3.1"}
 
 

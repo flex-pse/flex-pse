@@ -922,11 +922,6 @@ class FlowsheetSpec(_StrictModel):
         description="Optional flex-signal pipeline that prepares the model's input "
         "data. flex-pse keeps it with the model and doesn't read it.",
     )
-    deployment: dict[str, Any] | None = Field(
-        default=None,
-        description="Optional settings for running the model on a schedule. flex-pse "
-        "keeps them with the model and doesn't read them.",
-    )
 
     _base_dir: Path | None = PrivateAttr(default=None)
     _source_root: Path | None = PrivateAttr(default=None)

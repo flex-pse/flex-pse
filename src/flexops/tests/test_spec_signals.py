@@ -1,4 +1,4 @@
-"""The optional signals and deployment fields, which other tools read."""
+"""The optional signals field, which flex-pse keeps but doesn't read."""
 
 import json
 
@@ -9,10 +9,7 @@ from flexcore.config.spec import SCHEMA_VERSION
 from flexcore.exceptions import FlexConfigError
 from flexops import build_model, emit_model
 
-SECTIONS = {
-    "signals": {"name": "site", "inputs": [{"kind": "csv", "path": "opsdata/a.csv"}]},
-    "deployment": {"every": "24h", "inputs": [{"target": "plant.load", "column": "a"}]},
-}
+SIGNALS = {"name": "site", "inputs": [{"kind": "csv", "path": "opsdata/a.csv"}]}
 
 
 def minimal(**fields) -> dict:
@@ -32,19 +29,18 @@ def minimal(**fields) -> dict:
 
 
 @pytest.mark.unit
-def test_the_sections_survive_build_emit_and_dump(tmp_path):
-    spec = emit_model(build_model(minimal(**SECTIONS)))
+def test_signals_survive_build_emit_and_dump(tmp_path):
+    spec = emit_model(build_model(minimal(signals=SIGNALS)))
     dump_spec(spec, tmp_path / "config.json")
 
-    saved = json.loads((tmp_path / "config.json").read_text())
-    assert {name: saved[name] for name in SECTIONS} == SECTIONS
+    assert json.loads((tmp_path / "config.json").read_text())["signals"] == SIGNALS
 
 
 @pytest.mark.unit
-def test_a_spec_without_them_is_saved_without_them(tmp_path):
+def test_a_spec_without_signals_is_saved_without_them(tmp_path):
     dump_spec(load_spec(minimal()), tmp_path / "config.json")
 
-    assert not set(SECTIONS) & set(json.loads((tmp_path / "config.json").read_text()))
+    assert "signals" not in json.loads((tmp_path / "config.json").read_text())
 
 
 @pytest.mark.unit
@@ -52,11 +48,10 @@ def test_a_0_3_0_spec_still_loads():
     spec = load_spec(minimal(schema_version="0.3.0"))
 
     assert spec.schema_version == SCHEMA_VERSION
-    assert spec.signals is None and spec.deployment is None
+    assert spec.signals is None
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("name", SECTIONS)
-def test_a_section_must_be_an_object(name):
-    with pytest.raises(FlexConfigError, match=name):
-        load_spec(minimal(**{name: "file.json"}))
+def test_signals_must_be_an_object():
+    with pytest.raises(FlexConfigError, match="signals"):
+        load_spec(minimal(signals="signals.json"))

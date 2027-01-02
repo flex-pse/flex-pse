@@ -2351,20 +2351,6 @@
   "additionalProperties": false,
   "description": "A flowsheet as a flat list of elements, in any order.",
   "properties": {
-    "deployment": {
-      "anyOf": [
-        {
-          "additionalProperties": true,
-          "type": "object"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Optional settings for running the model on a schedule. flex-pse keeps them with the model and doesn't read them.",
-      "title": "Deployment"
-    },
     "elements": {
       "description": "Every element of the flowsheet; order is irrelevant.",
       "items": {

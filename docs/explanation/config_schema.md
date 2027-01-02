@@ -217,13 +217,10 @@ the file an option was read from instead of copying its values into the spec.
 longer than `inline_limit` this way, and `relative_to=` writes paths relative to
 where the spec will be saved.
 
-### Signals and deployment settings
+### Signals
 
-Two optional top-level fields keep what other tools need to run a model beside the
-model itself:
-
-- `signals`: a flex-signal pipeline that prepares the model's input data.
-- `deployment`: settings for running the model on a schedule.
+The optional top-level field `signals` keeps the flex-signal pipeline that prepares
+the model's input data beside the model itself:
 
 ```json
 {
@@ -231,14 +228,13 @@ model itself:
   "name": "waterfacility",
   "elements": [],
   "signals": {"schema_version": "0.1.0", "name": "waterfacility_signals",
-              "inputs": [{"kind": "csv", "name": "site", "path": "opsdata/signals.csv"}]},
-  "deployment": {"every": "24h", "horizon": "2D", "step": "5min"}
+              "inputs": [{"kind": "csv", "name": "site", "path": "opsdata/signals.csv"}]}
 }
 ```
 
-Each must be a JSON object. flex-pse doesn't check what is inside or use it to build
-the model; the tool that reads a field does. `emit_model` copies both from the spec a
-model was built from, so they survive a round trip. Paths inside them are copied as
+It must be a JSON object. flex-pse doesn't check what is inside or use it to build
+the model; the tool that runs the pipeline does. `emit_model` copies it from the spec
+a model was built from, so it survives a round trip. Paths inside it are copied as
 written, so check them when you save to another folder.
 
 ### The config folder
@@ -560,8 +556,7 @@ named `<plant>.<fuel>_main`. Units on the model root get the same, named
 resource for that utility by default, so the migrated spec builds the same model
 and the same bill. Loading it emits a `FlexMigrationWarning`.
 
-Version 0.3.1 adds the optional `signals` and `deployment` fields. A 0.3.0 spec loads
-unchanged.
+Version 0.3.1 adds the optional `signals` field. A 0.3.0 spec loads unchanged.
 
 ## The FlexParameterize and FlexOps seam
 
