@@ -42,7 +42,7 @@ the plant's units to it:
 
 ```json
 {
-  "schema_version": "0.3.0",
+  "schema_version": "0.3.1",
   "name": "waterfacility",
   "elements": [
     {"kind": "unit", "name": "waterfacility.plant",
@@ -216,6 +216,30 @@ the file an option was read from instead of copying its values into the spec.
 `emit_model(data_dir=..., inline_limit=2000)` writes every list
 longer than `inline_limit` this way, and `relative_to=` writes paths relative to
 where the spec will be saved.
+
+### Signals and deployment settings
+
+Two optional top-level fields keep what other tools need to run a model beside the
+model itself:
+
+- `signals`: a flex-signal pipeline that prepares the model's input data.
+- `deployment`: settings for running the model on a schedule.
+
+```json
+{
+  "schema_version": "0.3.1",
+  "name": "waterfacility",
+  "elements": [],
+  "signals": {"schema_version": "0.1.0", "name": "waterfacility_signals",
+              "inputs": [{"kind": "csv", "name": "site", "path": "opsdata/signals.csv"}]},
+  "deployment": {"every": "24h", "horizon": "2D", "step": "5min"}
+}
+```
+
+Each must be a JSON object. flex-pse doesn't check what is inside or use it to build
+the model; the tool that reads a field does. `emit_model` copies both from the spec a
+model was built from, so they survive a round trip. Paths inside them are copied as
+written, so check them when you save to another folder.
 
 ### The config folder
 
@@ -535,6 +559,9 @@ named `<plant>.<fuel>_main`. Units on the model root get the same, named
 `electricity`, `grid`, `<fuel>` and `<fuel>_main`. A unit's utility port connects to its plant's one
 resource for that utility by default, so the migrated spec builds the same model
 and the same bill. Loading it emits a `FlexMigrationWarning`.
+
+Version 0.3.1 adds the optional `signals` and `deployment` fields. A 0.3.0 spec loads
+unchanged.
 
 ## The FlexParameterize and FlexOps seam
 

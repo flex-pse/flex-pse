@@ -309,11 +309,17 @@ def _migrate_0_2_1(data: dict) -> dict:
     return {**migrated, "schema_version": "0.3.0"}
 
 
+def _migrate_0_3_0(data: dict) -> dict:
+    """Set the version: 0.3.1 only adds the optional signals and deployment."""
+    return {**data, "schema_version": "0.3.1"}
+
+
 MIGRATIONS: dict[str, Callable[[dict], dict]] = {
     "0.1.0": _migrate_0_1_0,
     "0.1.1": _migrate_0_1_1,
     "0.2.0": _migrate_0_2_0,
     "0.2.1": _migrate_0_2_1,
+    "0.3.0": _migrate_0_3_0,
 }
 """Source version -> upgrade hook, applied in sequence on load. Each hook must
 set the new ``schema_version`` on the dict it returns."""

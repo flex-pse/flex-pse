@@ -42,7 +42,7 @@ from flexcore.config.schema import (
     _SurrogateFields,
 )
 
-SCHEMA_VERSION = "0.3.0"
+SCHEMA_VERSION = "0.3.1"
 """str: the schema version this build writes and validates against."""
 
 KINDS: dict[str, tuple[str, bool]] = {
@@ -916,6 +916,16 @@ class FlowsheetSpec(_StrictModel):
         description="Validate the flowsheet as a pure resource-task network: every "
         "arc joins a resource to a task, or two units in one task. Needs at least "
         "one task element.",
+    )
+    signals: dict[str, Any] | None = Field(
+        default=None,
+        description="Optional flex-signal pipeline that prepares the model's input "
+        "data. flex-pse keeps it with the model and doesn't read it.",
+    )
+    deployment: dict[str, Any] | None = Field(
+        default=None,
+        description="Optional settings for running the model on a schedule. flex-pse "
+        "keeps them with the model and doesn't read them.",
     )
 
     _base_dir: Path | None = PrivateAttr(default=None)
