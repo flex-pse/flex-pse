@@ -42,7 +42,7 @@ the plant's units to it:
 
 ```json
 {
-  "schema_version": "0.3.0",
+  "schema_version": "0.3.1",
   "name": "waterfacility",
   "elements": [
     {"kind": "unit", "name": "waterfacility.plant",
@@ -216,6 +216,36 @@ the file an option was read from instead of copying its values into the spec.
 `emit_model(data_dir=..., inline_limit=2000)` writes every list
 longer than `inline_limit` this way, and `relative_to=` writes paths relative to
 where the spec will be saved.
+
+### Signals
+
+The optional top-level field `signals` keeps where the model's input data comes from
+beside the model itself. It is meant to hold two things:
+
+- `pipeline`: a flex-signal pipeline, which turns raw data into columns.
+- `targets`: each model value to set, and the column it comes from.
+
+```json
+{
+  "schema_version": "0.3.1",
+  "name": "waterfacility",
+  "elements": [],
+  "signals": {
+    "pipeline": {
+      "schema_version": "0.1.0",
+      "name": "waterfacility_signals",
+      "inputs": [{"kind": "csv", "name": "site", "path": "opsdata/signals.csv"}]
+    },
+    "targets": {"waterfacility.solar.capacity_factor": {"column": "solar_cf"}}
+  }
+}
+```
+
+It must be a JSON object. flex-pse doesn't check what is inside or use it to build
+the model, so the values in `elements` still apply; the tool that runs the pipeline
+sets the targets. `emit_model` copies `signals` from the spec a model was built from,
+so it survives a round trip. Paths inside it are copied as written, so check them
+when you save to another folder.
 
 ### The config folder
 
@@ -535,6 +565,8 @@ named `<plant>.<fuel>_main`. Units on the model root get the same, named
 `electricity`, `grid`, `<fuel>` and `<fuel>_main`. A unit's utility port connects to its plant's one
 resource for that utility by default, so the migrated spec builds the same model
 and the same bill. Loading it emits a `FlexMigrationWarning`.
+
+Version 0.3.1 adds the optional `signals` field. A 0.3.0 spec loads unchanged.
 
 ## The FlexParameterize and FlexOps seam
 

@@ -187,6 +187,7 @@ def emit_model(
         name=model.name,
         elements=elements,
         rtn=_rtn(model, elements),
+        signals=None if original is None else original.signals,
     )
     spec._base_dir = None if base_dir is None else Path(base_dir)
     if zip_source is not None and (
